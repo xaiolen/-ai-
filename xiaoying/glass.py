@@ -463,6 +463,7 @@ class GlassButton(tk.Canvas):
         self._images = {}
         self._img_item = None
         self._txt_item = None
+        self._in_redraw = False
         self._build()
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
@@ -542,18 +543,29 @@ class GlassButton(tk.Canvas):
             font=self._font, width=w - 8)
 
     def _redraw(self):
-        state = "disabled" if self._state == "disabled" else (
-            "down" if self._down else ("hover" if self._hover else "normal"))
-        p, pad = self._img_for(state)
-        if p is not None and self._img_item is not None:
-            self.itemconfigure(self._img_item, image=p)
-        dy = 1 if self._down else 0
-        if self._txt_item is not None:
-            w, h = self._measure()
-            self.coords(self._txt_item, pad + w / 2, pad + h / 2 + dy)
-            self.itemconfigure(self._txt_item, text=self._text,
-                               fill=self._text_color() if self._state != "disabled" else "#7C8F96")
-        self.configure(cursor="hand2" if self._state != "disabled" else "arrow")
+        # 防重入：_redraw 里改光标状态会回到 configure，configure 又要 _redraw，
+        # 没有这个闸门就是无限递归，直接把主线程占满（界面"未响应"）。
+        if getattr(self, "_in_redraw", False):
+            return
+        self._in_redraw = True
+        try:
+            state = "disabled" if self._state == "disabled" else (
+                "down" if self._down else ("hover" if self._hover else "normal"))
+            p, pad = self._img_for(state)
+            if p is not None and self._img_item is not None:
+                self.itemconfigure(self._img_item, image=p)
+            dy = 1 if self._down else 0
+            if self._txt_item is not None:
+                w, h = self._measure()
+                self.coords(self._txt_item, pad + w / 2, pad + h / 2 + dy)
+                self.itemconfigure(self._txt_item, text=self._text,
+                                   fill=self._text_color() if self._state != "disabled" else "#7C8F96")
+            cur = "hand2" if self._state != "disabled" else "arrow"
+            if getattr(self, "_cur_cursor", None) != cur:
+                self._cur_cursor = cur
+                tk.Canvas.configure(self, cursor=cur)
+        finally:
+            self._in_redraw = False
 
     # ---------------- 事件
     def _on_enter(self, _e=None):
@@ -611,6 +623,9 @@ class GlassButton(tk.Canvas):
                 return super().configure(cnf, **kw)
             except Exception:
                 return None
+        # 重绘过程中被回调进来的 configure：只更新字段，绝不再重建图元
+        if getattr(self, "_in_redraw", False):
+            return None
         self._images = {}
         self.delete("all")
         self._img_item = None

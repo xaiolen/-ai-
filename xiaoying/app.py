@@ -384,7 +384,7 @@ class App(tk.Tk):
             pass
         self._reveal_workbench()
 
-    def _reveal_workbench(self):
+    def _reveal_workbench(self, force_show: bool = False):
         wb = getattr(self, "_workbench", None)
         def _dbg(msg):
             try:
@@ -401,6 +401,25 @@ class App(tk.Tk):
         try:
             _dbg(f"exists={wb.winfo_exists()} state={wb.wm_state()}")
             if not wb.winfo_exists():
+                return
+            # 默认形态：只留桌面白球，工作台收在后台；点球走聊天框，
+            # 需要工作台时从球的右键菜单或对话里的入口唤起。
+            if force_show:
+                ball_only = False          # 用户主动要走工作台，绝不收回去
+            else:
+                try:
+                    ball_only = str((self.cfg.get("ui") or {}).get("start_mode", "ball")).lower() != "window"
+                except Exception:
+                    ball_only = True
+            if ball_only:
+                try:
+                    wb.withdraw()
+                except Exception:
+                    pass
+                self._hide_splash()
+                self.after(400, self.ensure_ball)
+                self._apply_cursor_policy()
+                _dbg("ball only mode")
                 return
             # 让窗口完成首帧绘制后再显示，避免“动画结束先闪一块空白”
             wb.deiconify()
@@ -2858,11 +2877,19 @@ class App(tk.Tk):
                 ball.lift()
                 return ball
             from .chat_float import ChatBall
-            self.chat_ball = ChatBall(self, on_open_chat=self.open_float_chat)
+            self.chat_ball = ChatBall(self, on_open_chat=self.open_float_chat,
+                                      on_open_workbench=self.show_workbench)
             return self.chat_ball
         except Exception as e:
             self.log(f"悬浮小球创建失败：{e}", "warn")
             return None
+
+    def show_workbench(self):
+        """把收在后台的工作台唤到前台（白球右键 / 对话里都能进）。"""
+        try:
+            self._reveal_workbench(force_show=True)
+        except Exception as e:
+            self.log(f"打开工作台失败：{e}", "warn")
 
     def _apply_cursor_policy(self) -> None:
         """按配置隐藏/恢复系统真实指针（只在小莹窗口内生效）。"""

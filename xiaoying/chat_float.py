@@ -28,14 +28,15 @@ _CUT = "#010203"
 
 
 class ChatBall(tk.Toplevel):
-    """桌面常驻玻璃球：默认就是它，点一下弹出聊天框，可拖到任意位置。"""
+    """桌面常驻小球：默认就是它，点一下弹出聊天框，可拖到任意位置。"""
 
-    SIZE = 74
+    SIZE = 96
 
-    def __init__(self, app, on_open_chat):
+    def __init__(self, app, on_open_chat, on_open_workbench=None):
         super().__init__(app)
         self.app = app
         self._on_open = on_open_chat
+        self._on_workbench = on_open_workbench
         self._drag = None
         self._moved = 0
         try:
@@ -71,47 +72,102 @@ class ChatBall(tk.Toplevel):
         self.cv.bind("<ButtonRelease-1>", self._release)
         self.cv.bind("<Enter>", self._hover_in)
         self.cv.bind("<Leave>", self._hover_out)
+        self.cv.bind("<Button-3>", self._menu)
         self._click_through()
+        # 主窗默认是收起来的，球必须自己显式上图，否则会挂在不显示的父窗下面
+        try:
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.update_idletasks()
+        except Exception:
+            pass
+
+    def _menu(self, _event) -> None:
+        """右键球：直接进工作台。
+
+        不要在这里弹菜单：球是 WS_EX_NOACTIVATE + 镂空窗口，弹出来的子窗口
+        收不到稳定的鼠标事件（点上去像点在空气里），实测会“点了没反应”。
+        球上只保留这一个动作，其余入口（对话、退出）都在工作台和聊天框里。
+        """
+        try:
+            from . import app_log
+            app_log.record("info", "悬浮球", "右键→打开工作台")
+        except Exception:
+            pass
+        self._open_workbench()
+
+    def _open_workbench(self) -> None:
+        if not self._on_workbench:
+            return
+        try:
+            self._on_workbench()
+        except Exception as e:
+            from . import app_log
+            app_log.record("warn", "悬浮球", e)
+
+    def _open_chat(self) -> None:
+        try:
+            self._on_open()
+        except Exception as e:
+            from . import app_log
+            app_log.record("warn", "悬浮球", e)
 
     def _click_through(self) -> None:
-        """不抢焦点、不当普通窗口；点击仍由 Ball 自己的绑定接收。"""
+        """不抢焦点、不当普通窗口；点击仍由 Ball 自己的绑定接收。
+
+        注意：不要再补 WS_EX_LAYERED——Tk 的 -transparentcolor 已经设好了，
+        重新 SetWindowLong 会把色键清掉，整个球直接变成全透明（看不见也点不到）。
+        """
         try:
             import ctypes
             from ctypes import wintypes
             u = ctypes.windll.user32
             hwnd = u.GetParent(self.winfo_id()) or self.winfo_id()
             GWL_EXSTYLE = -20
-            WS_EX_LAYERED = 0x00080000
             WS_EX_NOACTIVATE = 0x08000000
             WS_EX_TOOLWINDOW = 0x00000080
             cur = u.GetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE)
             u.SetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE,
-                             cur | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+                             cur | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
         except Exception:
             pass
 
     def _paint(self, hover: bool = False) -> None:
+        """蓝色胶体小球（对着参考逐帧 1:1 复刻，见 ball_art.py）。
+
+        用 Pillow 一次性渲染成图再贴到 canvas 上：渐变、描边、柔光都能做，
+        canvas 画圆是硬色块，出不来参考那种通透感。
+        """
         cv = self.cv
         cv.delete("all")
         s = self.SIZE
-        d = s - 18
-        base = "#F1F6F8" if hover else "#E4EEF1"
-        img, pad = glass.sphere(d, base)
-        if img is None:
-            cv.create_oval(8, 8, s - 8, s - 8, fill="#FFFFFF", outline=ACCENT, width=2)
-        else:
-            self._ball_img = glass.photo(img)
-            cv.create_image(s / 2, s / 2, image=self._ball_img, anchor="center")
-        cv.create_text(s / 2, s / 2 + 1, text="莹", fill=ACCENT,
-                       font=(self.fam, 15, "bold"))
+        try:
+            from PIL import ImageTk
+            from . import ball_art
+            im = ball_art.render(s, hover=hover)
+            if im is None:
+                raise RuntimeError("render failed")
+            self._ph_img = ImageTk.PhotoImage(im)
+            cv.create_image(s / 2, s / 2, image=self._ph_img, anchor="center")
+            return
+        except Exception:
+            pass
+        # 兜底：Pillow 不可用时画个纯色圆，保证球一定看得见
+        cv.create_oval(4, 4, s - 4, s - 4, fill="#2E8CF8", outline="#0C55AE", width=2)
 
     def _press(self, event) -> None:
         self._drag = (self.winfo_x() - event.x_root,
                       self.winfo_y() - event.y_root)
+        self._drag_from = (event.x_root, event.y_root)
         self._moved = 0
 
     def _motion(self, event) -> None:
         if not self._drag:
+            return
+        # 原地点击时 Windows 也会丢几个 ±2px 的移动事件，不设阈值球会越点越偏
+        fx, fy = self._drag_from
+        if abs(event.x_root - fx) + abs(event.y_root - fy) < 4:
             return
         nx = event.x_root + self._drag[0]
         ny = event.y_root + self._drag[1]

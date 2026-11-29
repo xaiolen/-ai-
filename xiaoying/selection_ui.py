@@ -473,7 +473,8 @@ class Workbench(tk.Toplevel):
             except Exception:
                 n = 8
             if cursor_layer.attach(self, count=n):
-                self._cursor_fan(self._dash_anchor_pts(), purpose="待命")
+                # 待命时只放一只干净的箭头在右下角，不散开、不闪，干活时才出手
+                cursor_layer.idle(hard=True)
             # 主窗口失焦就藏起箭头，回到本窗口再显出来
             try:
                 self.bind("<FocusIn>", lambda _e: cursor_layer.set_visible(True), add="+")

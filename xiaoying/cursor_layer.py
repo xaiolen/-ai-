@@ -1,15 +1,13 @@
 # -*- coding: utf-8 -*-
-"""屏幕上可见的光标层（多光标 agent 演示效果）。
+"""屏幕可见光标层（AI 代操作的"手"）。
 
-用户要的三件事，全部在这里实现：
+造型：一个纯净的小三角箭头，尾部（屁股）带一段向下弯折的短尾。
+      没有拖尾、没有落点光圈、没有呼吸光——就是一只干净的光标。
 
-1. **前端可见**：不靠系统鼠标，用一层无边框透明窗口把"箭头光标"画在屏幕上，
-   盖在小莹窗口之上，鼠标真指针不受影响（窗口整体点击穿透）。
-2. **干活有目的性**：不随机乱飞。每次 `fan()` 都把一批真实 UI 坐标（按钮、
-   图表、表格行）当目标，光标从聚集点出发、各自奔向自己的目标，到位后闪一下
-   落点光环（等于"我点了这里"），所以看起来是在按顺序操作界面。
-3. **不干时收拢到一个点**：任务结束后所有光标缩回锚点、合并成一只，
-   只剩一点点呼吸式微动。
+运动：不再是"软绵绵"的弹簧。改用定时精确补间（easeOutCubic），
+      每一段位移都有明确起止点，落点就是真实控件坐标，
+      多个目标按顺序接力传递，所以看起来是"有流程、按步骤点"，
+      而且到位不飘、不回弹。刷新 12ms 一帧（约 83fps），只改坐标不重建图元。
 
 用法（在 UI 里）：
     from .cursor_layer import cursor_layer
@@ -21,48 +19,78 @@ from __future__ import annotations
 
 import math
 import os
-import random
 import threading
 import time
 import tkinter as tk
 from typing import List, Optional, Sequence, Tuple
 
-# 标准箭头指针轮廓（以热点尖端为原点，向右下展开），造型对齐系统原生指针：
-# 尖三角 + 尾部缺口，不用那种单薄的三角鳍。
-_ARROW = (
-    (0.0, 0.0), (0.0, 16.6), (4.6, 13.4), (7.4, 19.8), (10.8, 18.2),
-    (7.9, 12.0), (13.2, 11.6),
+# 三角 + 弯尾轮廓（单位坐标：尖端 = 热点 (0,0)，向右下展开，y 最大值 1.0）
+# 前缘一条直边 -> 收腰内凹 -> 尾巴向下带弧度 -> 尾端回勾 -> 右侧斜边回到尖端。
+_SHAPE: Tuple[Tuple[float, float], ...] = (
+    (0.000, 0.000),
+    (0.030, 0.520),
+    (0.230, 0.430),
+    (0.275, 0.590),
+    (0.315, 0.720),
+    (0.335, 0.780),
+    (0.455, 0.800),
+    (0.425, 0.665),
+    (0.385, 0.555),
+    (0.335, 0.465),
+    (0.760, 0.375),
 )
-_PALETTE = ("#2F80ED", "#9B51E0", "#27AE60", "#F29900", "#EB5757",
-            "#56CCF2", "#FF6B9D", "#6C5CE7", "#1ABC9C", "#E8B44A")
-_OUTLINE = "#0E1522"
-_TICK_MS = 28
+_H = 25.0                       # 光标像素高度（尖端到尾巴最下端）
+_FILL = "#F5FAFE"
+_EDGE = "#16232B"
+_TICK_MS = 12                   # 运动中帧间隔（≈83fps）
+_IDLE_TICK_MS = 260             # 待命时低频跑，只做几何跟随
+_STAGGER = 0.035                # 多只光标依次出发的间隔（秒），形成流程感
+_SPEED = 1250.0                 # 目标速度 px/s，用于换算单段补间时长
+_DUR_MIN = 0.065
+_DUR_MAX = 0.240
+_HOLD = 0.55                    # 到位后停一下，让人看清落点
+
+
+def _ease_out_cubic(t: float) -> float:
+    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    return 1.0 - pow(1.0 - t, 3)
+
+
+def _dbg(msg: str) -> None:
+    """排查用：设 XY_CURSOR_DEBUG=1 才会写 runtime/logs/cursor_layer.log。"""
+    if not os.environ.get("XY_CURSOR_DEBUG"):
+        return
+    try:
+        d = os.path.join(os.getcwd(), "runtime", "logs")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "cursor_layer.log"), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S ") + str(msg) + "\n")
+    except Exception:
+        pass
 
 
 class _Cursor:
-    __slots__ = ("x", "y", "vx", "vy", "tx", "ty", "color", "trail",
-                 "ripple", "k", "damp", "scale", "slot", "done_at", "delay")
+    __slots__ = ("x", "y", "tx", "ty", "sx", "sy", "t0", "dur", "delay",
+                 "moving", "scale", "body", "slot")
 
     def __init__(self, slot: int) -> None:
         self.x = 0.0
         self.y = 0.0
-        self.vx = 0.0
-        self.vy = 0.0
         self.tx = 0.0
         self.ty = 0.0
-        self.color = _PALETTE[slot % len(_PALETTE)]
-        self.trail: List[Tuple[float, float]] = []
-        self.ripple = 0.0        # 落点光环进度 0..1，0 表示没有
-        self.k = 0.0105          # 弹簧刚度（越大越"灵敏"）
-        self.damp = 0.80
-        self.scale = 1.0
-        self.slot = slot
-        self.done_at = 0.0
+        self.sx = 0.0
+        self.sy = 0.0
+        self.t0 = 0.0
+        self.dur = _DUR_MIN
         self.delay = 0.0
+        self.moving = False
+        self.scale = 1.0
+        self.body = 0
+        self.slot = slot
 
 
 class CursorLayer:
-    """透明覆盖窗 + 光标物理动画。任何异常都静默降级，绝不影响主程序。"""
+    """透明覆盖窗 + 精确补间动画。任何异常都静默降级，绝不影响主程序。"""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -70,25 +98,23 @@ class CursorLayer:
         self._cv: Optional[tk.Canvas] = None
         self._root: Optional[tk.Misc] = None
         self._cursors: List[_Cursor] = []
-        self._rng = random.Random(20261129)
         self._job = None
         self._phase = "off"        # off / idle / active
         self._last_active = 0.0
-        self._idle_after = 2.4     # 多久没活干就收拢
-        self._anchor = (0, 0)      # 屏幕坐标，收拢点
-        self._origin = (0, 0)      # 覆盖窗左上角（屏幕坐标）
+        self._anchor = (0, 0)
+        self._origin = (0, 0)
         self._size = (1, 1)
         self._enabled = True
         self._count = 8
         self._purpose = ""
         self._visible = True
         self._root_box = None
-        self._queue: List[Tuple[float, float]] = []
-        self._queued_at = 0.0
+        self._pending: List[Tuple[float, float, float]] = []  # (x, y, delay)
+        self._last_raise = 0.0
+        self._done_at = 0.0
 
     # ------------------------------------------------------------------ 建窗
     def attach(self, root: tk.Misc, count: int = 8) -> bool:
-        """建透明覆盖窗。返回是否成功；失败只记状态，不抛异常。"""
         with self._lock:
             if not self._enabled:
                 return False
@@ -122,19 +148,21 @@ class CursorLayer:
                 self._click_through(w)
                 w.update_idletasks()
                 for c in self._cursors:
-                    c.x = c.tx = float(self._anchor[0])
-                    c.y = c.ty = float(self._anchor[1])
+                    c.x = c.tx = c.sx = float(self._anchor[0])
+                    c.y = c.ty = c.sy = float(self._anchor[1])
                 self._phase = "idle"
                 self._paint()
                 self._schedule()
+                _dbg("attach ok size=%s origin=%s" % (self._size, self._origin))
                 return True
-            except Exception:
+            except Exception as exc:
+                _dbg("attach fail %r" % (exc,))
                 self._win = None
                 self._cv = None
                 return False
 
     def _click_through(self, win: tk.Toplevel) -> None:
-        """extern style: 透明穿透 + 不抢焦点 + 工具窗，保证不挡真鼠标点击。"""
+        """透明穿透 + 不抢焦点 + 工具窗，保证不挡真鼠标点击。"""
         try:
             import ctypes
             from ctypes import wintypes
@@ -154,12 +182,13 @@ class CursorLayer:
 
     def _build_cursors(self) -> None:
         self._cursors = [_Cursor(i) for i in range(self._count)]
-        # 弹簧随机化，让同一批目标也有先后快慢，看起来像多只独立 agent
+        cv = self._cv
+        if cv is None:
+            return
+        # 图元只建一次，之后每帧只改坐标（不再 delete/create，帧率高也不卡）
         for c in self._cursors:
-            c.k = self._rng.uniform(0.017, 0.026)
-            c.damp = self._rng.uniform(0.78, 0.84)
-            c.scale = self._rng.uniform(0.86, 1.06)
-            c.trail = []
+            c.body = cv.create_polygon(0, 0, 1, 0, 2, 0, fill=_FILL,
+                                       outline=_EDGE, width=1.2)
 
     def detach(self) -> None:
         with self._lock:
@@ -179,26 +208,24 @@ class CursorLayer:
             self._phase = "off"
 
     def set_visible(self, visible: bool) -> None:
-        """主窗口失焦时藏起来，别让箭头浮到别的软件上去。"""
         with self._lock:
             self._visible = bool(visible)
+            _dbg("set_visible %s" % visible)
             self._sync_shown()
 
     # ------------------------------------------------------------------ 几何
     def _sync_geometry(self) -> None:
-        """覆盖窗贴合主窗口（外扩 40px，给散开留空间）。窗口没动就直接返回。"""
         try:
             r = self._root
             if r is None:
                 return
             if not r.winfo_viewable():
-                # 最小化/隐藏时把覆盖层也藏起来，别在桌面上留下一串箭头
                 if self._win is not None and self._win.winfo_viewable():
                     self._win.withdraw()
                 return
             box = (r.winfo_rootx(), r.winfo_rooty(),
                    r.winfo_width(), r.winfo_height())
-            if box == getattr(self, "_root_box", None) and self._win is not None:
+            if box == self._root_box and self._win is not None:
                 return
             self._root_box = box
             x = box[0] - 40
@@ -207,7 +234,8 @@ class CursorLayer:
             h = max(240, box[3] + 80)
             self._origin = (x, y)
             self._size = (w, h)
-            self._anchor = (x + int(w * 0.5), y + int(h * 0.62))
+            # 待命点放在窗口右下角内侧，不压住正文和表格
+            self._anchor = (x + w - 92, y + h - 96)
             self._win.geometry(f"{w}x{h}+{x}+{y}")
             self._sync_shown()
         except Exception:
@@ -219,10 +247,25 @@ class CursorLayer:
             if w is not None and self._visible and not w.winfo_viewable():
                 w.deiconify()
                 w.lift()
+                self._raise()
             elif w is not None and not self._visible and w.winfo_viewable():
                 w.withdraw()
         except Exception:
             pass
+
+    def _raise(self) -> None:
+        """贴回最顶层：主窗口/选品窗也是 topmost，光靠 lift() 会被盖住。"""
+        try:
+            w = self._win
+            if w is None:
+                return
+            # 先取消再重设 topmost，可以把自己重新排到 topmost 组的最前面
+            w.attributes("-topmost", False)
+            w.attributes("-topmost", True)
+            w.lift()
+            _dbg("raise tk ok")
+        except Exception as exc:
+            _dbg("raise fail %r" % (exc,))
 
     def _to_canvas(self, sx: float, sy: float) -> Tuple[float, float]:
         return sx - self._origin[0], sy - self._origin[1]
@@ -230,7 +273,7 @@ class CursorLayer:
     # ------------------------------------------------------------------ 触发
     def fan(self, points: Sequence[Tuple[float, float]], purpose: str = "",
             hold: float = 1.6) -> None:
-        """把一批屏幕坐标当目标，光标散开去各自的目标。"""
+        """一批屏幕坐标 = 一批真实控件。光标依次接力跑完，像在按流程点。"""
         with self._lock:
             if not self._enabled or self._win is None:
                 return
@@ -239,50 +282,67 @@ class CursorLayer:
                 return
             self._sync_geometry()
             self._purpose = purpose
+            _dbg("fan %d pts %s" % (len(pts), pts[:3]))
             self._phase = "active"
             self._last_active = time.time()
-            n = len(self._cursors)
-            # 目标不够就按顺序补，够就轮转取；每只加一点偏移避免完全重叠
+            self._pending = [(p[0], p[1], 0.0) for p in pts]
+            self._done_at = 0.0
+            now = time.time()
             for i, c in enumerate(self._cursors):
-                tx, ty = pts[i % len(pts)]
-                jx = self._rng.uniform(-7.0, 7.0)
-                jy = self._rng.uniform(-5.0, 5.0)
-                c.tx, c.ty = tx + jx, ty + jy
-                c.delay = 0.0
-                c.ripple = 0.0
-                c.done_at = 0.0
+                self._dispatch(c, now + i * _STAGGER)
+            self._sync_shown()
+            self._raise()
             self._paint()
             self._schedule()
 
+    def _dispatch(self, c: _Cursor, launch_at: float) -> bool:
+        """给自己派下一个目标：起点就是当前位置，时长按距离换算，落点精确。"""
+        if not self._pending:
+            return False
+        tx, ty = self._pending.pop(0)[:2]
+        c.sx, c.sy = c.x, c.y
+        c.tx, c.ty = tx, ty
+        dist = math.hypot(tx - c.sx, ty - c.sy)
+        c.dur = max(_DUR_MIN, min(_DUR_MAX, dist / _SPEED))
+        c.delay = max(0.0, launch_at - time.time())
+        c.t0 = time.time() + c.delay
+        c.moving = True
+        return True
+
     def burst(self, point: Tuple[float, float], n: int = 4,
               purpose: str = "") -> None:
-        """围绕一个点散开再收回（适合"刷新了一下"这种小动作）。"""
+        """围绕一个点散开再收回（"刷新了一下"这种小动作）。"""
         cx, cy = float(point[0]), float(point[1])
         pts = []
         for k in range(max(1, n)):
             a = math.radians(-90 + k * (360.0 / max(1, n)))
-            pts.append((cx + math.cos(a) * 34.0, cy + math.sin(a) * 22.0))
+            pts.append((cx + math.cos(a) * 30.0, cy + math.sin(a) * 20.0))
         self.fan(pts, purpose=purpose)
 
     def idle(self, hard: bool = False) -> None:
-        """收工：全部缩回锚点合成一只。"""
+        """收工：全部回到待命点，只留一只，干净的三角，没有光圈。"""
         with self._lock:
             if self._win is None:
                 return
             self._sync_geometry()
             ax, ay = self._anchor
-            for c in self._cursors:
-                c.tx = float(ax)
-                c.ty = float(ay)
-                c.ripple = 0.0
+            self._pending = []
+            self._done_at = 0.0
+            now = time.time()
+            for i, c in enumerate(self._cursors):
+                c.sx, c.sy = c.x, c.y
+                c.tx, c.ty = float(ax), float(ay)
+                dist = math.hypot(c.tx - c.sx, c.ty - c.sy)
+                c.dur = max(_DUR_MIN, min(_DUR_MAX, dist / _SPEED))
+                c.delay = 0.0
+                c.t0 = now + i * 0.02
+                c.moving = True
+                if hard:
+                    c.x = c.sx = c.tx
+                    c.y = c.sy = c.ty
+                    c.moving = False
             self._phase = "idle"
             self._last_active = 0.0
-            if hard:
-                for c in self._cursors:
-                    c.x = c.tx
-                    c.y = c.ty
-                    c.vx = c.vy = 0.0
-                    c.trail = []
             self._paint()
             self._schedule()
 
@@ -298,12 +358,12 @@ class CursorLayer:
 
     # ------------------------------------------------------------------ 动画
     def _schedule(self) -> None:
-        if self._win is None:
+        if self._win is None or self._job is not None:
             return
-        if self._job is not None:
-            return
+        moving = any(c.moving for c in self._cursors)
+        gap = _TICK_MS if moving else _IDLE_TICK_MS
         try:
-            self._job = self._win.after(_TICK_MS, self._tick)
+            self._job = self._win.after(gap, self._tick)
         except Exception:
             self._job = None
 
@@ -321,65 +381,54 @@ class CursorLayer:
             self._sync_geometry()
         except Exception:
             pass
-        dt = _TICK_MS / 1000.0
-        settled = True
+        now = time.time()
+        if self._phase == 'active' and now - self._last_raise > 0.3:
+            self._last_raise = now
+            self._raise()
+        moving = False
         for c in self._cursors:
-            dx = c.tx - c.x
-            dy = c.ty - c.y
-            dist = math.hypot(dx, dy)
-            if dist > 0.6:
-                settled = False
-                c.vx += dx * c.k
-                c.vy += dy * c.k
-                c.vx *= c.damp
-                c.vy *= c.damp
-                # 限速，别一帧飞过半个屏幕（灵敏度高但看得清轨迹）
-                sp = math.hypot(c.vx, c.vy)
-                cap = 18.0
-                if sp > cap:
-                    c.vx *= cap / sp
-                    c.vy *= cap / sp
-                c.x += c.vx
-                c.y += c.vy
-                if c.trail and math.hypot(c.x - c.trail[-1][0],
-                                          c.y - c.trail[-1][1]) < 2.0:
-                    pass
-                else:
-                    c.trail.append((c.x, c.y))
-                    if len(c.trail) > 5:
-                        c.trail.pop(0)
-            else:
+            if not c.moving:
+                continue
+            if now < c.t0:
+                moving = True
+                continue
+            p = (now - c.t0) / c.dur if c.dur > 0 else 1.0
+            if p >= 1.0:
+                # 到位：钉死在目标坐标（准确性优先，不回弹、不飘）
                 c.x, c.y = c.tx, c.ty
-                c.vx = c.vy = 0.0
-                if self._phase == "active":
-                    if c.done_at <= 0.0:
-                        c.done_at = time.time()
-                        c.ripple = 0.001     # 到位闪一下落点
-                    else:
-                        c.ripple = 0.0
-            if c.ripple > 0.0:
-                c.ripple += dt * 2.6
-                if c.ripple >= 1.0:
-                    c.ripple = 0.0
-        # 空闲太久 -> 收拢
-        if (self._phase == "active" and settled and self._last_active
-                and time.time() - self._last_active > self._idle_after):
-            self._phase = "idle"
-            ax, ay = self._anchor
-            for c in self._cursors:
-                c.tx, c.ty = float(ax), float(ay)
-        # 收拢到底：全部钉死在锚点，真正叠成一个箭头（不再弹簧残留几像素抖动）
-        if self._phase == "idle":
-            ax, ay = self._anchor
-            if all(abs(c.x - ax) < 5.0 and abs(c.y - ay) < 5.0 for c in self._cursors):
+                c.moving = False
+                if self._phase == "active" and self._pending:
+                    if self._dispatch(c, time.time() + _STAGGER):
+                        moving = True
+                        continue
+            else:
+                e = _ease_out_cubic(p)
+                c.x = c.sx + (c.tx - c.sx) * e
+                c.y = c.sy + (c.ty - c.sy) * e
+                moving = True
+        if not moving and self._phase == "active":
+            # 全部到位：先停 _HOLD 秒让人看清"点在这里"，再统一归位
+            if not self._done_at:
+                self._done_at = now
+            if now - self._done_at >= _HOLD:
+                self._done_at = 0.0
+                self._phase = "idle"
+                ax, ay = self._anchor
                 for c in self._cursors:
-                    c.x = c.tx = float(ax)
-                    c.y = c.ty = float(ay)
-                    c.vx = c.vy = 0.0
-                    c.trail = []
-                settled = True
+                    c.sx, c.sy = c.x, c.y
+                    c.tx, c.ty = float(ax), float(ay)
+                    dist = math.hypot(c.tx - c.sx, c.ty - c.sy)
+                    c.dur = max(_DUR_MIN, min(_DUR_MAX, dist / _SPEED))
+                    c.t0 = now
+                    c.moving = True
+                moving = True
         self._paint()
-        gap = _TICK_MS if (self._phase == "active" or not settled) else 120
+        if moving:
+            gap = _TICK_MS
+        elif self._phase == "active":
+            gap = 40
+        else:
+            gap = _IDLE_TICK_MS
         try:
             self._job = self._win.after(gap, self._tick)
         except Exception:
@@ -390,49 +439,26 @@ class CursorLayer:
         cv = self._cv
         if cv is None:
             return
+        ax, ay = self._anchor
+        # 待命且全部叠在一起：只画第一只，其余隐藏
+        coalesced = (self._phase != "active"
+                     and all(abs(c.x - ax) < 0.8 and abs(c.y - ay) < 0.8
+                             for c in self._cursors))
         try:
-            cv.delete("all")
+            for i, c in enumerate(self._cursors):
+                if coalesced and i > 0:
+                    cv.itemconfigure(c.body, state="hidden")
+                    continue
+                cx, cy = self._to_canvas(c.x, c.y)
+                h = _H * c.scale
+                pts = []
+                for px, py in _SHAPE:
+                    pts.append(cx + px * h)
+                    pts.append(cy + py * h)
+                cv.coords(c.body, *pts)
+                cv.itemconfigure(c.body, state="normal")
         except Exception:
             return
-        ax, ay = self._to_canvas(*self._anchor)
-        coalesced = self._phase == "idle" and all(
-            abs(c.x - self._anchor[0]) < 1.6 and abs(c.y - self._anchor[1]) < 1.6
-            for c in self._cursors)
-        # 收拢态：只画一只（其余已经叠在同一点，画了也看不出来，还省开销）
-        draw_list = self._cursors[:1] if coalesced else self._cursors
-        for c in draw_list:
-            cx, cy = self._to_canvas(c.x, c.y)
-            # 拖尾：几段渐弱的短线，强调"从哪飞过来"
-            if len(c.trail) >= 2:
-                for i in range(len(c.trail) - 1):
-                    x1, y1 = self._to_canvas(*c.trail[i])
-                    x2, y2 = self._to_canvas(*c.trail[i + 1])
-                    if math.hypot(x2 - x1, y2 - y1) < 3.0:
-                        continue
-                    st = ("gray12", "gray25", "gray50", "gray75")[
-                        max(0, min(3, i + len(c.trail) - 5))]
-                    cv.create_line(x1, y1, x2, y2, fill=c.color, width=1,
-                                   stipple=st)
-            # 落点光环
-            if c.ripple > 0.0:
-                rr = 3.0 + c.ripple * 15.0
-                st = "gray50" if c.ripple < 0.5 else "gray25"
-                cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
-                               outline=c.color, width=2, stipple=st)
-            # 箭头本体：先垫一层淡阴影，再画彩色主体 + 深色描边，任何背景上都立得住
-            s = 1.55 * c.scale
-            if coalesced:
-                s *= 1.12
-            body = [(cx + px * s, cy + py * s) for px, py in _ARROW]
-            shadow = [(cx + px * s + 2.2, cy + py * s + 3.0) for px, py in _ARROW]
-            cv.create_polygon(shadow, fill="#0B1220", outline="", stipple="gray12")
-            cv.create_polygon(body, fill=c.color, outline=_OUTLINE, width=1.4)
-        if coalesced:
-            # 收拢点上加一层很淡的呼吸光，表明"待命中"
-            beat = 0.5 + 0.5 * math.sin(time.time() * 1.6)
-            rr = 7.0 + beat * 3.0
-            cv.create_oval(ax - rr, ay - rr, ax + rr, ay + rr,
-                           outline="#0A84FF", width=1, stipple="gray25")
 
 
 cursor_layer = CursorLayer()
