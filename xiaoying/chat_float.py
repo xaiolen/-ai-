@@ -18,6 +18,114 @@ SUB = "#5C6B86"
 ACCENT = "#3E5C9E"
 LINE = "#E6EAF0"
 
+class ChatBall(tk.Toplevel):
+    """桌面常驻白色悬浮小球：默认就是它，点一下弹出聊天框，可拖到任意位置。"""
+
+    SIZE = 70
+
+    def __init__(self, app, on_open_chat):
+        super().__init__(app)
+        self.app = app
+        self._on_open = on_open_chat
+        self._drag = None
+        self._moved = 0
+        try:
+            fam = tkfont.nametofont("TkDefaultFont").actual("family")
+        except Exception:
+            fam = "Microsoft YaHei UI"
+        self.fam = fam
+
+        self.title("小莹")
+        self.overrideredirect(True)
+        self.configure(bg="#010203", highlightthickness=0, bd=0)
+        try:
+            self.wm_attributes("-transparentcolor", "#010203")
+            self.wm_attributes("-topmost", True)
+        except Exception:
+            pass
+
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        x = max(20, sw - 110)
+        y = max(80, int(sh * 0.55))
+        self.geometry(f"{self.SIZE}x{self.SIZE}+{x}+{y}")
+
+        self.cv = tk.Canvas(self, width=self.SIZE, height=self.SIZE,
+                            bg="#010203", highlightthickness=0, bd=0,
+                            cursor="hand2")
+        self.cv.pack(fill="both", expand=True)
+        self._paint()
+
+        self.cv.bind("<ButtonPress-1>", self._press)
+        self.cv.bind("<B1-Motion>", self._motion)
+        self.cv.bind("<ButtonRelease-1>", self._release)
+        self.cv.bind("<Enter>", self._hover_in)
+        self.cv.bind("<Leave>", self._hover_out)
+        self._click_through()
+
+    def _click_through(self) -> None:
+        """不抢焦点、不当普通窗口；点击仍由 Ball 自己的绑定接收。"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            hwnd = u.GetParent(self.winfo_id()) or self.winfo_id()
+            GWL_EXSTYLE = -20
+            WS_EX_LAYERED = 0x00080000
+            WS_EX_NOACTIVATE = 0x08000000
+            WS_EX_TOOLWINDOW = 0x00000080
+            cur = u.GetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE)
+            u.SetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE,
+                             cur | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+        except Exception:
+            pass
+
+    def _paint(self, hover: bool = False) -> None:
+        cv = self.cv
+        cv.delete("all")
+        s = self.SIZE
+        cx, cy = s / 2.0, s / 2.0
+        r = 26.0
+        # 外圈柔光
+        cv.create_oval(cx - r - 5, cy - r - 5, cx + r + 5, cy + r + 5,
+                       fill="#010203", outline="#3E5C9E", width=1, stipple="gray12")
+        # 白球主体
+        body = "#FFFFFF" if not hover else "#EEF3FB"
+        cv.create_oval(cx - r, cy - r, cx + r, cy + r,
+                       fill=body, outline="#3E5C9E", width=2)
+        # 高光
+        cv.create_oval(cx - r + 6, cy - r + 5, cx - 4, cy - 4,
+                       fill="#FFFFFF", outline="", stipple="gray25")
+        cv.create_text(cx, cy + 1, text="莹", fill=ACCENT,
+                       font=(self.fam, 15, "bold"))
+
+    def _press(self, event) -> None:
+        self._drag = (self.winfo_x() - event.x_root,
+                      self.winfo_y() - event.y_root)
+        self._moved = 0
+
+    def _motion(self, event) -> None:
+        if not self._drag:
+            return
+        nx = event.x_root + self._drag[0]
+        ny = event.y_root + self._drag[1]
+        self.geometry(f"+{nx}+{ny}")
+        self._moved += 1
+
+    def _release(self, _event) -> None:
+        if self._moved < 4:
+            try:
+                self._on_open()
+            except Exception:
+                pass
+        self._drag = None
+
+    def _hover_in(self, _e) -> None:
+        self._paint(hover=True)
+
+    def _hover_out(self, _e) -> None:
+        self._paint(hover=False)
+
 
 class FloatingChat(tk.Toplevel):
     def __init__(self, app):

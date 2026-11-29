@@ -286,12 +286,21 @@ class ProfitPage(tk.Frame):
         left.pack(side="left", padx=(28, 10), pady=(16, 12))
         tk.Label(left, text="小莹  /  利润测算", bg=C["panel"], fg=C["sub"],
                  font=_font(9, "bold")).pack(anchor="w")
-        tk.Label(left, text="汽车配件 · 单件利润测算", bg=C["panel"], fg=C["text"],
+        tk.Label(left, text="单件利润测算", bg=C["panel"], fg=C["text"],
                  font=_font(20, "bold")).pack(anchor="w", pady=(2, 0))
         tk.Label(left, text="改深色输入自动重算 · 不把 18% 纸面利润当真",
                  bg=C["panel"], fg=C["sub"], font=_font(10)).pack(anchor="w", pady=(4, 0))
         right = tk.Frame(head, bg=C["panel"])
         right.pack(side="right", padx=(10, 22), pady=(18, 12))
+        # “选择平台”挪到标题栏右侧：TK=跨境（外币口径），抖音=国内（人民币口径）
+        tk.Label(right, text="选择平台", bg=C["panel"], fg=C["sub"],
+                 font=_font(10)).pack(side="left", padx=(0, 6))
+        combo = ttk.Combobox(right, textvariable=self.platform_var,
+                             values=PLATFORM_VALUES, state="readonly",
+                             width=10, font=_font(10))
+        combo.pack(side="left", padx=(0, 10))
+        combo.bind("<<ComboboxSelected>>", self._on_platform_pick)
+        self.platform_combo = combo
         if self.on_back:
             tk.Button(right, text="←  返回选品", command=self.on_back, bd=0,
                       bg=C["panel"], fg=C["accent"], activebackground=C["hover"],
@@ -352,27 +361,43 @@ class ProfitPage(tk.Frame):
         self.body.bind("<Configure>", self._on_body)
         self.canvas.bind("<Configure>", self._on_canvas)
         self.canvas.bind("<MouseWheel>", self._wheel)
+        self.canvas.bind("<Button-4>", self._wheel)
+        self.canvas.bind("<Button-5>", self._wheel)
         self.body.bind("<MouseWheel>", self._wheel)
+        self.body.bind("<Button-4>", self._wheel)
+        self.body.bind("<Button-5>", self._wheel)
         self._build_table()
         self._apply_country(self.country_var.get(), set_fx=False)
         self._bind_wheel(self.body)
+        self._on_body()
 
     def _bind_wheel(self, widget) -> None:
         """递归把滚轮绑到 body 内所有子控件，避免悬停在输入框/标签上时滚轮被吃掉。"""
         try:
             widget.bind("<MouseWheel>", self._wheel)
+            widget.bind("<Button-4>", self._wheel)
+            widget.bind("<Button-5>", self._wheel)
         except Exception:
             pass
         for child in widget.winfo_children():
             self._bind_wheel(child)
 
     def _wheel(self, event) -> None:
-        # 一格滚轮 = 3 行，之前一格只走 1 行，滑半天不动
+        # 一格滚轮 = 3 行；兼容 Windows MouseWheel 与 Linux Button-4/5
         try:
-            steps = max(1, int(round(abs(event.delta) / 120.0 * 3)))
-            self.canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
+            if getattr(event, "num", None) == 4:
+                steps = -3
+            elif getattr(event, "num", None) == 5:
+                steps = 3
+            else:
+                d = getattr(event, "delta", 0) or 0
+                if d == 0:
+                    return "break"
+                steps = -3 if d > 0 else 3
+            self.canvas.yview_scroll(steps, "units")
+            return "break"
         except Exception:
-            pass
+            return "break"
 
     def _on_body(self, _event=None) -> None:
         try:
@@ -440,9 +465,6 @@ class ProfitPage(tk.Frame):
             note_lab.grid(row=r, column=2, sticky="w", padx=8, pady=3)
             self.note_labels[key] = note_lab
             r += 1
-            if key == "fx":
-                # 用户要求：汇率/国家这一行下面，再放一个"选择平台"
-                r = self._platform_row(r)
 
         for key, label, fmt in OUTPUTS:
             if key in SECTIONS:

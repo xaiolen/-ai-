@@ -27,13 +27,15 @@ import time
 import tkinter as tk
 from typing import List, Optional, Sequence, Tuple
 
-# 箭头光标轮廓（以尖端为原点、向右下展开，单位 1 约等于 1 像素的 2 倍）
+# 标准箭头指针轮廓（以热点尖端为原点，向右下展开），造型对齐系统原生指针：
+# 尖三角 + 尾部缺口，不用那种单薄的三角鳍。
 _ARROW = (
-    (0.0, 0.0), (0.0, 17.0), (4.2, 13.2), (7.0, 19.6), (10.2, 18.2),
-    (7.4, 11.9), (12.6, 11.6),
+    (0.0, 0.0), (0.0, 16.6), (4.6, 13.4), (7.4, 19.8), (10.8, 18.2),
+    (7.9, 12.0), (13.2, 11.6),
 )
-_PALETTE = ("#0A84FF", "#BF5AF2", "#30D158", "#FFD60A", "#FF9F0A",
-            "#64D2FF", "#FF375F", "#5E5CE6", "#32ADE6", "#FF6482")
+_PALETTE = ("#2F80ED", "#9B51E0", "#27AE60", "#F29900", "#EB5757",
+            "#56CCF2", "#FF6B9D", "#6C5CE7", "#1ABC9C", "#E8B44A")
+_OUTLINE = "#0E1522"
 _TICK_MS = 28
 
 
@@ -417,12 +419,14 @@ class CursorLayer:
                 st = "gray50" if c.ripple < 0.5 else "gray25"
                 cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
                                outline=c.color, width=2, stipple=st)
-            # 箭头本体（白色描边 + 彩色填充，任何背景上都看得清）
-            s = 1.62 * c.scale
+            # 箭头本体：先垫一层淡阴影，再画彩色主体 + 深色描边，任何背景上都立得住
+            s = 1.55 * c.scale
             if coalesced:
-                s *= 1.16
-            pts = [(cx + px * s, cy + py * s) for px, py in _ARROW]
-            cv.create_polygon(pts, fill=c.color, outline="#FFFFFF", width=1)
+                s *= 1.12
+            body = [(cx + px * s, cy + py * s) for px, py in _ARROW]
+            shadow = [(cx + px * s + 2.2, cy + py * s + 3.0) for px, py in _ARROW]
+            cv.create_polygon(shadow, fill="#0B1220", outline="", stipple="gray12")
+            cv.create_polygon(body, fill=c.color, outline=_OUTLINE, width=1.4)
         if coalesced:
             # 收拢点上加一层很淡的呼吸光，表明"待命中"
             beat = 0.5 + 0.5 * math.sin(time.time() * 1.6)

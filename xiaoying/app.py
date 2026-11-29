@@ -421,11 +421,12 @@ class App(tk.Tk):
                 pass
             wb.focus_force()
             _dbg("focus ok")
-            # 启动后直接给用户一个能说话的悬浮对话框，不用先找“执行台”。
+            # 启动后先常驻一个白色悬浮小球，点小球才弹出聊天框。
             try:
-                self.after(1200, self.open_float_chat)
+                self.after(1200, self.ensure_ball)
             except Exception:
                 pass
+            self._apply_cursor_policy()
         except Exception as exc:
             _dbg(f"ERROR {exc!r}")
             pass
@@ -2861,8 +2862,33 @@ class App(tk.Tk):
         """兼容旧入口：现在统一打开悬浮对话框，不再进“执行台”大窗口。"""
         self.open_float_chat()
 
+    def ensure_ball(self):
+        """常驻桌面的白色悬浮小球；点小球才弹出聊天框。"""
+        try:
+            ball = getattr(self, "chat_ball", None)
+            if ball is not None and ball.winfo_exists():
+                ball.lift()
+                return ball
+            from .chat_float import ChatBall
+            self.chat_ball = ChatBall(self, on_open_chat=self.open_float_chat)
+            return self.chat_ball
+        except Exception as e:
+            self.log(f"悬浮小球创建失败：{e}", "warn")
+            return None
+
+    def _apply_cursor_policy(self) -> None:
+        """按配置隐藏/恢复系统真实指针（只在小莹窗口内生效）。"""
+        try:
+            ui = self.cfg.get("ui") or {}
+            hide = bool(ui.get("hide_system_cursor", False))
+            cur = "none" if hide else "arrow"
+            self.configure(cursor=cur)
+            self.option_add("*Cursor", cur)
+        except Exception:
+            pass
+
     def open_float_chat(self):
-        """打开置顶悬浮对话框：发什么就直接执行/回答。"""
+        """打开置顶悬浮对话框：发什么就直接执行/回答。小球保留在桌面上。"""
         try:
             fc = getattr(self, "float_chat", None)
             if fc is not None and fc.winfo_exists():
@@ -3256,6 +3282,8 @@ class App(tk.Tk):
 
         _llm0 = self.cfg.get("llm") or {}
         portable_var = tk.BooleanVar(value=bool(_llm0.get("secret_portable", False)))
+        _ui0 = self.cfg.get("ui") or {}
+        hide_cursor_var = tk.BooleanVar(value=bool(_ui0.get("hide_system_cursor", False)))
         portable_chk = tk.Checkbutton(
             win, text="便携密钥模式：云端 Key 明文保存，拷贝 config.json 到其它电脑可直接连接；"
                       "单机单人使用建议保持关闭（DPAPI 加密）",
@@ -3340,6 +3368,8 @@ class App(tk.Tk):
             model_profiles.update(self.cfg, name, patch, persist=False)
             model_profiles.activate(self.cfg, name, persist=True)
             self.cfg.setdefault("llm", {})["secret_portable"] = bool(portable_var.get())
+            self.cfg.setdefault("ui", {})["hide_system_cursor"] = bool(hide_cursor_var.get())
+            self._apply_cursor_policy()
             # 手动选档：勾选自动则下次启动重新探测，否则锁定当前档位
             sel = self.cfg.setdefault("model_selection", {})
             sel["auto"] = bool(auto_var.get())
@@ -3355,6 +3385,11 @@ class App(tk.Tk):
 
         tools = tk.Frame(win, bg=C["bg"])
         tools.grid(row=14, column=0, columnspan=3, sticky="w", padx=18, pady=(12, 0))
+        tk.Checkbutton(
+            tools, text="隐藏系统鼠标指针（叠加的多光标仍显示；只在小莹窗口内生效）",
+            variable=hide_cursor_var, bg=C["bg"], fg=C["sub"], selectcolor=C["panel2"],
+            activebackground=C["bg"], activeforeground=C["text"],
+            font=(self.th["family"], 9)).pack(side="left", padx=(0, 18))
         self._btn(tools, "打开模型文件夹", self._open_model_library,
                   kind="primary", small=True).pack(side="left", padx=(0, 8))
         self._btn(tools, "Excel/WPS 连接器", lambda: self._open_excel_connector(win),

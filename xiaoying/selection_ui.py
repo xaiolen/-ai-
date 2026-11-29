@@ -1004,37 +1004,12 @@ class Workbench(tk.Toplevel):
             self._star_twinkle = []
 
     def _dash_fx(self, w: int, h: int) -> None:
-        """界面动效层：星光闪烁、地球卫星绕飞、KPI 扫光、趋势线游标。"""
+        """界面动效层：KPI 扫光、趋势线游标（地球/卫星/星野已随大屏改版去掉）。"""
         cv = self.home
         cv.delete("dashfx")
         t = time.time()
 
-        # 1) 星光呼吸
-        for k, iid in enumerate(getattr(self, "_star_twinkle", None) or []):
-            ph = (t * 1.5 + k * 0.63) % 1.0
-            try:
-                cv.itemconfigure(iid, fill=("#FFFFFF" if ph < 0.26 else
-                                            ("#AFC3DE" if ph < 0.62 else "#5E6C86")))
-            except Exception:
-                pass
-
-        # 2) 地球轨道卫星：两颗，一正一反，带一圈淡光
-        eg = getattr(self, "_dash_earth_geo", None)
-        if eg:
-            cx, cy, R = float(eg[0]), float(eg[1]), float(eg[2])
-            for rr, sq, sp, ph, col in ((1.10, 0.26, 0.85, 0.0, "#64D2FF"),
-                                        (1.16, 0.20, -0.52, 1.9, "#BF5AF2")):
-                a = t * sp + ph
-                ex = cx + math.cos(a) * R * rr
-                ey = cy + math.sin(a) * R * rr * sq
-                front = math.sin(a) >= 0
-                col2 = col if front else _dash_tint(col, "#0B1020", 0.55)
-                cv.create_oval(ex - 4.0, ey - 4.0, ex + 4.0, ey + 4.0,
-                               outline=col2, width=1, stipple="gray12", tags="dashfx")
-                cv.create_oval(ex - 1.9, ey - 1.9, ex + 1.9, ey + 1.9,
-                               fill=col2, outline="", tags="dashfx")
-
-        # 3) KPI 顶边扫光：一条亮光沿着细线走，四张卡错开相位
+        # 1) KPI 顶边扫光：一条亮光沿着细线走，四张卡错开相位
         for i, (kx1, ky, kx2, col) in enumerate(getattr(self, "_dash_kpi_lines", [])):
             span = max(1.0, kx2 - kx1)
             frac = (t * 0.42 + i * 0.31) % 1.0
@@ -1369,13 +1344,13 @@ class Workbench(tk.Toplevel):
         now = time.localtime()
 
         # ---- 底：深空渐变 + 星野 + 两团极淡星云（沿用地球录屏那套背景）
-        self._vgrad(0, 0, w, h, "#05070D", "#0B1020")
-        for nx, ny, nr, col in ((0.28, 0.10, 0.55, "#14213D"),
-                                (0.86, 0.78, 0.50, "#1B1436")):
+        # 妙手风深青蓝地图底：去掉原来的深空星野与紫黑洞云
+        self._vgrad(0, 0, w, h, "#071C23", "#0C3340")
+        for nx, ny, nr, col in ((0.28, 0.10, 0.55, "#0E3A47"),
+                                (0.86, 0.78, 0.50, "#0A2A38")):
             cv.create_oval(w * nx - w * nr, h * ny - h * nr * 0.8,
                            w * nx + w * nr, h * ny + h * nr * 0.8,
                            fill=col, outline="", stipple="gray12")
-        self._dash_stars(w, h)
         cv.create_line(0, 70, w, 70, fill=DASH["line"])
         cv.create_line(0, h - 8, w, h - 8, fill=DASH["line"])
 
@@ -1405,9 +1380,18 @@ class Workbench(tk.Toplevel):
             self._txt(nx + nw / 2.0, 29, label, 9, DASH["sub"], anchor="center")
             self._home_hits.append((nx, 12, nx + nw, 46, fn))
             nx += nw + 8
-        cv.create_text(w - 24, 26, text=time.strftime("%H:%M:%S", now), anchor="e",
+        # 右侧：设置按钮放在时间左边，时钟相应往左挪
+        set_w = 70
+        sx2 = w - 24
+        sx1 = sx2 - set_w
+        _round_rect(cv, sx1, 12, sx2, 46, 9, fill=DASH["panel2"],
+                    outline=DASH["line"], width=1)
+        self._txt((sx1 + sx2) / 2.0, 29, "⚙ 设置", 9, DASH["sub"], anchor="center")
+        self._home_hits.append((sx1, 12, sx2, 46, self.app.act_settings))
+        clock_x = sx1 - 18
+        cv.create_text(clock_x, 26, text=time.strftime("%H:%M:%S", now), anchor="e",
                        fill=acc, font=_font(16, "bold"), tags="dashclock")
-        self._txt(w - 24, 47,
+        self._txt(clock_x, 47,
                   time.strftime("%Y.%m.%d", now) + " · 星期" + "一二三四五六日"[now.tm_wday]
                   + "　· 数据源 " + ("示例" if d["sample"] else "本机商品库"),
                   8, DASH["sub"], anchor="e")
@@ -1419,12 +1403,12 @@ class Workbench(tk.Toplevel):
         self._dash_trend_line = None
         kc = max(120.0, (w - 48 - gap * 3) / 4.0)
         kpis = [
-            ("商品库总量", f"{d['total']:,}", "已入库商品数" if d["has"] else "暂无数据 · 先跑一轮选品",
-             DASH["cyan"], "▤"),
-            ("近 7 天销量", _dash_money(d["sales7"]), "TOP 商品合计" if d["has"] else "示例值",
-             DASH["blue"], "⇅"),
-            ("近 7 天 GMV", _dash_money(d["gmv7"]), "售价 × 销量" if d["has"] else "示例值",
+            ("订单量", _dash_money(d["sales7"]), "TOP 商品合计件数" if d["has"] else "暂无数据 · 先跑一轮选品",
+             DASH["cyan"], "⇅"),
+            ("销售额", _dash_money(d["gmv7"]), "售价 × 销量" if d["has"] else "示例值",
              DASH["gold"], "¥"),
+            ("商品库总量", f"{d['total']:,}", "已入库商品数" if d["has"] else "暂无数据 · 先跑一轮选品",
+             DASH["blue"], "▤"),
             ("预估佣金", _dash_money(d["comm"]), "GMV × 佣金率" if d["has"] else "示例值",
              DASH["ok"], "%"),
         ]
@@ -1440,26 +1424,24 @@ class Workbench(tk.Toplevel):
             # 记下顶边细线的位置，动效层沿着它扫光
             self._dash_kpi_lines.append((kx + 14, kpi_y + 12, kx + kc - 14, c))
 
-        # ---- 中段三卡：五维健康度 / 自转地球 / 区域销售额
+        # ---- 中段两卡：五维健康度 + 热销 TOP5 合并为一张；右侧区域销售额（地球卡已去掉）
         mid_y = kpi_y + kpi_h + 16
         bot_h = max(150, int(h * 0.30))
         bot_y = h - 44 - bot_h
         mid_h = max(180, bot_y - 16 - mid_y)
-        usable = w - 48 - gap * 2
-        c1w = int(usable * 0.33)
-        c2w = int(usable * 0.27)
-        c3w = usable - c1w - c2w
+        usable = w - 48 - gap
+        c1w = int(usable * 0.56)
+        c3w = usable - c1w
 
-        # 左：五维健康度雷达（带人话解释）
+        # 左：五维健康度雷达 + 热销单品 TOP5（合并在同一张卡里）
         x1 = 24
-        self._dash_card(x1, mid_y, x1 + c1w, mid_y + mid_h, "店铺五维健康度",
+        self._dash_card(x1, mid_y, x1 + c1w, mid_y + mid_h, "五维健康度 · 热销单品",
                         "0–100 · 越靠外越好", acc)
         self._txt(x1 + 26, mid_y + 46, "五项打分：比同类强在哪、弱在哪",
                   8, DASH["dim"])
-        cx = x1 + c1w * 0.31
+        cx = x1 + c1w * 0.27
         cy = mid_y + mid_h * 0.55 + 4
-        # 雷达缩一圈：原来占卡片一半，看着压抑；右边空出来的地方放五项明细条
-        r = max(34.0, min(c1w * 0.185, mid_h * 0.20))
+        r = max(34.0, min(c1w * 0.16, mid_h * 0.20))
         labels = [a[0] for a in self.DASH_RADAR_AXES]
         rvals = list(d["radar"]) if (d["has"] and plat != "选择平台") else None
         ang = getattr(self, "_dash_angle", 210.0)
@@ -1471,41 +1453,14 @@ class Workbench(tk.Toplevel):
             self._txt(cx, cy + 4, "先选平台再看分数", 9, DASH["dim"], anchor="center")
         elif not d["has"]:
             self._txt(cx, cy + 4, "采集一轮后出分", 9, DASH["dim"], anchor="center")
-        # 右半边：五项分数条，雷达看形状，这里看具体分
-        self._dash_radar_bars(x1 + c1w * 0.66, mid_y + 86,
+        # 左半五项分数条
+        self._dash_radar_bars(x1 + c1w * 0.52, mid_y + 86,
                               x1 + c1w - 20, mid_h - 148, rvals, acc)
-        # 雷达下方一句话结论，别让人自己算
         self._dash_radar_note(x1 + 24, min(mid_y + mid_h - 58, cy + r + 44),
-                              c1w - 40, rvals, acc)
-
-        # 图例 + 数据完整度小环（放雷达卡里，地球卡保持干净）
-        lg_y = mid_y + mid_h - 22
-        cv.create_rectangle(x1 + 18, lg_y - 3, x1 + 30, lg_y + 3,
-                            fill=acc, outline="")
-        self._txt(x1 + 36, lg_y, "当前", 8, DASH["sub"])
-        cv.create_line(x1 + 78, lg_y, x1 + 92, lg_y, fill="#4B4C55", dash=(4, 3))
-        self._txt(x1 + 98, lg_y, "同类均值", 8, DASH["sub"])
-        health = max(0.0, min(1.0, float(d["health"] or 0)))
-        hx, hy = x1 + c1w - 62, lg_y
-        cv.create_oval(hx - 9, hy - 9, hx + 9, hy + 9, outline="#2A2B32", width=4)
-        if health > 0.01:
-            cv.create_arc(hx - 9, hy - 9, hx + 9, hy + 9, start=90,
-                          extent=-360.0 * health, style="arc", outline=acc, width=4)
-        self._txt(hx + 16, hy, f"完整度 {health * 100:.0f}%", 8, DASH["sub"])
-
-        # 中：3D 自转地球（纯球体，不挂文字）
-        x2 = x1 + c1w + gap
-        self._dash_card(x2, mid_y, x2 + c2w, mid_y + mid_h, "全球市场 · 自转地球",
-                        "缓慢左转", acc)
-        ecx = x2 + c2w / 2.0
-        ecy = mid_y + mid_h * 0.50 + 6
-        er = max(54.0, min(c2w * 0.42, mid_h * 0.38))
-        self._dash_earth_geo = (ecx, ecy, er, acc, mid_h)
-        self._dash_earth_rot = getattr(self, "_dash_earth_rot", 0.0)
-        self._dash_earth(ecx, ecy, er, self._dash_earth_rot, acc)
+                              c1w * 0.48, rvals, acc)
 
         # 右：区域销售额（排行榜：第一名是卖得最多的地区/城市）
-        x3 = x2 + c2w + gap
+        x3 = x1 + c1w + gap
         note = ("更新 " + d["updated"]) if d.get("updated") else "近 7 天"
         self._dash_card(x3, mid_y, x3 + c3w, mid_y + mid_h, "区域销售额", note, acc)
         self._dash_region_card(x3, mid_y, c3w, mid_h, d, acc, plat)
@@ -1522,32 +1477,33 @@ class Workbench(tk.Toplevel):
                         "近 7 天占比", acc)
         self._dash_donut_card(bx1, bot_y, b1w, bot_h, d, acc, plat)
 
-        # 单品销售额 TOP5（也承担热销榜：每轮采集完自动刷新）
+        # 订单流水（仿妙手底部三列表：地区 / 买家 / 下单金额），原热销榜挪进上方合并卡
         bx2 = bx1 + b1w + gap
-        self._dash_card(bx2, bot_y, bx2 + b2w, bot_y + bot_h, "热销榜 · 单品销售额",
+        self._dash_card(bx2, bot_y, bx2 + b2w, bot_y + bot_h, "实时订单",
                         ("更新 " + d["updated"]) if d.get("updated") else "近 7 天",
                         acc)
         top = d["top"] or []
         cur = d.get("currency") or "RM"
-        peak = max([float(i["sales"]) for i in top] + [1.0])
-        row_h = min(48.0, (bot_h - 74) / max(1, len(top)))
+        # 表头
+        hx1, hx2, hx3 = bx2 + 16, bx2 + int(b2w * 0.44), bx2 + b2w - 14
+        hy = bot_y + 36
+        self._txt(hx1, hy, "地区", 9, DASH["sub"], "bold")
+        self._txt(hx2, hy, "买家", 9, DASH["sub"], "bold")
+        self._txt(hx3, hy, "下单金额", 9, DASH["sub"], "bold", anchor="e")
+        cv.create_line(bx2 + 14, hy + 12, bx2 + b2w - 14, hy + 12,
+                       fill=DASH["line"])
+        row_h = min(30.0, (bot_h - 74) / max(1, len(top)))
         for idx, it in enumerate(top):
-            ry = bot_y + 58 + idx * row_h
-            rank_c = acc if idx < 3 else DASH["dim"]
-            self._txt(bx2 + 16, ry, f"{idx + 1:02d}", 10, rank_c, "bold")
-            self._txt(bx2 + 46, ry, self._dash_cut(it["title"], 20), 9, DASH["text"])
-            bar_w = b2w - 168
-            by = ry + 14
-            cv.create_rectangle(bx2 + 16, by, bx2 + 16 + bar_w, by + 6,
-                                fill="#26272E", outline="")
-            cv.create_rectangle(bx2 + 16, by,
-                                bx2 + 16 + max(2.0, bar_w * min(1.0, it["sales"] / peak)),
-                                by + 6, fill=rank_c, outline="")
+            ry = hy + 26 + idx * row_h
+            shop = str(it.get("shop") or "").strip()
+            buyer = (shop[0] + "***" + shop[-1]) if len(shop) >= 2 else ("a***z" if not shop else shop)
             money = float(it.get("gmv") or 0)
             val = f"{cur} {_dash_money(money)}" if money > 0 else f"{_dash_money(it['sales'])} 件"
-            self._txt(bx2 + b2w - 14, ry + 6, val, 9, acc, "bold", anchor="e")
+            self._txt(hx1, ry, self._dash_cut(str(it.get("region") or "—"), 8), 9, DASH["text"])
+            self._txt(hx2, ry, self._dash_cut(buyer, 10), 9, DASH["sub"])
+            self._txt(hx3, ry, val, 9, acc, "bold", anchor="e")
         if not top:
-            self._txt(bx2 + b2w / 2, bot_y + bot_h / 2, "还没有商品数据", 10,
+            self._txt(bx2 + b2w / 2, bot_y + bot_h / 2, "还没有订单数据", 10,
                       DASH["dim"], anchor="center")
 
         # 采集趋势
@@ -1600,7 +1556,6 @@ class Workbench(tk.Toplevel):
         # 光标层要用的锚点：每块卡片的中心，散开时就是奔这些地方去
         self._dash_fan_pts = [
             (cx, cy),
-            (ecx, ecy),
             (x3 + c3w * 0.5, mid_y + mid_h * 0.42),
             (bx1 + b1w / 2.0, bot_y + bot_h * 0.5),
             (bx2 + b2w / 2.0, bot_y + bot_h * 0.55),
@@ -3388,6 +3343,12 @@ class Workbench(tk.Toplevel):
         self._draw_selection_rail()
 
     def _switch_selection_tab(self, kind: str) -> None:
+        # 防御：切页前先把各视图底色强制刷成主题色，避免 pack 间隙冒出 Tk 默认白底
+        for view in ("selection_view", "profit_view", "traffic_view", "products_view"):
+            try:
+                getattr(self, view).configure(bg=C["bg"])
+            except Exception:
+                pass
         for view in ("selection_view", "profit_view", "traffic_view", "products_view"):
             try:
                 getattr(self, view).pack_forget()
