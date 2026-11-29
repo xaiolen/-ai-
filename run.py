@@ -109,10 +109,107 @@ def _thread_hook(args):
         pass
 
 
+_RESOURCE_IDS = ("py", "models", "ollama", "ollama_models", "webview2", "playwright")
+
+
+def ensure_runtime_assets() -> None:
+    """安装包不再内置几 GB 运行资源，缺的在这里按清单从公开仓库补齐。
+
+    - 全部就绪 → 直接返回，不联网；
+    - 有缺失 → 先问你，同意后边下边显示进度；
+    - 你拒绝或下载失败 → 照常启动，界面里会提示缺哪些能力；
+    - 任何异常都吞掉，绝不让资源检查拖垮启动。
+    """
+    try:
+        from xiaoying.config import load_config
+        from xiaoying import remote_assets
+        cfg = load_config()
+        if not (cfg.get("remote_assets") or {}).get("enabled", True):
+            return
+        miss = remote_assets.missing_packages(cfg)
+        if not miss:
+            return
+        need = remote_assets.human_size(remote_assets.total_bytes(miss))
+        names = "、".join(str(p.get("id")) for p in miss)
+
+        import tkinter as tk
+        from tkinter import messagebox
+        probe = tk.Tk()
+        probe.withdraw()
+        ok = messagebox.askyesno(
+            "小莹 AI · 首次准备运行资源",
+            f"这台电脑还缺这些运行资源：{names}\n"
+            f"合计约 {need}，需要从仓库下载一次，之后一直存在本机。\n\n"
+            "现在下载吗？（选“否”会先启动，但 Ollama、模型、内置浏览器等能力不可用）",
+        )
+        probe.destroy()
+        if not ok:
+            return
+
+        import queue as _q
+        import threading as _t
+        win = tk.Tk()
+        win.title("小莹 AI · 下载运行资源")
+        win.geometry("520x160")
+        win.configure(bg="#ffffff")
+        win.attributes("-topmost", True)
+        tk.Label(win, text=f"正在准备 {names}", bg="#ffffff",
+                 font=("Microsoft YaHei UI", 11), anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        from tkinter import ttk
+        bar = ttk.Progressbar(win, orient="horizontal", mode="determinate")
+        bar.pack(fill="x", padx=16, pady=8)
+        tip = tk.Label(win, text="准备开始…", bg="#ffffff", fg="#444444", anchor="w")
+        tip.pack(fill="x", padx=16)
+
+        events = _q.Queue()
+
+        def worker():
+            try:
+                res = remote_assets.ensure(cfg, only=list(_RESOURCE_IDS),
+                                           progress=lambda ev: events.put(("ev", ev)))
+                events.put(("done", res))
+            except Exception:
+                events.put(("done", {"failed": [traceback.format_exc()[-800:]]}))
+
+        _t.Thread(target=worker, daemon=True).start()
+
+        def pump():
+            try:
+                while True:
+                    kind, payload = events.get_nowait()
+                    if kind == "ev":
+                        total = payload.get("total") or 0
+                        done = payload.get("done") or 0
+                        if total:
+                            bar["maximum"] = total
+                            bar["value"] = min(done, total)
+                        tip.config(text=f"{payload.get('msg','')}  "
+                                        f"{remote_assets.human_size(done)}/{remote_assets.human_size(total)}")
+                    else:
+                        failed = (payload or {}).get("failed") or []
+                        if failed:
+                            tip.config(text="部分资源没下成功，可稍后在「运行资源」里重试")
+                            win.update_idletasks()
+                            win.after(4000, win.destroy)
+                        else:
+                            tip.config(text="全部就绪，正在启动…")
+                            win.update_idletasks()
+                            win.after(1200, win.destroy)
+                        return
+            except _q.Empty:
+                pass
+            win.after(400, pump)
+
+        win.after(400, pump)
+        win.mainloop()
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
     os.chdir(ROOT)
     sys.path.insert(0, str(ROOT))
-    # 安装包自带 Playwright 浏览器；全新电脑不联网也能无头抓取。
+    # 安装包可能不再内置 Playwright 浏览器（瘦身后按需下载）；有就本地优先用。
     bundled_browsers = ROOT / "runtime" / "ms-playwright"
     if bundled_browsers.exists():
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundled_browsers)
@@ -123,6 +220,12 @@ if __name__ == "__main__":
             threading.excepthook = _thread_hook
         except Exception:
             pass
+
+        # 大件运行资源改为按需从仓库补齐；缺就跑一次下载向导，全就绪则不联网。
+        ensure_runtime_assets()
+        # 补齐 Playwright 后再设置浏览器路径，避免首启时目录还不存在。
+        if bundled_browsers.exists():
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundled_browsers)
 
         from xiaoying.app import main
         main()

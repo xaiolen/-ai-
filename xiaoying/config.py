@@ -296,6 +296,19 @@ DEFAULTS: Dict[str, Any] = {
     "cache": {
         "keep_days": 15,
     },
+    # 安装包瘦身后的大件运行资源（Ollama 本体与模型、WebView2、Playwright、便携 Python、
+    # MiniMind 权重）不再随包，由客户端按清单从公开仓库按需下载；仓库地址可替换，
+    # token 留空即以公开方式访问，换电脑无需再配置。
+    "remote_assets": {
+        "enabled": True,
+        "repo": "xaiolen/xiaoying-assets",
+        "branch": "main",
+        "token": "",
+        "timeout": 20,
+        "manifest_ttl_hours": 12,
+        "auto_fetch": True,
+        "proxy": "",
+    },
 }
 
 

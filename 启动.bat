@@ -1,9 +1,18 @@
 @echo off
+chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 title Xiaoying RPA Studio
 
-rem Prefer the portable Python shipped in .\py  (no system install needed)
+rem 安装包瘦身后便携 Python 不再随包，缺了先从仓库拉一次（约 180MB），之后一直在本机
+if exist "py\pythonw.exe" (
+  start "" "py\pythonw.exe" run.py
+  exit /b
+)
+
+echo.
+echo [首次运行] 正在获取 Python 运行环境，约 180MB，请保持网络畅通...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\bootstrap_runtime.ps1" -Package py
 if exist "py\pythonw.exe" (
   start "" "py\pythonw.exe" run.py
   exit /b
@@ -23,8 +32,8 @@ exit /b
 
 :nopython
 echo.
-echo Portable python folder "py" not found.
-echo Re-extract the whole package, or install Python 3.10+ with "Add to PATH".
-echo https://www.python.org/downloads/windows/
+echo Python 运行环境没取到（网络不通或被拦截）。
+echo 可以重跑：scripts\bootstrap_runtime.ps1 -Package py
+echo 或自己装 Python 3.10+ 并勾选 Add to PATH。
 pause
 exit /b

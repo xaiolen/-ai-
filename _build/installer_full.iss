@@ -1,7 +1,8 @@
-; 小莹AI v3.23.0 一键安装包（含 Python 运行时、Ollama、模型、Playwright 浏览器、修复补丁）
-; 安装后自动跑自检；缺文件会调用 repair\小莹AI-修复补丁.exe
+; 小莹AI 精简安装包（v3.23.1）
+; 体积大的运行资源不再随包：便携 Python、Ollama 本体与模型库、WebView2、Playwright、MiniMind 权重
+; 首次启动由 启动.bat → scripts\bootstrap_runtime.ps1 与 run.py 资源向导按清单从公开仓库下载
 #define MyAppName "小莹智能工作台"
-#define MyAppVersion "3.23.0"
+#define MyAppVersion "3.23.1"
 #define MyAppPublisher "小莹 AI"
 
 [Setup]
@@ -15,36 +16,38 @@ DefaultGroupName={#MyAppName}
 UsePreviousAppDir=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-OutputDir=D:\111111111111\小莹AI-v3.23.0-交付\安装包
-OutputBaseFilename=小莹AI-安装包-v3.23.0-全硬件自适配
+OutputDir=D:\_xy_build\安装包
+OutputBaseFilename=小莹AI-安装包-v3.23.1-精简版
 SetupIconFile=D:\XiaoyingAI\assets\icon.ico
-Compression=lzma2/fast
+Compression=lzma2/max
 SolidCompression=yes
-DiskSpanning=yes
-DiskSliceSize=2147483647
 WizardStyle=modern
 DisableProgramGroupPage=yes
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\assets\icon.ico
-VersionInfoVersion=3.23.0.0
-VersionInfoDescription=小莹智能工作台 一键安装包
+VersionInfoVersion=3.23.1.0
+VersionInfoDescription=小莹智能工作台 精简安装包（运行资源按需下载）
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion={#MyAppVersion}
+; 精简包不含大件，无需分卷
+DiskSpanning=no
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: checkedonce
 Name: "startupicon"; Description: "开机自动启动小莹（后台常驻）"; GroupDescription: "启动项："; Flags: unchecked
 
 [Files]
-; 主程序、运行时、模型、Playwright、修复补丁全部内置；排除用户浏览器缓存/日志/崩溃包/临时产物
-Source: "D:\XiaoyingAI\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "_build\*,runtime\browser_data\*,runtime\logs\*,runtime\crash\*,runtime\selfcheck\*,runtime\selection\*,runtime\agent_out\*,runtime\web\*,runtime\cache\*,runtime\shared\*,output\*,dist\*,unins000.*,*.pyc,__pycache__\*,*.bad_*"
+; 只带源码、脚本、界面资源和配置；py / models / Ollama / WebView2 / Playwright 由客户端按需拉取。
+; 用户本机已有的浏览器登录态、数据库、日志、缓存一律不打包、不覆盖。
+Source: "D:\XiaoyingAI\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "_build\*,output\*,dist\*,unins000.*,*.pyc,__pycache__\*,*.bad_*,*.log,*.tmp,py\*,models\*,runtime\ollama\*,runtime\ollama_models\*,runtime\webview2_fixed\*,runtime\ms-playwright\*,runtime\browser_data\*,runtime\splash_webview\*,runtime\web\*,runtime\cache\*,runtime\logs\*,runtime\crash\*,runtime\selfcheck\*,runtime\selection\*,runtime\agent_out\*,runtime\shared\*,runtime\_dl\*,runtime\_meta\*"
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\启动.bat"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\启动.bat"; IconFilename: "{app}\assets\icon.ico"
+Name: "{group}\补取运行资源"; Filename: "{app}\补取运行资源.bat"
 Name: "{group}\一键自检修复"; Filename: "{app}\自检修复.bat"
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\启动.bat"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\启动.bat"; IconFilename: "{app}\assets\icon.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\py\python.exe"; Parameters: "selfcheck_run.py --fix --silent"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated skipifdoesntexist
+; 安装完不自动跑自检（此时可能还缺 Python），直接交给首次启动引导
+Filename: "{app}\启动.bat"; Description: "立即启动小莹（首次会下载运行资源）"; Flags: postinstall nowait skipifsilent shellexec
