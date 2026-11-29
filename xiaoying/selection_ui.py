@@ -2865,7 +2865,6 @@ class Workbench(tk.Toplevel):
         try:
             self.selection.grid(row=0, column=0, sticky="nsew")
             self.selection.tkraise()
-            self.update_idletasks()
             self._keep_geometry()
         except Exception:
             try:
@@ -2919,6 +2918,11 @@ class Workbench(tk.Toplevel):
             self._busy_destroy()
             self._building_workbench = False
         self._raise_selection()
+        # 首屏已经能用了，再在空闲里把另外三页补建好——切过去就是直接翻层
+        try:
+            self.after(2200, self._prebuild_rest)
+        except Exception:
+            pass
 
     def _open_workbench(self, kind: str, first_build_platform: str = "fastmoss") -> None:
         """工作台统一入口：首次构建有提示板（下一帧开始建），之后每次切页只翻层，不拆旧页。"""
@@ -3793,21 +3797,71 @@ class Workbench(tk.Toplevel):
         self._selection_tab = kind
         self._draw_selection_rail()
 
+    def _ensure_page(self, kind: str) -> None:
+        """按需建页：只建第一回切过去的那一页，之后复用。
+
+        每页几十块玻璃面板，建一次要几百毫秒；攒在一起就是“切页卡半天”。
+        这里按页精准建，配合 _prebuild_rest() 在空闲时把剩下的补上。
+        """
+        if kind in self._built_pages:
+            return
+        try:
+            if kind == "profit":
+                self.profit_page = ProfitPage(self.profit_view, on_back=self.show_selection)
+                self.profit_page.pack(fill="both", expand=True)
+            elif kind == "traffic":
+                self.traffic_page = TrafficPage(self.traffic_view, on_back=self.show_selection)
+                self.traffic_page.pack(fill="both", expand=True)
+            elif kind == "products":
+                self._build_products(self.products_view)
+        except Exception as exc:
+            app_log.warn("建页(%s)" % kind, exc)
+        finally:
+            self._built_pages.add(kind)
+
+    def _prebuild_rest(self) -> None:
+        """把剩下的子页面在空闲里一页一页补建好，切过去时就直接是“翻层”。
+
+        每次只建一页、间隔 60ms，避免连续占住主线程让窗口发顿。
+        """
+        rest = [k for k in ("products", "profit", "traffic") if k not in self._built_pages]
+        if not rest:
+            return
+        kind = rest[0]
+
+        def _step():
+            try:
+                if kind not in self._built_pages:
+                    self._ensure_page(kind)
+            except Exception:
+                pass
+            try:
+                # 一页建完歇 260ms 再建下一页：既不拖住输入，也不让用户察觉
+                self.after(260, self._prebuild_rest)
+            except Exception:
+                pass
+
+        try:
+            self.after(260, _step)
+        except Exception:
+            pass
+
     def _switch_selection_tab(self, kind: str) -> None:
         """右侧四个视图叠在同一格里，切页只翻最上面那层。
 
         顺序很重要：先把目标页的内容准备好（拉数、重建列表），这时用户看到
         的还是上一页；全部就绪后才 tkraise，所以切换过程中不会露出窗口底色。
         """
+        self._ensure_page(kind) if kind != "selection" else None
         try:
-            if kind == "profit":
+            if kind == "profit" and self.profit_page is not None:
                 self.profit_page.on_show()
-            elif kind == "traffic":
+            elif kind == "traffic" and self.traffic_page is not None:
                 self.traffic_page.on_show()
-            elif kind == "products":
+            elif kind == "products" and "products" in self._built_pages:
                 self._refresh_products()
-        except Exception:
-            pass
+        except Exception as exc:
+            app_log.warn("切页预载(%s)" % kind, exc)
         name = {"profit": "profit_view", "traffic": "traffic_view",
                 "products": "products_view"}.get(kind, "selection_view")
         # 先刷左侧导航的高亮，再翻页：两处同时变，不会出现“页面换了但高亮还留在上一项”
@@ -3826,7 +3880,6 @@ class Workbench(tk.Toplevel):
             self.page_canvas.yview_moveto(0.0)
         except Exception:
             pass
-        self.update_idletasks()
 
     def _build_selection(self) -> None:
         self.selection = tk.Frame(self, bg=C["bg"])
@@ -3859,14 +3912,14 @@ class Workbench(tk.Toplevel):
         # 这里不再重复 bind_all，否则同一次滚轮会被两处处理，滚动距离翻倍。
         # self.selection.bind_all("<MouseWheel>", self._on_selection_wheel, add="+")
 
+        # 三个子页面【懒建】：先只搭空壳，页面内容等真正切过去（或空闲时）再建。
+        # 原来四页一起建，首开要等几秒且中途整窗不响应——这是“打开就卡”的主因。
         self.profit_view = tk.Frame(self.selection_content, bg=C["bg"])
-        self.profit_page = ProfitPage(self.profit_view, on_back=self.show_selection)
-        self.profit_page.pack(fill="both", expand=True)
         self.traffic_view = tk.Frame(self.selection_content, bg=C["bg"])
-        self.traffic_page = TrafficPage(self.traffic_view, on_back=self.show_selection)
-        self.traffic_page.pack(fill="both", expand=True)
         self.products_view = tk.Frame(self.selection_content, bg=C["bg"])
-        self._build_products(self.products_view)
+        self.profit_page = None
+        self.traffic_page = None
+        self._built_pages: set = set()
         for _view in (self.selection_view, self.profit_view, self.traffic_view, self.products_view):
             _view.grid(row=0, column=0, sticky="nsew")
         self.selection_view.tkraise()

@@ -299,8 +299,12 @@ if __name__ == "__main__":
         except Exception:
             pass
 
-        # 大件运行资源改为按需从仓库补齐；缺就跑一次下载向导，全就绪则不联网。
-        ensure_runtime_assets()
+        # 运行资源（models / ollama / webview2 / playwright）不再在这里同步等待：
+        # 以前缺资源就弹模态进度窗，窗口不关主界面永远出不来（首装要盯着 5GB 下载）。
+        # 现在界面先起来，由 xiaoying.asset_boot 在后台线程补齐，进度显示在非模态小窗里。
+        # 只有「连 Python 运行时都没有」这种情况才需要同步准备，而那一步在 启动.bat 里。
+        if not ((ROOT / "py" / "python.exe").exists() or sys.executable):
+            ensure_runtime_assets()
         # 补齐 Playwright 后再设置浏览器路径，避免首启时目录还不存在。
         if bundled_browsers.exists():
             os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundled_browsers)

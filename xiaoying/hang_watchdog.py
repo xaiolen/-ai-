@@ -57,10 +57,20 @@ def start(interval: float = 1.0, stuck_sec: float = 6.0) -> None:
                 if frame is None:
                     continue
                 stack = traceback.extract_stack(frame)
+                # 主线程停在 Tk 的 mainloop / 事件等待里是**正常空闲**，不是卡死。
+                # 早期版本把“栈签名 6 秒没变”当卡死，结果闲置一会儿就往日志里灌
+                # 一份全线程快照（还自带一个假的“卡死”标题），既误导又占 IO。
+                idle = any((s.filename.endswith(("tkinter/__init__.py", "_tkinter.py"))
+                            and s.name in ("mainloop", "callit", "_tkinter"))
+                           for s in stack[-3:])
+                if idle:
+                    last_sig = None
+                    last_t = time.monotonic()
+                    continue
                 sig = "|".join(f"{s.filename}:{s.lineno}:{s.name}" for s in stack[-3:])
                 now = time.monotonic()
                 if sig == last_sig:
-                    if now - last_t >= stuck_sec and dumped < 3:
+                    if now - last_t >= stuck_sec and dumped < 2:
                         _dump(frames, f"主线程疑似卡死 {stuck_sec:.0f}s")
                         dumped += 1
                         last_t = now

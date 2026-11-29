@@ -351,7 +351,8 @@ class App(tk.Tk):
             sp.attributes("-topmost", True)
             sp.update()
             self._tk_splash = sp
-            self.after(12000, self._hide_splash)
+            # 兜底加载窗最多陪 4.5 秒：开屏是“表示正在启动”，不是让用户看动画等进度
+            self.after(4500, self._hide_splash)
         except Exception:
             self._tk_splash = None
 
@@ -693,6 +694,13 @@ class App(tk.Tk):
         # 模型健康检查、Ollama 探测和 Excel COM 检测都可能耗时数秒，
         # 放到界面显示后的后台线程，不再让主窗口启动时白等
         self.after(200, self._start_startup_checks)
+        # 运行资源（models/ollama/webview2…）改到界面起来之后**后台**补齐：
+        # 首装/重装不再卡在下载窗里等半小时，缺的那部分能力只是稍后可用。
+        try:
+            from . import asset_boot
+            asset_boot.start(self, delay_ms=1200)
+        except Exception as exc:
+            app_log.warn("资源后台补齐启动", exc)
 
     def _start_ocr_probe(self) -> None:
         if self._ocr_probe_started:
