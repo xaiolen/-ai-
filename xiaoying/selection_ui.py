@@ -249,7 +249,7 @@ class RoundChip(tk.Canvas):
                 val = kw.pop(key)
                 if key == "bg":
                     self._fill = val
-                    self._selected = val in ("#1A2026", "#007AFF", "#007aff",
+                    self._selected = val in (C["panel2"], "#007AFF", "#007aff",
                                              C["accent"], C["accent2"])
                 elif key == "fg":
                     self._fg = val
@@ -2078,7 +2078,7 @@ class Workbench(tk.Toplevel):
 
         section_y = kpi_y + kpi_h + 14
         self._txt(content_x, section_y, "今天先做", 10, "#F5F1FF", "bold")
-        self._txt(right, section_y + 1, "一个窗口 · 两个入口", 7, "#5A6672", anchor="e")
+        self._txt(right, section_y + 1, "一个窗口 · 两个入口", 7, C["sub"], anchor="e")
         cards_y = section_y + 22
         action_h = max(116, min(162, int(h * 0.165)))
         sel_w = int(content_w * 0.58)
@@ -2148,11 +2148,11 @@ class Workbench(tk.Toplevel):
         self._cosmic_panel(x, y, x + w, y + h, 24, "#0B0720", "#33255C")
         # logo
         _round_rect(self.home, x + 18, y + 16, x + 58, y + 56, 13,
-                    fill="#1A2026", outline="#D5DBE2", width=1)
+                    fill=C["panel2"], outline=C["line"], width=1)
         self.home.create_text(x + 38, y + 36, text="莹", fill="#FFFFFF",
                               font=_font(16, "bold"))
         self._txt(x + 70, y + 30, "小莹", 14, "#F5F1FF", "bold")
-        self._txt(x + 70, y + 48, "智能选品系统", 7, "#5A6672", "bold")
+        self._txt(x + 70, y + 48, "智能选品系统", 7, C["sub"], "bold")
         self.home.create_line(x + 18, y + 78, x + w - 18, y + 78,
                               fill="#2A1E4D")
         self._txt(x + 20, y + 98, "主菜单", 7, "#8F82BB", "bold")
@@ -2171,7 +2171,7 @@ class Workbench(tk.Toplevel):
             active = kind == "home"
             if active:
                 _round_rect(self.home, x + 12, item_y, x + w - 12, item_y + 42, 12,
-                            fill="#1A2026", outline="#D5DBE2", width=1)
+                            fill=C["panel2"], outline=C["line"], width=1)
             color = "#FFFFFF" if active else "#C7B9F2"
             self._nav_icon(x + 26, item_y + 12, kind, color)
             self.home.create_text(x + 50, item_y + 21, text=label, anchor="w",
@@ -2185,13 +2185,13 @@ class Workbench(tk.Toplevel):
                   8, "#B9A6F5", "bold")
         bw = w - 36
         self._pill(x + 18, y + h - 58, bw, 36, "打开浏览器   Ctrl+B",
-                   "#1A2026", "#FFFFFF", key=self._open_browser, size=8)
+                   C["panel2"], "#FFFFFF", key=self._open_browser, size=8)
 
     def _draw_cosmic_topbar(self, x: float, right: float, content_w: float,
                             date_text: str, fm_ok: bool) -> None:
-        self._txt(x, 36, "XIAOYING AI  /  WORKSPACE", 7, "#5A6672", "bold")
+        self._txt(x, 36, "XIAOYING AI  /  WORKSPACE", 7, C["sub"], "bold")
         self._txt(x, 62, "今天，先做最值钱的一步。", 15, "#F5F1FF", "bold")
-        self._txt(right - 90, 36, date_text, 8, "#5A6672", anchor="e")
+        self._txt(right - 90, 36, date_text, 8, C["sub"], anchor="e")
         # 设置固定在右上角
         self._pill(right - 78, 14, 78, 28, "⚙ 设置", "#120D2B", "#C9BDF0",
                    "#2C3852", key=self._open_settings, size=8)
@@ -2199,7 +2199,7 @@ class Workbench(tk.Toplevel):
         browser_w = 154
         px = right - browser_w
         self._pill(px, 54, browser_w, 34, "浏览器   Ctrl+B",
-                   "#1A2026", "#FFFFFF", key=self._open_browser, size=9)
+                   C["panel2"], "#FFFFFF", key=self._open_browser, size=9)
         status_w = 136
         px -= status_w + 10
         _round_rect(self.home, px, 54, px + status_w, 88, 17,
@@ -2216,7 +2216,7 @@ class Workbench(tk.Toplevel):
         for rr, col in ((int(h * 0.48), "#1B0E3C"), (int(h * 0.35), "#2A155D")):
             self.home.create_oval(cx - rr, cy - rr * 0.72, cx + rr, cy + rr * 0.72,
                                   outline=col, width=1)
-        self.home.create_line(cx, y + 8, cx, y + 22, fill="#D5DBE2", width=2)
+        self.home.create_line(cx, y + 8, cx, y + 22, fill=C["line"], width=2)
         self._txt(cx, y + 28, "✦  精准 · 速度 · 智能", 8, "#C4B5FD",
                   "bold", anchor="center")
 
@@ -2227,7 +2227,7 @@ class Workbench(tk.Toplevel):
         self.home.create_text(cx, brand_y, text="小莹", fill="#FFFFFF",
                               font=_font(brand_size, "bold"))
         self._txt(cx, brand_y + int(brand_size * 0.62), "X I A O Y I N G   A I",
-                  8, "#D5DBE2", "bold", anchor="center")
+                  8, C["line"], "bold", anchor="center")
 
         tag_y = y + int(h * 0.62)
         self._txt(cx, tag_y, "不再猜，开始选。", max(13, min(18, int(h * 0.065))),
@@ -2239,7 +2239,7 @@ class Workbench(tk.Toplevel):
         bw, sw, bgap = 174, 140, 12
         bx = cx - (bw + sw + bgap) / 2
         self._pill(bx, cta_y, bw, 34, "进入半自动选品  →",
-                   "#1A2026", "#FFFFFF", outline="#D5DBE2",
+                   C["panel2"], "#FFFFFF", outline=C["line"],
                    key=self.show_selection, size=9)
         self._pill(bx + bw + bgap, cta_y, sw, 34, "积木流程",
                    "#140D2F", "#C3D0E6", "#46337A", key=self._to_rpa, size=8)
@@ -2273,7 +2273,7 @@ class Workbench(tk.Toplevel):
     def _draw_cosmic_selection_card(self, x: float, y: float, w: float, h: float) -> None:
         self._cosmic_panel(x, y, x + w, y + h, 20, "#23124E", "#56349A")
         _round_rect(self.home, x + 18, y + 16, x + 56, y + 54, 12,
-                    fill="#1A2026", outline="#D5DBE2", width=1)
+                    fill=C["panel2"], outline=C["line"], width=1)
         self.home.create_text(x + 37, y + 35, text="选", fill="#FFFFFF",
                               font=_font(14, "bold"))
         self._txt(x + 68, y + 26, "半自动选品", 16, "#FFFFFF", "bold")
@@ -2283,10 +2283,10 @@ class Workbench(tk.Toplevel):
             self._cosmic_chip(x + 150, y + 88, "飞瓜", 56)
             self._cosmic_chip(x + 212, y + 88, "智能评分", 68)
         self._pill(x + 18, y + h - 40, 130, 32, "TikTok选品  →",
-                   "#1A2026", "#FFFFFF", outline="#D5DBE2",
+                   C["panel2"], "#FFFFFF", outline=C["line"],
                    key=lambda: self.show_selection("fastmoss"), size=8)
         self._pill(x + 156, y + h - 40, 130, 32, "抖音选品  →",
-                   "#2C343C", "#FFFFFF", outline="#D5DBE2",
+                   C["metal"], "#FFFFFF", outline=C["line"],
                    key=lambda: self.show_selection("feigua"), size=8)
 
     def _draw_cosmic_rpa_card(self, x: float, y: float, w: float, h: float) -> None:
@@ -2346,7 +2346,7 @@ class Workbench(tk.Toplevel):
              "#1F7A4C" if m["total"] else "#4B3C78"),
             ("FastMoss", "API 已配置" if fm_ok else "网页模式",
              "#1F7A4C" if fm_ok else "#9A6414"),
-            ("榜单平台", "FastMoss / 郑和 / 飞瓜", "#D5DBE2"),
+            ("榜单平台", "FastMoss / 郑和 / 飞瓜", C["line"]),
         )
         row_h = max(22.0, (h - 58 - (54 if h >= 190 else 0)) / max(1, len(rows)))
         for i, (label, value, color) in enumerate(rows):
@@ -2488,7 +2488,7 @@ class Workbench(tk.Toplevel):
             self._home_hits.append((x, y, x + pw, y + ph, key))
 
     def _chip(self, x: float, y: float, text: str, w: float = 62,
-              fill: str = "#FFFFFF", outline: str = "#D5DBE2") -> None:
+              fill: str = "#FFFFFF", outline: str = C["line"]) -> None:
         try:
             img, pad = glass.pill(int(w), 24, C["panel"], alpha=0.96)
             if img is not None:
@@ -2505,15 +2505,15 @@ class Workbench(tk.Toplevel):
                               font=_font(8))
 
     def _draw_sidebar(self, x: float, y: float, w: float, h: float, fm_ok: bool) -> None:
-        self._panel(x, y, x + w, y + h, 24, "#F6F7F9", "#D5DBE2")
+        self._panel(x, y, x + w, y + h, 24, "#F6F7F9", C["line"])
         # 黑色圆角 logo，和参考图的深色主按钮呼应
         _round_rect(self.home, x + 18, y + 16, x + 58, y + 56, 12,
-                    fill="#1A2026", outline="")
+                    fill=C["panel2"], outline="")
         self.home.create_text(x + 38, y + 36, text="莹", fill="#FFFFFF",
                               font=_font(16, "bold"))
         self._txt(x + 70, y + 30, "小莹", 14, C["text"], "bold")
         self._txt(x + 70, y + 48, "智能选品系统", 7, "#6B7783", "bold")
-        self.home.create_line(x + 18, y + 78, x + w - 18, y + 78, fill="#D5DBE2")
+        self.home.create_line(x + 18, y + 78, x + w - 18, y + 78, fill=C["line"])
         self._txt(x + 20, y + 98, "主菜单", 7, "#6B7783", "bold")
 
         nav = (
@@ -2530,8 +2530,8 @@ class Workbench(tk.Toplevel):
             active = kind == "home"
             if active:
                 _round_rect(self.home, x + 12, item_y, x + w - 12, item_y + 42, 12,
-                            fill="#1A2026", outline="")
-            color = "#FFFFFF" if active else "#5A6672"
+                            fill=C["panel2"], outline="")
+            color = "#FFFFFF" if active else C["sub"]
             self._nav_icon(x + 26, item_y + 12, kind, color)
             self.home.create_text(x + 50, item_y + 21, text=label, anchor="w",
                                   fill=color, font=_font(10, "bold" if active else "normal"))
@@ -2542,11 +2542,11 @@ class Workbench(tk.Toplevel):
         self._dot(x + 20, y + h - 112, 6, C["ok"] if fm_ok else C["accent"])
         self._txt(x + 34, y + h - 118,
                   "FastMoss · API" if fm_ok else "FastMoss · 网页",
-                  8, "#5A6672", "bold")
+                  8, C["sub"], "bold")
 
         bw = w - 36
         self._pill(x + 18, y + h - 58, bw, 36, "打开浏览器   Ctrl+B",
-                   "#1A2026", "#FFFFFF", key=self._open_browser, size=8)
+                   C["panel2"], "#FFFFFF", key=self._open_browser, size=8)
 
     def _draw_topbar(self, x: float, right: float, content_w: float,
                      greeting: str, date_text: str, fm_ok: bool) -> None:
@@ -2557,28 +2557,28 @@ class Workbench(tk.Toplevel):
         self._txt(right, 112, "Tab 选择 · Enter 打开", 7, "#6B7783", anchor="e")
         self._txt(right, 38, date_text, 8, "#6B7783", anchor="e")
         # 设置固定在主页右上角，不再藏进流程自动化页
-        self._pill(right - 74, 16, 74, 28, "⚙ 设置", "#F6F7F9", "#5A6672",
-                   "#D5DBE2", key=self._open_settings, size=8)
+        self._pill(right - 74, 16, 74, 28, "⚙ 设置", "#F6F7F9", C["sub"],
+                   C["line"], key=self._open_settings, size=8)
 
         browser_w = 154
         status_w = 138
         px = right - browser_w
         self._pill(px, 54, browser_w, 34, "浏览器   Ctrl+B",
-                   "#1A2026", "#FFFFFF", key=self._open_browser, size=9)
+                   C["panel2"], "#FFFFFF", key=self._open_browser, size=9)
         px -= status_w + 10
         _round_rect(self.home, px, 54, px + status_w, 54 + 34, 17,
-                    fill="#F6F7F9", outline="#D5DBE2", width=1)
+                    fill="#F6F7F9", outline=C["line"], width=1)
         self._dot(px + 14, 66, 6, C["ok"] if fm_ok else C["accent"])
         self.home.create_text(px + 26, 71, anchor="w",
                               text="FastMoss · API" if fm_ok else "FastMoss · 网页",
-                              fill="#5A6672", font=_font(8, "bold"))
+                              fill=C["sub"], font=_font(8, "bold"))
 
     def _draw_kpi_hero(self, x: float, y: float, w: float, h: float, m: Dict[str, int]) -> None:
         self._gradient_card(x, y, x + w, y + h, 22, "#EDF4FF", "#F9FBFF",
-                            border="#D5DBE2")
+                            border=C["line"])
         # 装饰圆环，不承载任何虚构数据
         cx, cy = x + w - 44, y + h * 0.56
-        for rr, col in ((74, "#C9D0D8"), (54, "#D5DBE2"), (34, "#EDF0F4")):
+        for rr, col in ((74, "#C9D0D8"), (54, C["line"]), (34, "#EDF0F4")):
             self.home.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
                                   outline=col, width=1)
         self._dot(cx - 6, cy - 6, 12, C["accent"])
@@ -2595,8 +2595,8 @@ class Workbench(tk.Toplevel):
 
     def _draw_metric_card(self, x: float, y: float, w: float, h: float,
                           label: str, value: int, foot: str, color: str) -> None:
-        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", "#D5DBE2")
-        self._dot(x + 18, y + 20, 7, color if value else "#D5DBE2")
+        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", C["line"])
+        self._dot(x + 18, y + 20, 7, color if value else C["line"])
         self._txt(x + 32, y + 16, label, 9, C["sub"], "bold")
         self.home.create_text(x + 18, y + 46, anchor="nw", text=f"{int(value):,}",
                               fill=color if value else "#6B7783",
@@ -2605,39 +2605,39 @@ class Workbench(tk.Toplevel):
 
     def _draw_selection_card(self, x: float, y: float, w: float, h: float) -> None:
         self._gradient_card(x, y, x + w, y + h, 20, "#EDF4FF", "#F9FBFF",
-                            border="#D5DBE2")
+                            border=C["line"])
         _round_rect(self.home, x + 20, y + 18, x + 62, y + 60, 12,
-                    fill="#2C343C", outline="")
+                    fill=C["metal"], outline="")
         self.home.create_text(x + 41, y + 39, text="选", fill="#FFFFFF",
                               font=_font(15, "bold"))
         self._txt(x + 76, y + 31, "半自动选品", 18, C["text"], "bold")
         if h >= 180:
-            self._chip(x + 20, y + 108, "FastMoss", 68, "#F6F7F9", "#D5DBE2")
-            self._chip(x + 96, y + 108, "郑和", 58, "#F6F7F9", "#D5DBE2")
-            self._chip(x + 162, y + 108, "飞瓜", 58, "#F6F7F9", "#D5DBE2")
-            self._chip(x + 228, y + 108, "智能评分", 66, "#F6F7F9", "#D5DBE2")
+            self._chip(x + 20, y + 108, "FastMoss", 68, "#F6F7F9", C["line"])
+            self._chip(x + 96, y + 108, "郑和", 58, "#F6F7F9", C["line"])
+            self._chip(x + 162, y + 108, "飞瓜", 58, "#F6F7F9", C["line"])
+            self._chip(x + 228, y + 108, "智能评分", 66, "#F6F7F9", C["line"])
         self._pill(x + 20, y + h - 44, 132, 34, "TikTok选品  →",
-                   "#1A2026", "#FFFFFF", key=lambda: self.show_selection("fastmoss"), size=9)
+                   C["panel2"], "#FFFFFF", key=lambda: self.show_selection("fastmoss"), size=9)
         self._pill(x + 162, y + h - 44, 132, 34, "抖音选品  →",
-                   "#2C343C", "#FFFFFF", outline="#D5DBE2",
+                   C["metal"], "#FFFFFF", outline=C["line"],
                    key=lambda: self.show_selection("feigua"), size=9)
 
     def _draw_rpa_card(self, x: float, y: float, w: float, h: float) -> None:
-        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", "#D5DBE2")
+        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", C["line"])
         _round_rect(self.home, x + 20, y + 18, x + 62, y + 60, 12,
-                    fill="#1A2026", outline="")
+                    fill=C["panel2"], outline="")
         self.home.create_text(x + 41, y + 39, text="流", fill="#FFFFFF",
                               font=_font(15, "bold"))
         self._txt(x + 76, y + 31, "积木流程", 17, C["text"], "bold")
         self._pill(x + 20, y + h - 44, 124, 34, "进入自动化  →",
-                   "#F6F7F9", "#1A2026", outline="#D5DBE2", key=self._to_rpa, size=8)
+                   "#F6F7F9", C["panel2"], outline=C["line"], key=self._to_rpa, size=8)
 
     def _draw_rules(self, x: float, y: float, w: float, h: float) -> None:
-        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", "#D5DBE2")
+        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", C["line"])
         self._txt(x + 22, y + 18, "流水线规则", 11, C["text"], "bold")
         self._txt(x + 112, y + 19, "自动执行 · 只读", 8, "#6B7783")
         self._txt(x + w - 22, y + 18, "风控优先", 8, "#6B7783", anchor="e")
-        self.home.create_line(x + 22, y + 38, x + w - 22, y + 38, fill="#D5DBE2")
+        self.home.create_line(x + 22, y + 38, x + w - 22, y + 38, fill=C["line"])
 
         rules = (
             "按榜单名次 1 → N 逐条进详情，不并发、不跳过。",
@@ -2655,11 +2655,11 @@ class Workbench(tk.Toplevel):
             ix = x + 22 + col * (col_w + 12)
             iy = y + 50 + row * row_h
             self._txt(ix, iy - 1, f"0{i + 1}", 8, "#C9D0D8", "bold", anchor="nw")
-            self._txt(ix + 24, iy - 2, text, 8, "#5A6672", width=int(col_w - 28),
+            self._txt(ix + 24, iy - 2, text, 8, C["sub"], width=int(col_w - 28),
                       anchor="nw")
         if h >= 260:
             self.home.create_line(x + 22, y + h - 94, x + w - 22, y + h - 94,
-                                  fill="#D5DBE2")
+                                  fill=C["line"])
             foot = (
                 ("缺失字段", "留空不补 0"),
                 ("异常数字", "单独标待核"),
@@ -2668,20 +2668,20 @@ class Workbench(tk.Toplevel):
             for i, (label, value) in enumerate(foot):
                 fx = x + 22 + i * fw
                 self._txt(fx, y + h - 76, label, 7, "#6B7783", "bold")
-                self._txt(fx, y + h - 59, value, 8, "#5A6672")
+                self._txt(fx, y + h - 59, value, 8, C["sub"])
         if h >= 220:
             self._txt(x + 22, y + h - 20, "数据缺失留空，不估算；异常字段单独标出。",
                       7, "#C9D0D8")
 
     def _draw_status_panel(self, x: float, y: float, w: float, h: float,
                            m: Dict[str, int], fm_ok: bool) -> None:
-        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", "#D5DBE2")
+        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", C["line"])
         self._txt(x + 20, y + 18, "运行状态", 11, C["text"], "bold")
         self._txt(x + w - 20, y + 19, "实时", 8, "#6B7783", anchor="e")
-        self.home.create_line(x + 20, y + 38, x + w - 20, y + 38, fill="#D5DBE2")
+        self.home.create_line(x + 20, y + 38, x + w - 20, y + 38, fill=C["line"])
         rows = (
             ("商品库", f"{int(m['total']):,} 条" if m["total"] else "暂无数据",
-             C["accent"] if m["total"] else "#D5DBE2"),
+             C["accent"] if m["total"] else C["line"]),
             ("FastMoss", "API 已配置" if fm_ok else "网页模式",
              C["ok"] if fm_ok else C["accent"]),
             ("榜单平台", "FastMoss / 郑和 / 飞瓜", C["accent"]),
@@ -2694,10 +2694,10 @@ class Workbench(tk.Toplevel):
             self._txt(x + w - 20, iy, value, 9, C["text"], "bold", anchor="e")
             if i < len(rows) - 1:
                 self.home.create_line(x + 20, iy + row_h - 8, x + w - 20,
-                                      iy + row_h - 8, fill="#D5DBE2")
+                                      iy + row_h - 8, fill=C["line"])
         if h >= 230:
             self._pill(x + 20, y + h - 52, w - 40, 32, "打开选品页  →",
-                       "#F8FAFC", "#1A2026", outline="#D5DBE2",
+                       "#F8FAFC", C["panel2"], outline=C["line"],
                        key=self.show_selection, size=8)
 
     def _nav_icon(self, x: float, y: float, kind: str, color: str,
@@ -2767,7 +2767,7 @@ class Workbench(tk.Toplevel):
                 return
             x1, y1, x2, y2, _cmd = self._home_hits[self._kb_index]
             self.home.create_rectangle(x1 - 3, y1 - 3, x2 + 3, y2 + 3,
-                                       outline="#D5DBE2", width=2, tags="kbfocus")
+                                       outline=C["line"], width=2, tags="kbfocus")
         except Exception:
             pass
 
@@ -3168,8 +3168,8 @@ class Workbench(tk.Toplevel):
             im = Image.new("RGB", (44, 44), "#EEF2F7")
             d = ImageDraw.Draw(im)
             d.rectangle([0, 0, 43, 43], outline="#D8E0EA")
-            d.polygon([(7, 33), (18, 17), (26, 26), (32, 20), (37, 33)], fill="#D5DBE2")
-            d.ellipse([9, 7, 15, 13], fill="#D5DBE2")
+            d.polygon([(7, 33), (18, 17), (26, 26), (32, 20), (37, 33)], fill=C["line"])
+            d.ellipse([9, 7, 15, 13], fill=C["line"])
             self._thumb_placeholder = ImageTk.PhotoImage(im, master=master or self)
         except Exception:
             self._thumb_placeholder = None
@@ -3720,7 +3720,7 @@ class Workbench(tk.Toplevel):
             if active:
                 _round_rect(rail, 10, item_y, w - 10, item_y + 42, 12,
                             fill=C["accent"], outline=C["line"], width=1, tags="rail_ui")
-            color = "#FFFFFF" if active else "#5A6672"
+            color = "#FFFFFF" if active else C["sub"]
             if expanded:
                 before = set(rail.find_all())
                 self._nav_icon(24, item_y + 12, kind, color, canvas=rail)
@@ -3769,7 +3769,7 @@ class Workbench(tk.Toplevel):
                          fill="#1F7A4C" if fm_ok else "#9A6414", outline="", tags="rail_ui")
         if expanded:
             rail.create_text(31, h - 32, text="FastMoss 在线" if fm_ok else "FastMoss 待配置",
-                             anchor="w", fill="#5A6672", font=_font(7), tags="rail_ui")
+                             anchor="w", fill=C["sub"], font=_font(7), tags="rail_ui")
 
     def _rail_click(self, event) -> None:
         for x1, y1, x2, y2, cmd in getattr(self, "_rail_hits", []):
@@ -4053,7 +4053,7 @@ class Workbench(tk.Toplevel):
         self._toggle_page_mode()
 
         self.start_btn = tk.Button(range_actions, text="开始选品", command=self._start_pipeline,
-                                   bd=0, bg="#1A2026", fg="#ffffff", activebackground=C["accent2"],
+                                   bd=0, bg=C["panel2"], fg="#ffffff", activebackground=C["accent2"],
                                    font=_font(10, "bold"), padx=18, pady=8, cursor="hand2")
         self.start_btn.pack(side="right", padx=(10, 0))
         self.select_all_btn = tk.Button(range_actions, text="全选", command=self._select_all,
@@ -4127,7 +4127,7 @@ class Workbench(tk.Toplevel):
                                      bg=C["panel2"], fg=C["text"], relief="flat",
                                      insertbackground="#101828", font=_font(9),
                                      highlightthickness=1, highlightbackground=C["line"],
-                                     highlightcolor="#2C343C", width=24)
+                                     highlightcolor=C["metal"], width=24)
         self.search_entry.pack(side="left", padx=(10, 6), ipady=4)
         tk.Label(table_head, text="商品名 / 店铺 / 类目 / 建议", bg=C["panel"], fg=C["sub"],
                  font=_font(8)).pack(side="left")
@@ -4203,6 +4203,31 @@ class Workbench(tk.Toplevel):
                 style.map(f"{orient}.TScrollbar",
                           background=[("active", C["accent2"]), ("!disabled", C["panel2"])],
                           arrowcolor=[("active", C["text"])])
+            # 输入框/下拉：clam 默认是浅灰白底，在深色页上像贴了张白纸，统一压成深色
+            style.configure("TEntry", fieldbackground=C["panel2"], foreground=C["text"],
+                            insertcolor=C["text"], bordercolor=C["line"],
+                            lightcolor=C["line"], darkcolor=C["line"], borderwidth=1,
+                            relief="flat", padding=(6, 4))
+            style.map("TEntry", fieldbackground=[("disabled", C["bg"])],
+                      foreground=[("disabled", C["sub"])])
+            style.configure("TCombobox", fieldbackground=C["panel2"], background=C["panel2"],
+                            foreground=C["text"], arrowcolor=C["accent"],
+                            bordercolor=C["line"], lightcolor=C["line"], darkcolor=C["line"],
+                            selectbackground=C["accent2"], selectforeground="#FFFFFF",
+                            padding=(6, 4))
+            style.map("TCombobox",
+                      fieldbackground=[("readonly", C["panel2"]), ("disabled", C["bg"])],
+                      foreground=[("readonly", C["text"]), ("disabled", C["sub"])],
+                      background=[("active", C["hover"]), ("readonly", C["panel2"])],
+                      arrowcolor=[("active", C["accent"])])
+            try:
+                # 下拉展开的列表是 Listbox（tcl 层面），单独给它上色，否则一拉就白一片
+                self.tk.eval(f"option add *TCombobox*Listbox.background {C['panel2']}")
+                self.tk.eval(f"option add *TCombobox*Listbox.foreground {C['text']}")
+                self.tk.eval(f"option add *TCombobox*Listbox.selectBackground {C['accent2']}")
+                self.tk.eval(f"option add *TCombobox*Listbox.selectForeground #FFFFFF")
+            except Exception:
+                pass
         except Exception:
             pass
         cols = ("rank", "title", "link", "search", "gmv", "sold", "pop", "creators", "logistics",
@@ -4738,7 +4763,7 @@ class Workbench(tk.Toplevel):
 
         foot = tk.Frame(win, bg=C["bg"])
         foot.pack(fill="x", padx=14, pady=(0, 12))
-        tk.Button(foot, text="导出 CSV", command=export, bg="#1A2026", fg="#FFFFFF",
+        tk.Button(foot, text="导出 CSV", command=export, bg=C["panel2"], fg="#FFFFFF",
                   bd=0, font=_font(9), padx=14, pady=6).pack(side="left")
         tk.Button(foot, text="移出清单", command=remove, bg=C["panel"], fg=C["err"],
                   bd=1, relief="solid", font=_font(9), padx=14, pady=6).pack(side="left", padx=8)
@@ -4825,7 +4850,7 @@ class Workbench(tk.Toplevel):
         for key, btn in self.platform_buttons.items():
             active = key == platform
             btn.configure(bg=C["accent2"] if active else C["panel2"],
-                          fg="#FFFFFF" if active else "#5A6672",
+                          fg="#FFFFFF" if active else C["sub"],
                           activebackground=C["accent2"] if active else "#EEF4FF")
         self.filter_title.configure(text=f"{self.meta['name']} 筛选")
         self.platform_hint.configure(text=self.meta.get("subtitle", ""))
@@ -5020,7 +5045,7 @@ class Workbench(tk.Toplevel):
         for btns, var in groups:
             for text, b in btns.items():
                 b.configure(bg=C["accent2"] if text == var.get() else C["panel2"],
-                            fg="#FFFFFF" if text == var.get() else "#5A6672")
+                            fg="#FFFFFF" if text == var.get() else C["sub"])
 
     def _pick_rank(self, value: str) -> None:
         self.rank_var.set(value)
@@ -5066,7 +5091,7 @@ class Workbench(tk.Toplevel):
         for key, btn in self.mode_buttons.items():
             active = key == mode
             btn.configure(bg=C["accent2"] if active else C["panel2"],
-                          fg="#FFFFFF" if active else "#5A6672")
+                          fg="#FFFFFF" if active else C["sub"])
         st = fastmoss_api.status()
         if mode == "web":
             self.quota_status.configure(text="仅网页 · 不消耗额度", fg=C["ok"])
@@ -5450,7 +5475,7 @@ class Workbench(tk.Toplevel):
             self._clear_resume()
         else:
             self._save_resume(self._last_rank, self._run_done, self._run_total)
-        self.start_btn.configure(state="normal", bg="#1A2026")
+        self.start_btn.configure(state="normal", bg=C["panel2"])
         self.pause_btn.configure(text="暂停", bg=C["hover"], fg=C["accent"])
         self._all_rows = list(self.rows)
         self._refresh_tree()
@@ -6171,16 +6196,16 @@ class Workbench(tk.Toplevel):
                 x = pad + (w - pad * 2) * (i / max(1, len(history) - 1))
                 y = h - pad - (h - pad * 2) * (val / scale if scale else 0)
                 return x, y
-            canvas.create_line(pad, h - pad, w - pad, h - pad, fill="#D5DBE2")
+            canvas.create_line(pad, h - pad, w - pad, h - pad, fill=C["line"])
             canvas.create_text(pad, 10, text=f"近7天销量（最高 {max_sales:.0f}）",
-                               anchor="w", fill="#2C343C", font=_font(8))
+                               anchor="w", fill=C["metal"], font=_font(8))
             pts = [pt(i, sales[i], 0, max_sales) for i in range(len(sales))]
             if len(pts) > 1:
-                canvas.create_line(*[c for p in pts for c in p], fill="#2C343C", width=2, smooth=True)
+                canvas.create_line(*[c for p in pts for c in p], fill=C["metal"], width=2, smooth=True)
             for i, (x, y) in enumerate(pts):
-                canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#2C343C", outline="")
+                canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=C["metal"], outline="")
                 if i in (0, len(pts) - 1):
-                    canvas.create_text(x, y - 10, text=f"{sales[i]:.0f}", fill="#1A2026",
+                    canvas.create_text(x, y - 10, text=f"{sales[i]:.0f}", fill=C["panel2"],
                                        font=_font(8), anchor="s")
             # 名次曲线
             rank_pts = []
@@ -6426,12 +6451,12 @@ class Workbench(tk.Toplevel):
             e = tk.Entry(form, textvariable=var, bg=C["panel2"], fg=C["text"],
                          relief="flat", font=_font(9), insertbackground="#101828",
                          highlightthickness=1, highlightbackground=C["line"],
-                         highlightcolor="#2C343C")
+                         highlightcolor=C["metal"])
             add_row(r, label, e, hint)
         note = tk.Entry(form, textvariable=note_var, bg=C["panel2"], fg=C["text"],
                         relief="flat", font=_font(9), insertbackground="#101828",
                         highlightthickness=1, highlightbackground=C["line"],
-                        highlightcolor="#2C343C")
+                        highlightcolor=C["metal"])
         add_row(7, "备注", note, "例如：出单 12 件 / 亏在运费")
 
         tk.Label(win, text="至少回填 20 条、成功/失败各 6 条，AI校准才生效；"
@@ -6444,7 +6469,7 @@ class Workbench(tk.Toplevel):
         tk.Button(foot, text="取消", command=win.destroy, bd=0, bg=C["panel"],
                   fg=C["sub"], activebackground=C["hover"], font=_font(9),
                   padx=16, pady=7, cursor="hand2").pack(side="right")
-        save_btn = tk.Button(foot, text="保存结果", bd=0, bg="#1A2026", fg="#FFFFFF",
+        save_btn = tk.Button(foot, text="保存结果", bd=0, bg=C["panel2"], fg="#FFFFFF",
                              activebackground=C["accent2"], font=_font(9, "bold"),
                              padx=18, pady=7, cursor="hand2")
         save_btn.pack(side="right", padx=(0, 8))
@@ -6559,7 +6584,7 @@ class Workbench(tk.Toplevel):
             reload()
             self._refresh_calibration_label()
 
-        tk.Button(foot, text="导出 CSV", command=export, bd=0, bg="#1A2026",
+        tk.Button(foot, text="导出 CSV", command=export, bd=0, bg=C["panel2"],
                   fg="#FFFFFF", activebackground=C["accent2"], font=_font(9),
                   padx=16, pady=7, cursor="hand2").pack(side="right", padx=(0, 8))
         tk.Button(foot, text="删除选中", command=remove, bd=0, bg=C["danger_bg"],
@@ -6651,7 +6676,7 @@ class Workbench(tk.Toplevel):
             s = str(v or "").strip()
             return s if s else default
 
-        def card(master, title: str, accent: str = "#1A2026") -> tk.Frame:
+        def card(master, title: str, accent: str = C["panel2"]) -> tk.Frame:
             f = tk.Frame(master, bg=C["panel"], highlightthickness=1,
                          highlightbackground=C["line"], bd=0)
             f.pack(fill="x", pady=(0, 10))
@@ -6700,7 +6725,7 @@ class Workbench(tk.Toplevel):
                 messagebox.showinfo("没有链接", "这条商品没有可打开的 TikTok / 商品链接。", parent=win)
 
         tk.Button(btns, text="打开 TikTok 商品主页", command=open_tk,
-                  bg="#1A2026", fg="#FFFFFF", activebackground=C["accent2"],
+                  bg=C["panel2"], fg="#FFFFFF", activebackground=C["accent2"],
                   activeforeground="#FFFFFF", bd=0, font=_font(9), padx=12, pady=6,
                   cursor="hand2").pack(side="left", padx=(0, 8))
         tk.Button(btns, text="投流分析", command=lambda: self._open_ad_analysis(row, win),
@@ -6748,7 +6773,7 @@ class Workbench(tk.Toplevel):
         right_col.pack_propagate(False)
 
         # 人气 / 销量 / GMV
-        kf = card(left, "核心指标 · 详情页实际值", "#2C343C")
+        kf = card(left, "核心指标 · 详情页实际值", C["metal"])
         grid = tk.Frame(kf, bg=C["panel"])
         grid.pack(fill="x", padx=10, pady=(0, 10))
         # 估算利润：历史库无此字段时显示 —，不臆造。
@@ -6786,10 +6811,10 @@ class Workbench(tk.Toplevel):
                      anchor="w").pack(fill="x", padx=10, pady=(0, 7))
 
         # 成交渠道
-        ch = card(left, "成交渠道占比 · 商品卡 / 店铺自营 / 达人分销", "#1A2026")
+        ch = card(left, "成交渠道占比 · 商品卡 / 店铺自营 / 达人分销", C["panel2"])
         shares = (
-            ("商品卡", selection_data.num(row.get("商品卡占比")), "#2C343C"),
-            ("店铺自营", selection_data.num(row.get("店铺自营占比")), "#1A2026"),
+            ("商品卡", selection_data.num(row.get("商品卡占比")), C["metal"]),
+            ("店铺自营", selection_data.num(row.get("店铺自营占比")), C["panel2"]),
             ("达人分销", selection_data.num(row.get("达人分销占比")), "#9A6414"),
         )
         total_share = sum(v for _, v, _ in shares)

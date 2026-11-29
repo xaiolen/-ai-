@@ -14,38 +14,38 @@ from __future__ import annotations
 import tkinter.font as tkfont
 
 C = {
-    # 页面底：浅银灰
-    "bg": "#E6E9ED",
-    # 玻璃面板：带冷调的白，比底色亮一档
-    "panel": "#F6F7F9",
-    # 输入框 / 内凹块：纯白，靠边框和内阴影区分
-    "panel2": "#FFFFFF",
+    # 页面底：深青墨（和大屏同一套夜色，四页不再各穿一件衣服）
+    "bg": "#0B161D",
+    # 面板：比底色亮一档的深青
+    "panel": "#12242E",
+    # 输入框 / 内凹块：比面板再深一档，靠描边区分
+    "panel2": "#0E1E27",
     # 分隔线 / 描边
-    "line": "#D5DBE2",
-    "text": "#12171C",
-    "sub": "#5A6672",
-    # 强调色：石墨黑（按钮、链接、选中态）
-    "accent": "#2C343C",
-    "accent2": "#1A2026",
-    "ok": "#1F7A4C",
-    "warn": "#9A6414",
-    "err": "#B03A3A",
-    "ai": "#2C343C",
-    "danger_bg": "#FBE7E7",
-    "danger_fg": "#B03A3A",
-    "log_bg": "#F1F3F6",
-    "log_fg": "#3C4854",
-    "shadow": "#C2C9D1",
-    "border": "#C9D0D8",
-    "hover": "#FFFFFF",
-    "nav": "#1A2026",
-    # 银色系专用：金属灰、亮银、暗银
-    "silver": "#CBD3DA",
-    "silver_hi": "#FFFFFF",
-    "metal": "#98A3AD",
-    "metal_dark": "#6E7985",
-    # 选中/标签底色（比 panel 略深一格，落在白玻璃上看得见）
-    "chip": "#EDF0F4",
+    "line": "#1D3A47",
+    "text": "#E6F1F5",
+    "sub": "#8AA5B2",
+    # 强调色：青绿（和大屏波面、环形表同色系）
+    "accent": "#2FD3C0",
+    "accent2": "#0FA8A0",
+    "ok": "#3DDC97",
+    "warn": "#F2B544",
+    "err": "#FF7A7A",
+    "ai": "#2FD3C0",
+    "danger_bg": "#3A1D1F",
+    "danger_fg": "#FF9A9A",
+    "log_bg": "#0D1B23",
+    "log_fg": "#B6CBD6",
+    "shadow": "#061017",
+    "border": "#24485A",
+    "hover": "#18323F",
+    "nav": "#081016",
+    # 金属灰在暗色里改成“青灰”，用于描边和分隔
+    "silver": "#2A4552",
+    "silver_hi": "#5C7F8E",
+    "metal": "#3A5A69",
+    "metal_dark": "#20333D",
+    # 选中/标签底色
+    "chip": "#16303C",
 }
 
 

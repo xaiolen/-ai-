@@ -4076,7 +4076,13 @@ class App(tk.Tk):
                     self.log("界面事件处理异常：" + traceback.format_exc(limit=1).replace("\n", " "), "error")
                 except Exception:
                     pass
-        self.after(120, self._poll)
+        # 后台降频：窗口不在前台时把轮询从 120ms 放到 320ms，事件涌进来立刻回 120ms。
+        # 你要的“鼠标不在页面就保 60 帧、别偷偷占 CPU”，入口就在这里。
+        try:
+            on_front = self.state() != "iconic" and self.focus_displayof() is not None
+        except Exception:
+            on_front = True
+        self.after(120 if on_front else 320, self._poll)
 
     def _handle_plan_ai(self, out: dict):
         status = out.get("status")
