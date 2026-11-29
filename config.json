@@ -1,0 +1,460 @@
+{
+  "active_profile": "B8",
+  "model_profiles": {
+    "A": {
+      "label": "A · CPU 低配档",
+      "description": "UI-TARS-2B GGUF 负责定位，Qwen2.5-VL-3B GGUF 负责读屏/判断，RapidOCR 兜底；不需要 NVIDIA。",
+      "base_url": "http://127.0.0.1:8081/v1",
+      "api_key": "local",
+      "model": "qwen2.5-vl-3b",
+      "timeout": 180.0,
+      "require_api_key": false,
+      "max_image_width": 1280,
+      "models": {
+        "ground": "ui-tars-2b",
+        "vision": "qwen2.5-vl-3b",
+        "chat": "qwen2.5-vl-3b"
+      },
+      "endpoints": {
+        "ground": {
+          "base_url": "http://127.0.0.1:8080/v1",
+          "api_key": "local",
+          "model": "ui-tars-2b",
+          "timeout": 180.0
+        },
+        "vision": {
+          "base_url": "http://127.0.0.1:8081/v1",
+          "api_key": "local",
+          "model": "qwen2.5-vl-3b",
+          "timeout": 180.0
+        },
+        "chat": {
+          "base_url": "http://127.0.0.1:8081/v1",
+          "api_key": "local",
+          "model": "qwen2.5-vl-3b",
+          "timeout": 180.0
+        }
+      },
+      "note": "首次使用前把两个 GGUF 放到 models/，运行 scripts/start_model_a.ps1；没有模型时可用 mock 端点跑通链路。"
+    },
+    "B": {
+      "label": "B · NVIDIA 高配档",
+      "description": "NVIDIA 11GB+ 显存，Ollama 单 7B 负责定位/读屏/判断；适合 3060 12G / 4070 / 5060 12G。",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key": "local",
+      "model": "qwen2.5vl:7b",
+      "timeout": 300,
+      "require_api_key": false,
+      "max_image_width": 1600,
+      "models": {
+        "ground": "qwen2.5vl:7b",
+        "vision": "qwen2.5vl:7b",
+        "chat": "qwen2.5vl:7b"
+      },
+      "endpoints": {
+        "ground": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:7b",
+          "timeout": 300
+        },
+        "vision": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:7b",
+          "timeout": 300
+        },
+        "chat": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:7b",
+          "timeout": 300
+        }
+      },
+      "note": "首次选这个档位会自动下载 qwen2.5vl:7b（约4.7GB）。"
+    },
+    "B8": {
+      "label": "B8 · 低配机 3B 回退档",
+      "description": "无 NVIDIA，Qwen2.5-VL-3B 单模型负责定位/读屏/判断；64M MiniMind 动作小脑兜底。",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key": "local",
+      "model": "qwen2.5vl:3b",
+      "timeout": 300.0,
+      "require_api_key": false,
+      "max_image_width": 1024,
+      "models": {
+        "ground": "qwen2.5vl:3b",
+        "vision": "qwen2.5vl:3b",
+        "chat": "qwen2.5vl:3b"
+      },
+      "endpoints": {
+        "ground": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:3b",
+          "timeout": 300.0
+        },
+        "vision": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:3b",
+          "timeout": 300.0
+        },
+        "chat": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:3b",
+          "timeout": 300.0
+        }
+      },
+      "note": "Ollama 本地模型 qwen2.5vl:3b；无 GPU 的低配机 CPU 推理，单模型常驻。",
+      "vram_gb": 8
+    },
+    "B16": {
+      "label": "B16 · 16GB 双模型",
+      "description": "NVIDIA 15GB+ 显存，Ollama 7B 读屏 + 3B 定位双模型；适合 5060 Ti 16G / 4070 Ti Super。",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key": "local",
+      "model": "qwen2.5vl:7b",
+      "timeout": 300,
+      "require_api_key": false,
+      "max_image_width": 1600,
+      "models": {
+        "ground": "qwen2.5vl:3b",
+        "vision": "qwen2.5vl:7b",
+        "chat": "qwen2.5vl:7b"
+      },
+      "endpoints": {
+        "ground": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:3b",
+          "timeout": 300
+        },
+        "vision": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:7b",
+          "timeout": 300
+        },
+        "chat": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:7b",
+          "timeout": 300
+        }
+      },
+      "note": "3B 随包已带，首次选这个档位会自动补下 7B（约4.7GB）。"
+    },
+    "B24": {
+      "label": "B24 · 24GB+ 双 7B",
+      "description": "NVIDIA 22GB+ 显存，Ollama 7B 常驻，高分辨率读屏；适合 3090 / 4090 / 5090。",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key": "local",
+      "model": "qwen2.5vl:7b",
+      "timeout": 300,
+      "require_api_key": false,
+      "max_image_width": 1800,
+      "models": {
+        "ground": "qwen2.5vl:7b",
+        "vision": "qwen2.5vl:7b",
+        "chat": "qwen2.5vl:7b"
+      },
+      "endpoints": {
+        "ground": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:7b",
+          "timeout": 300
+        },
+        "vision": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:7b",
+          "timeout": 300
+        },
+        "chat": {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "api_key": "local",
+          "model": "qwen2.5vl:7b",
+          "timeout": 300
+        }
+      },
+      "note": "首次选这个档位会自动下载 qwen2.5vl:7b（约4.7GB）。"
+    },
+    "cloud": {
+      "label": "cloud · 云端 OpenAI 兼容",
+      "description": "火山方舟 / 豆包视觉或任意 OpenAI 兼容多模态接口。",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "api_key": "",
+      "model": "doubao-seed-1-6-vision-250815",
+      "timeout": 90,
+      "require_api_key": true,
+      "max_image_width": 1280,
+      "models": {
+        "ground": "doubao-seed-1-6-vision-250815",
+        "vision": "doubao-seed-1-6-vision-250815",
+        "chat": "doubao-seed-1-6-vision-250815"
+      },
+      "endpoints": {
+        "ground": {
+          "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+          "api_key": "",
+          "model": "doubao-seed-1-6-vision-250815",
+          "timeout": 90
+        },
+        "vision": {
+          "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+          "api_key": "",
+          "model": "doubao-seed-1-6-vision-250815",
+          "timeout": 90
+        },
+        "chat": {
+          "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+          "api_key": "",
+          "model": "doubao-seed-1-6-vision-250815",
+          "timeout": 90
+        },
+        "complex": {
+          "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+          "api_key": "",
+          "model": "doubao-seed-1-6-vision-250815",
+          "timeout": 90
+        }
+      },
+      "note": "需要 API Key；不是本项目默认路线。"
+    }
+  },
+  "llm": {
+    "provider": "local",
+    "base_url": "http://127.0.0.1:11434/v1",
+    "api_key": "local",
+    "model": "qwen2.5vl:3b",
+    "timeout": 300,
+    "require_api_key": false,
+    "max_image_width": 1024,
+    "models": {
+      "ground": "qwen2.5vl:3b",
+      "vision": "qwen2.5vl:3b",
+      "chat": "qwen2.5vl:3b"
+    },
+    "endpoints": {
+      "ground": {
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key": "local",
+        "model": "qwen2.5vl:3b",
+        "timeout": 300.0
+      },
+      "vision": {
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key": "local",
+        "model": "qwen2.5vl:3b",
+        "timeout": 300.0
+      },
+      "chat": {
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key": "local",
+        "model": "qwen2.5vl:3b",
+        "timeout": 300.0
+      },
+      "complex": {
+        "base_url": "",
+        "api_key": "local",
+        "model": "",
+        "timeout": 300
+      }
+    },
+    "complex": {
+      "base_url": "",
+      "api_key": "local",
+      "model": "",
+      "timeout": 300
+    },
+    "_profile": "B8",
+    "_profile_label": "B8 · 低配机 3B 回退档",
+    "temperature": 0.2,
+    "max_tokens": 1200,
+    "confidence_threshold": 0.55,
+    "secret_portable": false
+  },
+  "ocr": {
+    "enabled": true,
+    "engine": "auto",
+    "lang": "chi_sim+eng",
+    "psm": 11,
+    "tesseract_cmd": "",
+    "rapidocr": {
+      "enabled": true,
+      "max_side": 1024
+    }
+  },
+  "runtime": {
+    "action_delay": 0.5,
+    "max_agent_steps": 8,
+    "dry_run": false,
+    "screenshot_max_width": 1024,
+    "verify_after_action": true,
+    "preflight_health": true,
+    "low_spec": "auto",
+    "ui_poll_ms": 160,
+    "ocr_max_side": 1024,
+    "type_interval": 0.03,
+    "step_retries": 1,
+    "retry_delay": 1.0,
+    "retry_backoff": 2.0,
+    "retry_max_delay": 30.0,
+    "retry_jitter": 0.25,
+    "cooldown_enabled": true,
+    "cooldown_strikes": 3,
+    "cooldown_base": 10.0,
+    "cooldown_factor": 2.0,
+    "cooldown_max": 120.0
+  },
+  "autopilot": {
+    "enabled": false,
+    "target": "host",
+    "window_title": "",
+    "max_steps": 12,
+    "max_seconds": 600,
+    "allow_sensitive": false,
+    "stop_hotkey": "esc_or_ctrl_alt_q",
+    "confirm_each_task": true,
+    "sandbox": {
+      "enabled": false,
+      "shared_folder": "runtime/shared",
+      "memory_mb": 4096,
+      "networking": false,
+      "wait_title": "Windows Sandbox"
+    },
+    "hyperv": {
+      "vm_name": "",
+      "wait_title": ""
+    }
+  },
+  "minimind": {
+    "enabled": true,
+    "prefer": false,
+    "endpoint": "http://127.0.0.1:11434/v1",
+    "model": "minimind-cua",
+    "timeout": 30,
+    "note": "64M MiniMind 动作小脑；明确意图由确定性规则先判定，模糊动作才交给小脑；enabled=true 时作为视觉模型失败后的兜底。"
+  },
+  "gateway": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8766,
+    "auto_start": true,
+    "allow_desktop_actions": false,
+    "token_file": "runtime/gateway_token.txt",
+    "max_body_mb": 12
+  },
+  "opencore": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "auto_worker": false
+  },
+  "browser": {
+    "proxy": "",
+    "profile": "",
+    "user_agent": "",
+    "call_timeout": 20
+  },
+  "profit": {
+    "enabled": false,
+    "min_margin": 0.18,
+    "goods_cost_ratio": 0.3,
+    "duty_rate": 0.0,
+    "platform_rate": 0.06,
+    "payment_rate": 0.02,
+    "creator_rate": 0.1,
+    "tax_rate": 0.0,
+    "last_cost_myr": 6.5,
+    "wh_cost_myr": 1.5,
+    "other_cost_myr": 0.5,
+    "ad_cost_myr": 8.0,
+    "return_rate": 0.08,
+    "cod_rate": 0.05,
+    "resale_ratio": 0.5,
+    "cod_resale_ratio": 0.8,
+    "retfee_myr": 3.0,
+    "codfee_myr": 6.5
+  },
+  "knowledge": {
+    "enabled": false,
+    "platform": "gitee",
+    "owner": "",
+    "repo": "",
+    "branch": "main",
+    "files": [],
+    "token": "",
+    "top_k": 3,
+    "timeout": 12,
+    "max_chars": 4000
+  },
+  "execution": {
+    "mode": "local",
+    "fallback_local": true,
+    "confirm_high_risk": true,
+    "idempotency": true,
+    "windows": {
+      "enabled": false,
+      "url": "",
+      "token": "",
+      "timeout": 1800,
+      "poll_interval": 1.0,
+      "require_signature": true,
+      "tls_verify": true,
+      "tls_ca": ""
+    },
+    "github": {
+      "enabled": false,
+      "repo": "",
+      "workflow": "xiaoying-task.yml",
+      "ref": "main",
+      "token": "",
+      "timeout": 1800,
+      "artifact": "xiaoying-result"
+    },
+    "concurrency": {
+      "single_windows_task": true,
+      "lock_dir": "runtime/execution_locks",
+      "stale_seconds": 7200
+    }
+  },
+  "model_selection": {
+    "auto": true,
+    "locked": false,
+    "last_profile": "B8",
+    "last_reason": "ollama-3b",
+    "hardware": {
+      "cpu": 12,
+      "ram_gb": 31.8,
+      "gpu": {
+        "available": true,
+        "exe": "C:\\WINDOWS\\system32\\nvidia-smi.EXE",
+        "gpus": [
+          {
+            "index": 0,
+            "name": "NVIDIA GeForce RTX 5060",
+            "memory_mb": 8151,
+            "memory_gb": 8.0,
+            "driver": "610.88",
+            "compute_cap": "12.0"
+          }
+        ],
+        "primary": {
+          "index": 0,
+          "name": "NVIDIA GeForce RTX 5060",
+          "memory_mb": 8151,
+          "memory_gb": 8.0,
+          "driver": "610.88",
+          "compute_cap": "12.0"
+        }
+      },
+      "low_spec": false
+    }
+  },
+  "cache": {
+    "keep_days": 15
+  }
+}

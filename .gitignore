@@ -1,22 +1,16 @@
-# ===== 小莹AI 本地运行时 / 环境产物（不入库） =====
+# ===== 小莹AI 仓库说明 =====
+# 本仓库收录：源码、脚本、文档、流程模板、界面资源、已构建的 exe/安装程序与本机运行配置。
+# runtime / py / models 体积大（约 8GB），不放进 git 主分支，改为压缩分卷放到 Release 附件下载。
 
-# 便携 Python 环境（435MB+，由 requirements.txt 重建）
-/py/
-
-# 运行时数据：浏览器登录态、Ollama 本体与模型库、本地数据库、日志、缓存、token
+# 运行时数据、便携 Python 环境、模型权重 → 见 Release 附件（xiaoying-runtime-*.7z / xiaoying-py.7z / xiaoying-models.7z）
 /runtime/
-
-# 本地模型权重（GGUF / ONNX / Bin，体积大，按需下载，不随仓库分发）
+/py/
 /models/
 *.gguf
 *.onnx
-*.bin
 *.safetensors
 
-# 打包产物 / 安装程序 / 卸载程序
-/repair/
-*.exe
-unins000.*
+# 打包日志（installer/repair 脚本保留）
 _build/*.log
 _build/*.err
 
@@ -27,16 +21,6 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
-
-# 本地数据库 / 持久化状态
-*.db
-*.sqlite
-*.sqlite3
-*.jsonl
-*.lock
-
-# 本地配置（含本机硬件探测、个人档位；示例见 config.example.json）
-/config.json
 
 # 系统 / 编辑器杂项
 Thumbs.db
