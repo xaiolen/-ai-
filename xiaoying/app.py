@@ -1266,15 +1266,36 @@ class App(tk.Tk):
         self.bind_all("<Button-4>", lambda e: self._scroll_at(e.x_root, e.y_root, 1))
         self.bind_all("<Button-5>", lambda e: self._scroll_at(e.x_root, e.y_root, -1))
 
+    def _wheel_units(self, delta) -> int:
+        """滚轮步数。兼容高精度滚轮/触控板：delta 常为 ±40/±60，按 120 取整会变成 0 → 完全不动。"""
+        d = int(delta or 0)
+        if d == 0:
+            return 0
+        n = max(1, int(abs(d) / 120 + 0.5)) if abs(d) >= 120 else 1
+        return -n * 3 if d > 0 else n * 3
+
+    def _wheel_text(self, text, event, linux_dir=0):
+        """只读 Text（state=disabled）也响应滚轮。"""
+        delta = getattr(event, "delta", 0) or 0
+        if linux_dir:
+            delta = linux_dir * 120
+        units = self._wheel_units(delta) or -1
+        try:
+            text.yview_scroll(units, "units")
+        except Exception:
+            pass
+        return "break"
+
     def _scroll_widget(self, canvas, event, linux_dir=0):
         delta = getattr(event, "delta", 0) or 0
         if linux_dir:
             delta = linux_dir * 120
-        units = -int(delta / 120) * 3
+        units = self._wheel_units(delta) or -1
         try:
-            canvas.yview_scroll(units or -1, "units")
+            canvas.yview_scroll(units, "units")
         except Exception:
             pass
+        return "break"
 
     def _inside(self, widget, target):
         while widget is not None:
@@ -1284,25 +1305,33 @@ class App(tk.Tk):
         return False
 
     def _scroll_at(self, x_root, y_root, delta):
-        """按鼠标位置决定滚哪个容器；Text/Listbox/Treeview 交给自身默认行为。"""
+        """鼠标停在哪就滚鼠标下面最近的可滚容器（Canvas），Text/列表/表格交给它们自己。
+
+        以前只认 cmd_canvas / canvas 两个画布，鼠标停在它们的子控件上或其它页面上就完全不动；
+        现在沿父链一路往上找，任何 Canvas 都能被滚轮带动。
+        """
         try:
             w = self.winfo_containing(x_root, y_root)
         except Exception:
             return
         if w is None:
             return
-        if isinstance(w, (tk.Text, tk.Listbox, ttk.Treeview)):
+        if isinstance(w, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Combobox, tk.Spinbox)):
             return
-        units = -int(delta / 120) * 3 if delta else 0
+        units = self._wheel_units(delta)
         if not units:
             return
-        for cv in (getattr(self, "cmd_canvas", None), getattr(self, "canvas", None)):
-            if cv is not None and self._inside(w, cv):
+        cur = w
+        for _ in range(14):
+            if cur is None:
+                break
+            if isinstance(cur, tk.Canvas):
                 try:
-                    cv.yview_scroll(units, "units")
+                    cur.yview_scroll(units, "units")
                 except Exception:
                     pass
                 return
+            cur = getattr(cur, "master", None)
 
     def render_steps(self, with_props: bool = True):
         C = theme.C
@@ -1664,6 +1693,9 @@ class App(tk.Tk):
         for tag, color in (("info", C["log_fg"]), ("ok", C["ok"]), ("warn", C["warn"]),
                            ("error", C["err"]), ("ai", C["ai"]), ("sub", C["sub"])):
             self.log_text.tag_configure(tag, foreground=color)
+        # 只读 Text（state=disabled）不会响应滚轮，必须自己接管
+        for seq, d in (("<MouseWheel>", 0), ("<Button-4>", -1), ("<Button-5>", 1)):
+            self.log_text.bind(seq, lambda e, dd=d: self._wheel_text(self.log_text, e, dd))
         tk.Button(logf, text="清空日志", command=self._clear_log, bg=C["panel2"], fg=C["sub"],
                   relief="flat", bd=0, font=(self.th["family"], 7), cursor="hand2").place(
             relx=1.0, rely=0.0, anchor="ne", x=-16, y=5)

@@ -139,6 +139,26 @@ _SIDE_ALIASES = {
     "店铺类型": ["卖家类型", "店铺类型"],
 }
 
+# 榜单表格“国家/地区”列可能的写法：中文名 / 两位码 / 英文名。
+# 榜单地址带 region=XX 时，用它核对页面确实按该国家过滤（避免把错国家数据静默写进结果）。
+_FASTMOSS_COUNTRY_ALIASES = {
+    "MY": ("马来西亚", "malaysia", "my"),
+    "US": ("美国", "united states", "usa", "us"),
+    "GB": ("英国", "united kingdom", "uk", "gb"),
+    "ID": ("印度尼西亚", "印尼", "indonesia", "id"),
+    "VN": ("越南", "vietnam", "vn"),
+    "TH": ("泰国", "thailand", "th"),
+    "PH": ("菲律宾", "philippines", "ph"),
+    "SG": ("新加坡", "singapore", "sg"),
+    "MX": ("墨西哥", "mexico", "mx"),
+    "BR": ("巴西", "brazil", "br"),
+    "JP": ("日本", "japan", "jp"),
+    "ES": ("西班牙", "spain", "es"),
+    "DE": ("德国", "germany", "de"),
+    "FR": ("法国", "france", "fr"),
+    "IT": ("意大利", "italy", "it"),
+}
+
 _JS_SIDE_OPEN = r"""
 (() => {
  const title=__TITLE__, value=__VALUE__, aliases=__ALIASES__;
@@ -1226,7 +1246,24 @@ class SelectionPipeline:
                 self.log(f"所选榜单「{self.rank_type}」尚未配置直达链接，已进入商品库首页；"
                          "请在内置浏览器页面内点选对应榜单后再采。", "warn")
         elif self.country and self.country not in ("全球", "全部"):
-            self._apply_filter("国家/地区", self.country)
+            # 榜单地址本来就带 region=XX（站点按地址参数过滤）。
+            # 新版页面把筛选栏挪走/改结构后，硬点"国家/地区"会整条流水线中止；
+            # 所以先按表格国家列核对，核对通过就不再点 UI。
+            if self.platform == "fastmoss" and self._url_region_matches():
+                ok, detail = self._verify_country_column(self.country)
+                code = self._country_code()
+                if ok:
+                    self.log(f"国家/地区 → {self.country} 已生效（榜单地址带 region={code}，"
+                             f"表格国家列核对一致：{detail}）")
+                elif detail.startswith("SKIP"):
+                    self.log(f"国家/地区 → {self.country}：榜单地址带 region={code}，"
+                             "页面没有国家列可核对，按地址参数采信。")
+                else:
+                    self.log(f"榜单地址带 region={code} 但表格国家列核对不一致（{detail}），"
+                             "回退点选筛选。", "warn")
+                    self._apply_filter("国家/地区", self.country)
+            else:
+                self._apply_filter("国家/地区", self.country)
         else:
             self.log("国家/地区：全球/全部，不点筛选，直接采全量。")
         if self.category and self.category not in ("全部", "全站"):
@@ -1349,6 +1386,54 @@ class SelectionPipeline:
                 return False
         self.log(f"{title} → {value} 已生效（通用语义匹配）")
         return True
+
+    def _url_region_matches(self) -> bool:
+        """榜单地址的 region 参数是否已经是目标国家。"""
+        code = self._country_code()
+        if not code:
+            return False
+        try:
+            href = str(_result(browser().eval("location.href")) or "")
+        except Exception:
+            return False
+        return f"region={code}" in href
+
+    def _verify_country_column(self, value: str) -> "tuple[bool, str]":
+        """按表格“国家/地区”列核对目标国家；表头缺列时返回 SKIP 前缀。"""
+        table = self._read_table()
+        heads = [str(h) for h in (table.get("heads") or [])]
+        rows = table.get("rows") or []
+        idx = None
+        for i, h in enumerate(heads):
+            hl = h.lower()
+            if "国家" in h or "地区" in h or "country" in hl or "region" in hl:
+                idx = i
+                break
+        if idx is None:
+            return False, "SKIP: 表头没有国家/地区列"
+        if not rows:
+            return False, "表格没有数据行"
+        code = self._country_code() or ""
+        aliases = {self._norm_text(value).lower()}
+        if code:
+            aliases.add(code.lower())
+            for a in _FASTMOSS_COUNTRY_ALIASES.get(code, ()):
+                aliases.add(self._norm_text(a).lower())
+        hits, miss = 0, []
+        for r in rows[:8]:
+            cells = r.get("cells") or []
+            txt = self._norm_text(cells[idx] if idx < len(cells) else "").lower()
+            if not txt:
+                continue
+            if any(a and a in txt for a in aliases):
+                hits += 1
+            else:
+                miss.append(txt)
+        if hits and not miss:
+            return True, f"{hits} 行均为 {value}"
+        if hits and miss:
+            return False, f"{hits} 行一致、{len(miss)} 行不一致（例：{miss[0]}）"
+        return False, "国家列内容与目标不一致"
 
     def _apply_filter(self, title: str, value: str) -> None:
         b = browser()

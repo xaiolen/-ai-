@@ -1823,6 +1823,20 @@ class Workbench(tk.Toplevel):
         except Exception:
             pass
 
+    def _wheel_text(self, text, event, linux_dir=0) -> str:
+        """只读 Text（state=disabled）也响应滚轮。"""
+        delta = getattr(event, "delta", 0) or 0
+        if linux_dir:
+            delta = linux_dir * 120
+        if not delta:
+            return "break"
+        steps = max(1, int(abs(delta) / 120 + 0.5)) if abs(delta) >= 120 else 1
+        try:
+            text.yview_scroll(-steps * 3 if delta > 0 else steps * 3, "units")
+        except Exception:
+            pass
+        return "break"
+
     @staticmethod
     def _is_inside(widget, parent) -> bool:
         while widget is not None:
@@ -1852,6 +1866,8 @@ class Workbench(tk.Toplevel):
             self.page_canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
         except Exception:
             pass
+        # 阻断工作台那层 bind_all 再滚一次，避免一次滚动跑两倍
+        return "break"
 
     def _build_selection_rail(self) -> None:
         """选品页左侧导航：和工作台同一套流动星云 + 暗玻璃。"""
@@ -2438,6 +2454,9 @@ class Workbench(tk.Toplevel):
         self.log_text.tag_configure("warn", foreground="#b07300")
         self.log_text.tag_configure("error", foreground="#c23345")
         self.log_text.tag_configure("ok", foreground="#0f8a5f")
+        # 只读 Text（state=disabled）不会响应滚轮，自己接管
+        for seq, d in (("<MouseWheel>", 0), ("<Button-4>", -1), ("<Button-5>", 1)):
+            self.log_text.bind(seq, lambda e, dd=d: self._wheel_text(self.log_text, e, dd))
         self._refresh_unified_status()
         self._refresh_calibration_label()
         self.after(250, self._refresh_auth_async)
