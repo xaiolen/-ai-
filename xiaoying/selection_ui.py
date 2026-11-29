@@ -30,7 +30,7 @@ except Exception:  # 极少数精简运行库缺少 Pillow 时，主页退回纯
 
 from . import fastmoss_api, selection_data, selection_store, selection_calibration, theme, __version__
 from . import app_log
-from . import auto_login, mouse_swarm
+from . import auto_login
 from . import imagefetch, glass, activity
 from .cursor_layer import cursor_layer
 from .browser import browser
@@ -331,10 +331,12 @@ class Workbench(tk.Toplevel):
         self.withdraw()
         self.configure(bg=C["bg"])
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        w, h = min(1360, max(980, sw - 100)), min(960, max(680, sh - 120))
-        # 记住上一次的位置/大小；从流程自动化回来时原地出现，不再“跳一下”。
+        # 默认"半全屏"：占屏幕 90% 宽、88% 高并居中，不再开一个小窗口让人自己拉；
+        # 位置只由这里定一次，之后切页一律不改几何（见 _keep_geometry）。
+        w, h = int(min(1900, max(1040, sw * 0.90))), int(min(1120, max(700, sh * 0.88)))
         saved = str(getattr(app, "_workbench_geometry", "") or "")
-        self._target_geometry = saved if re.match(r"^\d+x\d+\+-?\d+\+-?\d+$", saved) else f"{w}x{h}+40+50"
+        self._target_geometry = saved if re.match(r"^\d+x\d+\+-?\d+\+-?\d+$", saved) else (
+            f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
         self.geometry(self._target_geometry)
         # 最小窗口尺寸约束：宽不低于 1040、高不低于 680，防止拖太窄把表格/按钮压成竖条；
         # 窗口缩放只改容器占比，内部文字与列宽保持不被压缩。
@@ -360,8 +362,6 @@ class Workbench(tk.Toplevel):
         self.status_var = tk.StringVar(value="就绪")
         self.unified_var = tk.StringVar(value="FastMoss · 仅网页")
         self.auth_var = tk.StringVar(value="登录：检测中")
-        self.swarm_var = tk.StringVar(value="自动")
-        self.swarm_state_var = tk.StringVar(value="蜂群 1 只待命")
         self._login_flowing = False
         self._pending_cfg: Optional[Dict[str, Any]] = None
         self.estimate_var = tk.StringVar(value="预计：20 条")
@@ -450,16 +450,6 @@ class Workbench(tk.Toplevel):
         self.after(600, self._attach_cursor_layer)
         if os.environ.get("XY_CURSOR_DEMO"):
             self.after(2200, self._cursor_demo_loop)
-        # 蜂群鼠标：按配置初始化，默认 1 只
-        try:
-            cfg = load_config() or {}
-            mode = (cfg.get("swarm") or {}).get("pointers", "auto")
-            sw = mouse_swarm.configure(mode)
-            self.swarm_var.set("自动" if sw.auto else str(sw.count))
-            sw.add_listener(self._on_swarm_state)
-            self._paint_swarm()
-        except Exception:
-            pass
 
     # ------------------------------------------------------------ 光标层
     def _attach_cursor_layer(self) -> None:
@@ -1411,6 +1401,19 @@ class Workbench(tk.Toplevel):
                 pass
         self._dash_anim_job = None
 
+        # v2 版式：整屏烘成一张位图，只有中央波面逐帧动（参考图 1:1 重排）
+        try:
+            from . import dash2
+            if dash2.draw(self, w, h):
+                self._home_size = (w, h)
+                self._home_dirty = False
+                return True
+        except Exception as exc:
+            try:
+                app_log.warn("大屏v2", exc)
+            except Exception:
+                pass
+
         plat = getattr(self, "_dash_platform", None) or self._dash_plat_load()
         self._dash_platform = plat
         if plat not in DASH_PLATFORMS:
@@ -1588,7 +1591,7 @@ class Workbench(tk.Toplevel):
         self._dash_angle = (getattr(self, "_dash_angle", 210.0) + 4) % 360
         # 大屏动效跑满 60fps：一帧只是删/重画十来个图元，实测 0.75ms，
         # 真正花不起的是"每帧重烘整屏"，那部分早就改成只在数据变化时触发。
-        self._dash_tick_gap = 16
+        self._dash_tick_gap = 11
         self._dash_fan_pts = [
             (cx, cy),
             (x3 + c3w * 0.5, mid_y + mid_h * 0.42),
@@ -1929,7 +1932,7 @@ class Workbench(tk.Toplevel):
             except Exception:
                 pass
             return
-        gap = getattr(self, "_dash_tick_gap", 16)
+        gap = getattr(self, "_dash_tick_gap", 11)
         # 窗口不在前台就降到 15fps：看不见的动画没必要烧 CPU
         if not getattr(self, "_dash_focused", True):
             gap = max(gap * 4, 66)
@@ -1951,14 +1954,14 @@ class Workbench(tk.Toplevel):
             budget_ms_per_sec = 6.0
             gap_cap = 600
         elif idle_s < 3.0:
-            budget_ms_per_sec = 70.0
-            gap_cap = 220
+            budget_ms_per_sec = 720.0
+            gap_cap = 40
         else:
             budget_ms_per_sec = 20.0
             gap_cap = 600
         self._dash_fps_budget = gap
         need_gap = int(round(cost_ms * 1000.0 / budget_ms_per_sec)) if cost_ms > 0 else gap
-        gap = max(16, min(gap_cap, need_gap))
+        gap = max(11, min(gap_cap, need_gap))
         self._dash_anim_job = self.after(gap, self._dash_tick)
 
     def _dash_close_menu(self) -> None:
@@ -2013,6 +2016,13 @@ class Workbench(tk.Toplevel):
                 pass
         self._dash_anim_job = None
         self._dash_live = False
+        try:
+            wv = getattr(self, "_d2_wave", None)
+            if wv is not None:
+                wv.stop()
+                self._d2_wave = None
+        except Exception:
+            pass
         flow = getattr(self, "_home_flow", None)
         if flow is not None:
             try:
@@ -2856,6 +2866,7 @@ class Workbench(tk.Toplevel):
             self.selection.grid(row=0, column=0, sticky="nsew")
             self.selection.tkraise()
             self.update_idletasks()
+            self._keep_geometry()
         except Exception:
             try:
                 self.selection.pack(fill="both", expand=True)
@@ -3942,17 +3953,6 @@ class Workbench(tk.Toplevel):
                                  font=_font(9), cursor="hand2")
         self.key_btn.pack(side="left", padx=(10, 0))
 
-        # 蜂群鼠标：1~10，默认“自动”=按任务数派（只有一件事就 1 只）
-        self.swarm_state_lbl = tk.Label(mode_row, textvariable=self.swarm_state_var, bg=C["panel"],
-                                       fg=C["accent"], font=_font(8))
-        self.swarm_state_lbl.pack(side="right", padx=(4, 0))
-        self.swarm_box = ttk.Combobox(mode_row, textvariable=self.swarm_var, width=4,
-                                      state="readonly", font=_font(8),
-                                      values=["自动", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"])
-        self.swarm_box.pack(side="right", padx=(6, 2))
-        self.swarm_box.bind("<<ComboboxSelected>>", lambda _e: self._on_swarm_change())
-        tk.Label(mode_row, text="蜂群鼠标", bg=C["panel"], fg=C["sub"],
-                 font=_font(9)).pack(side="right", padx=(10, 0))
 
         range_actions = tk.Frame(run, bg=C["panel"])
         range_actions.pack(fill="x", pady=(6, 0))
@@ -4495,31 +4495,6 @@ class Workbench(tk.Toplevel):
                     self.after(gap, self._drain_ui_q)
                 except Exception:
                     pass
-
-    def _on_swarm_state(self, _snap=None) -> None:
-        self._ui_post(self._paint_swarm)
-
-    def _paint_swarm(self) -> None:
-        try:
-            if not self.winfo_exists():
-                return
-            self.swarm_state_var.set(mouse_swarm.swarm().label())
-        except Exception:
-            pass
-
-    def _on_swarm_change(self) -> None:
-        raw = str(self.swarm_var.get() or "自动")
-        try:
-            sw = mouse_swarm.configure("auto" if raw == "自动" else int(raw))
-            self.swarm_state_var.set(sw.label())
-            cfg = load_config() or {}
-            cfg["swarm"] = dict(cfg.get("swarm") or {})
-            cfg["swarm"]["pointers"] = "auto" if sw.auto else sw.count
-            from .config import save_config
-            save_config(cfg)
-            self.log(f"蜂群鼠标已设为{'自动' if sw.auto else str(sw.count) + ' 只'}。")
-        except Exception as exc:
-            self.log(f"蜂群设置保存失败：{exc}", "warn")
 
     def _platform_health(self) -> None:
         auth = self._probe_auth()
@@ -7023,6 +6998,15 @@ class Workbench(tk.Toplevel):
         except Exception:
             pass
         self.update_idletasks()
+
+    def _keep_geometry(self) -> None:
+        """切页时窗口不许自己挪窝：几何一旦定下就钉住，只有用户手动拉伸才更新。"""
+        try:
+            target = str(getattr(self, "_target_geometry", "") or "")
+            if target and self.geometry() != target:
+                self.geometry(target)
+        except Exception:
+            pass
 
     def _remember_geometry(self) -> None:
         try:

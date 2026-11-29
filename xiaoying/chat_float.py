@@ -127,7 +127,7 @@ class ChatBall(tk.Toplevel):
         try:
             from .frame_clock import clock_for
             self._clock = clock_for(self)
-            self._clock.subscribe(self._clock_key, self._anim_tick, fps=60,
+            self._clock.subscribe(self._clock_key, self._anim_tick, fps=90,
                                   alive=self._ball_alive)
             self._anim_tick()          # 立刻画第一帧，别让球一开始是个黑方块
         except Exception:

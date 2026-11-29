@@ -277,6 +277,12 @@
     "confidence_threshold": 0.55,
     "secret_portable": false
   },
+  "selection_brain": {
+    "enabled": true,
+    "missing_only": true,
+    "max_rows": 20,
+    "min_missing": 2
+  },
   "ocr": {
     "enabled": true,
     "engine": "auto",
@@ -358,6 +364,10 @@
     "profile": "",
     "user_agent": "",
     "call_timeout": 20
+  },
+  "ui": {
+    "hide_system_cursor": false,
+    "cursor_agents": 8
   },
   "profit": {
     "enabled": false,
@@ -456,5 +466,15 @@
   },
   "cache": {
     "keep_days": 15
+  },
+  "remote_assets": {
+    "enabled": true,
+    "repo": "xaiolen/xiaoying-assets",
+    "branch": "main",
+    "token": "",
+    "timeout": 20,
+    "manifest_ttl_hours": 12,
+    "auto_fetch": true,
+    "proxy": ""
   }
 }

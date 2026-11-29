@@ -471,6 +471,10 @@ class SettingsWindow(tk.Toplevel):
             control=lambda r: button(r, "打开",
                                      lambda: self.app._open_excel_connector(self)))
         sep(page)
+        group(page, "流畅度")
+        Row(page, "◷", "界面帧率", "目标 90 帧；卡了会自动退档，不硬撑",
+            control=self._live_fps)
+        sep(page)
         group(page, "维护")
         Row(page, "⌫", "清理缓存", "网页缓存、缩略图；不动登录态和数据库",
             control=lambda r: button(r, "清理",
@@ -517,6 +521,10 @@ class SettingsWindow(tk.Toplevel):
         group(page, "版本")
         Row(page, "ⓘ", "小莹智能工作台", f"当前版本 v{ver}")
         sep(page)
+        group(page, "流畅度")
+        Row(page, "◷", "界面帧率", "目标 90 帧；卡了会自动退档，不硬撑",
+            control=self._live_fps)
+        sep(page)
         group(page, "维护")
         Row(page, "✓", "运行自检", "模型 / OCR / 网关 / 磁盘 / WebView2 一次体检",
             control=lambda r: button(r, "运行自检", self.app.act_diagnostics))
@@ -527,6 +535,24 @@ class SettingsWindow(tk.Toplevel):
         sep(page)
         tk.Label(page, text="银白玻璃主题 · 数据大屏为深色玻璃 · 悬浮球只有右键菜单",
                  bg=C["panel"], fg=C["sub"], font=F(9)).pack(anchor="w", padx=26, pady=14)
+
+    def _live_fps(self, parent):
+        lbl = tk.Label(parent, text="测量中…", bg=C["panel"], fg=C["sub"], font=F(10))
+
+        def tick():
+            try:
+                from .frame_clock import clock_for
+                st = clock_for(self.app).stats()
+                lbl.configure(text="%.0f fps · %.1f ms/帧" % (st["fps"], st["frame_ms"]))
+            except Exception:
+                lbl.configure(text="—")
+            try:
+                lbl.after(900, tick)
+            except Exception:
+                pass
+
+        lbl.after(400, tick)
+        return lbl
 
     # -------------------------------------------------- 交互
     def _pick_profile(self, anchor):

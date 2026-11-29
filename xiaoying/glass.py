@@ -129,6 +129,7 @@ def _soft(size, box, color, blur):
 
 
 from collections import OrderedDict
+import os
 
 _CACHE = OrderedDict()      # PIL 材质图，超过上限按最久未用淘汰
 _TK_CACHE = OrderedDict()   # PhotoImage（同时持有 PIL 对象，避免 id 复用到旧图）
@@ -141,6 +142,29 @@ def _cache_put(key, value):
     _CACHE.move_to_end(key)
     while len(_CACHE) > _CACHE_MAX:
         _CACHE.popitem(last=False)
+
+
+_TRACE_PATH = os.environ.get("XY_TRACE_GLASS", "")
+
+
+def _trace_miss(key):
+    """开 XY_TRACE_GLASS=<file> 时把没命中的材质尺寸记下来，用来做启动预热表。"""
+    if not _TRACE_PATH:
+        return
+    try:
+        with open(_TRACE_PATH, "a", encoding="utf-8") as fh:
+            fh.write(repr(key) + "\n")
+    except Exception:
+        pass
+
+
+def prewarm(specs):
+    """后台线程预热材质缓存：只算 PIL，不碰 Tk（Tk 对象必须主线程建）。"""
+    for args, kw in specs:
+        try:
+            panel(*args, **kw)
+        except Exception:
+            pass
 
 
 def _cache_get(key):

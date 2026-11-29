@@ -15,7 +15,6 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
-from . import mouse_swarm
 
 LOGIN_URL = {
     "fastmoss": "https://www.fastmoss.com/",
@@ -151,47 +150,40 @@ def present_login(platform: str, log: Optional[Callable[[str], None]] = None,
     """
     b = _b()
     url = login_url(platform)
-    sw = mouse_swarm.swarm()
     _log(log, "检测到未登录，正在自动打开 %s 登录页…" % (platform or "平台"))
     try:
-        with sw.pointer("打开登录页", timeout=15) as p:
-            p.record("打开内置浏览器")
-            b.ensure(url)
-            p.record("浏览器置前")
-            b.show()
-            p.record("打开 %s" % url)
-            r = b.open(url, wait=min(12.0, timeout))
-            if not r.get("ok"):
-                _log(log, "打开登录页失败：%s" % r.get("error"))
-                return {"ok": False, "stage": "open-failed", "message": str(r.get("error") or "")}
-            b.wait_for(selector="body", timeout=6)
-            # 导航栏要几秒才渲染出来，先等登录入口出现，别急着盲点
-            for _ in range(22):
-                try:
-                    if str(b.eval(_JS_HAS_ENTRY).get("result") or ""):
-                        break
-                except Exception:
-                    pass
-                time.sleep(1.0)
-
-            clicked = ""
-            for _ in range(4):
-                clicked = _click_entry()
-                p.record("点击登录入口（%s）" % (clicked or "?"))
-                if clicked.startswith("clicked"):
+        b.ensure(url)
+        b.show()
+        r = b.open(url, wait=min(12.0, timeout))
+        if not r.get("ok"):
+            _log(log, "打开登录页失败：%s" % r.get("error"))
+            return {"ok": False, "stage": "open-failed", "message": str(r.get("error") or "")}
+        b.wait_for(selector="body", timeout=6)
+        # 导航栏要几秒才渲染出来，先等登录入口出现，别急着盲点
+        for _ in range(22):
+            try:
+                if str(b.eval(_JS_HAS_ENTRY).get("result") or ""):
                     break
-                time.sleep(2.5)     # 弹窗可能懒加载
-            _log(log, "登录入口：%s" % (clicked or "未找到"))
+            except Exception:
+                pass
+            time.sleep(1.0)
 
-            panel: Dict[str, Any] = {}
-            for i in range(10):
-                time.sleep(1.1)
-                panel = _read_panel()
-                if panel.get("qr") or panel.get("phone"):
-                    break
-                if i == 4 and not clicked.startswith("clicked"):
-                    clicked = _click_entry()      # 面板没出，再点一次
-                    p.record("二次点击登录入口（%s）" % (clicked or "?"))
+        clicked = ""
+        for _ in range(4):
+            clicked = _click_entry()
+            if clicked.startswith("clicked"):
+                break
+            time.sleep(2.5)     # 弹窗可能懒加载
+        _log(log, "登录入口：%s" % (clicked or "未找到"))
+
+        panel: Dict[str, Any] = {}
+        for i in range(10):
+            time.sleep(1.1)
+            panel = _read_panel()
+            if panel.get("qr") or panel.get("phone"):
+                break
+            if i == 4 and not clicked.startswith("clicked"):
+                clicked = _click_entry()      # 面板没出，再点一次
     except Exception as exc:
         return {"ok": False, "stage": "open-failed", "message": str(exc)}
 
@@ -227,37 +219,30 @@ def wait_login(check: Callable[[], bool], log: Optional[Callable[[str], None]] =
     """
     started = time.time()
     last_retry = started
-    with mouse_swarm.swarm().pointer("等待登录", timeout=15) as mon:
-        mon.record("开始轮询登录态")
-        while time.time() - started < float(timeout):
-            try:
-                if check():
-                    mon.record("检测到已登录")
-                    _log(log, "登录成功，继续执行任务。")
-                    return True
-            except Exception:
-                pass
-            if time.time() - last_retry >= float(retry_every):
-                last_retry = time.time()
-                if not _RETRY_LOCK.acquire(blocking=False):
-                    pass
-                else:
-                    try:
-                        with mouse_swarm.swarm().pointer("补点登录", timeout=6) as p2:
-                            res = _click_entry()
-                            p2.record("补点登录入口（%s）" % (res or "?"))
-                            if res.startswith("clicked"):
-                                _log(log, "登录面板似乎没弹出来，已让第二只指针再点一次登录。")
-                    except Exception:
-                        pass
-                    finally:
-                        _RETRY_LOCK.release()
-            if on_wait:
+    while time.time() - started < float(timeout):
+        try:
+            if check():
+                _log(log, "登录成功，继续执行任务。")
+                return True
+        except Exception:
+            pass
+        if time.time() - last_retry >= float(retry_every):
+            last_retry = time.time()
+            if _RETRY_LOCK.acquire(blocking=False):
                 try:
-                    on_wait(time.time() - started)
+                    res = _click_entry()
+                    if res.startswith("clicked"):
+                        _log(log, "登录面板似乎没弹出来，已再点一次登录入口。")
                 except Exception:
                     pass
-            time.sleep(max(1.0, poll))
+                finally:
+                    _RETRY_LOCK.release()
+        if on_wait:
+            try:
+                on_wait(time.time() - started)
+            except Exception:
+                pass
+        time.sleep(max(1.0, poll))
     _log(log, "等待登录超时，任务已暂停；登录完成后可点“开始”继续。")
     return False
 

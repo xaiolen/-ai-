@@ -39,7 +39,7 @@ def clock_for(widget):
 
 
 class FrameClock:
-    def __init__(self, root, base_ms: int = 16):
+    def __init__(self, root, base_ms: int = 7):
         self.root = root
         self.base_ms = max(8, int(base_ms))
         self.alive = True
@@ -47,7 +47,8 @@ class FrameClock:
         self._job = None
         self._last_cost = 0.0
         self._slow_streak = 0
-        self._fps_now = 60.0
+        self._fast_streak = 0
+        self._fps_now = 144.0
         self._frames = 0
         self._t0 = time.perf_counter()
 
@@ -126,23 +127,34 @@ class FrameClock:
         self._last_cost = cost_ms
         self._frames += 1
 
-        # 自适应降档：连续两帧超预算就往下降，恢复后再升回来
-        if cost_ms > 24.0:
+        # 自适应选档：目标 144fps 起步，帧内代价撑不住就往下退档（144→90→60→30），
+        # 退档要连续 2 帧坐实（防止偶发一次卡顿就掉帧），升档要连续 6 帧都轻松才回。
+        tier = 144.0
+        if cost_ms > 6.0:
+            tier = 90.0
+        if cost_ms > 10.5:
+            tier = 60.0
+        if cost_ms > 18.0:
+            tier = 30.0
+        if tier < self._fps_now:
             self._slow_streak += 1
-        elif cost_ms < 9.0:
+            self._fast_streak = 0
+            if self._slow_streak >= 2:
+                self._fps_now = tier
+                self._slow_streak = 0
+        elif tier > self._fps_now:
+            self._fast_streak += 1
             self._slow_streak = 0
+            if self._fast_streak >= 6:
+                self._fps_now = tier
+                self._fast_streak = 0
         else:
-            self._slow_streak = max(0, self._slow_streak - 1)
-        if self._slow_streak >= 2:
-            self._fps_now = 30.0
-        elif self._slow_streak == 0:
-            self._fps_now = 60.0
+            self._slow_streak = 0
+            self._fast_streak = 0
 
         gap = self.base_ms
-        if self._fps_now < 60:
-            gap = int(1000 / self._fps_now)
-        if self._fps_now <= 20:
-            gap = 50
+        if self._fps_now < 144:
+            gap = max(7, int(round(1000 / self._fps_now)))
         if not self._subs:
             self.alive = False
             return
