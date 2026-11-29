@@ -1846,11 +1846,23 @@ class Workbench(tk.Toplevel):
         return False
 
     def _on_selection_wheel(self, event) -> None:
-        """鼠标滚轮滚整页；结果表和日志区保留自己的滚动。"""
+        """鼠标滚轮滚整页；结果表和日志区保留自己的滚动。
+
+        注：页面滚动实际由 App._scroll_at 的全局滚轮统一处理（它能跨窗口找到指针下的
+        可滚画布）；这里保留兜底逻辑，不再单独 bind_all，避免同一次滚动被处理两遍。
+        """
         if not _alive(getattr(self, "selection", None)):
             return
         if not _alive(getattr(self, "selection_view", None)):
             return
+        # 别的窗口（主对话窗等）的滚轮事件不要在这里滚选品页；判断不了就放行
+        try:
+            _w = event.widget
+            _top = _w.winfo_toplevel() if hasattr(_w, "winfo_toplevel") else None
+            if _top is not None and getattr(_top, "_w", "") != getattr(self, "_w", ""):
+                return
+        except Exception:
+            pass
         for inner in (getattr(self, "tree", None), getattr(self, "log_text", None)):
             if inner is not None and self._is_inside(event.widget, inner):
                 return
@@ -2057,7 +2069,9 @@ class Workbench(tk.Toplevel):
         self._page_window = self.page_canvas.create_window((0, 0), window=self.page, anchor="nw")
         self.page.bind("<Configure>", self._on_page_configure)
         self.page_canvas.bind("<Configure>", self._on_page_canvas_configure)
-        self.selection.bind_all("<MouseWheel>", self._on_selection_wheel, add="+")
+        # 页面滚动交给 App._scroll_at 的全局滚轮统一处理（跨窗口、只滚有滚动范围的画布）；
+        # 这里不再重复 bind_all，否则同一次滚轮会被两处处理，滚动距离翻倍。
+        # self.selection.bind_all("<MouseWheel>", self._on_selection_wheel, add="+")
 
         self.profit_view = tk.Frame(self.selection_content, bg=C["bg"])
         self.profit_page = ProfitPage(self.profit_view, on_back=self.show_selection)

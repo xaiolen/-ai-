@@ -1316,6 +1316,8 @@ class App(tk.Tk):
             return
         if w is None:
             return
+        # 只处理本窗口内的控件；其它 Toplevel（如工作台 / 选品页）有自己的滚动逻辑，
+        # 两边 bind_all 抢同一个事件会互相滚、把画面滚丢。判断不了就放行。
         if isinstance(w, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Combobox, tk.Spinbox)):
             return
         units = self._wheel_units(delta)
@@ -1327,10 +1329,16 @@ class App(tk.Tk):
                 break
             if isinstance(cur, tk.Canvas):
                 try:
-                    cur.yview_scroll(units, "units")
+                    sr = str(cur.cget("scrollregion") or "").strip()
                 except Exception:
-                    pass
-                return
+                    sr = ""
+                # 只在明确设了滚动范围的画布上滚，避免把装饰/动画画布滚出视口变白屏
+                if sr:
+                    try:
+                        cur.yview_scroll(units, "units")
+                    except Exception:
+                        pass
+                    return
             cur = getattr(cur, "master", None)
 
     def render_steps(self, with_props: bool = True):
