@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """小莹工作台：一个主页 + 一个半自动选品页。
 
 不是两个全屏指挥台：
@@ -626,7 +626,14 @@ class Workbench(tk.Toplevel):
         self._fm_ts = 0.0
         self.home = tk.Canvas(self, bg=C["bg"], highlightthickness=0, bd=0,
                               takefocus=1)
-        self.home.pack(fill="both", expand=True)
+        # 首页和工作台叠在同一格里：切页只做 tkraise，不先拆旧的，
+        # 这样中间一帧永远不会露出窗口底色（以前那一下“闪”就是底色露出来的）。
+        try:
+            self.grid_rowconfigure(0, weight=1)
+            self.grid_columnconfigure(0, weight=1)
+        except Exception:
+            pass
+        self.home.grid(row=0, column=0, sticky="nsew")
         self.home.bind("<Configure>", self._draw_home)
         self.home.bind("<Button-1>", self._home_click)
         self.home.bind("<Motion>", self._home_motion)
@@ -2626,52 +2633,99 @@ class Workbench(tk.Toplevel):
         )
 
     # ------------------------------------------------------------ 选品页
-    def show_selection(self, platform: str = "fastmoss") -> None:
-        self._stop_home_flow()
-        self.home.pack_forget()
-        platform = platform if platform in selection_data.PLATFORMS else "fastmoss"
-        if not self._selection_built:
+    def _raise_selection(self) -> None:
+        """把工作台翻到最上层。首页仍在底层活着，翻上去的过程里一帧底色都不露。"""
+        try:
+            self.selection.grid(row=0, column=0, sticky="nsew")
+            self.selection.tkraise()
+            self.update_idletasks()
+        except Exception:
+            try:
+                self.selection.pack(fill="both", expand=True)
+            except Exception:
+                pass
+
+    def _busy_show(self, text: str = "正在准备工作台…") -> None:
+        """首次构建工作台要花几秒（四个页面一起搭好），这段时间盖一块提示板，
+        而不是让用户看旧页面发呆、也不是露出窗口底色。"""
+        self._busy_destroy()
+        try:
+            w = self.winfo_width()
+            h = self.winfo_height()
+            if w < 200 or h < 200:
+                w, h = 1250, 730
+            # 用 Canvas 写字：文字进的是画布显示列表，后面再怎么重绘都不会丢，
+            # 比 Frame+Label 稳（Frame 的布局要等事件循环，构建期间会被刷掉）。
+            self._busy = tk.Canvas(self, bg=C["bg"], highlightthickness=0, bd=0)
+            self._busy.grid(row=0, column=0, sticky="nsew")
+            self._busy.create_text(w // 2, h // 2 - 16, text=text, fill="#F4F9FA",
+                                   font=_font(13, "bold"))
+            self._busy.create_text(
+                w // 2, h // 2 + 14,
+                text="第一次打开要把四个页面一起搭好，需要几秒；之后切页都是瞬间。",
+                fill="#C9D8DC", font=_font(9))
+            self._busy.tkraise()
+            self.update_idletasks()
+        except Exception:
+            self._busy = None
+
+    def _busy_destroy(self) -> None:
+        busy = getattr(self, "_busy", None)
+        if busy is not None:
+            try:
+                busy.destroy()
+            except Exception:
+                pass
+            self._busy = None
+
+    def _first_build(self, platform: str = "fastmoss") -> None:
+        """首次构建放到下一个事件循环里做：先把提示板画上屏，再开始那几秒的重活。"""
+        try:
             self._build_selection()
             self._selection_built = True
-            # 首次构建才初始化平台/筛选；再次返回时保留用户原来的平台和筛选。
             self._switch_platform(platform)
-        elif platform != self.current_platform:
+            self._switch_selection_tab(getattr(self, "_pending_kind", "selection") or "selection")
+        except Exception:
+            pass
+        finally:
+            self._busy_destroy()
+            self._building_workbench = False
+        self._raise_selection()
+
+    def _open_workbench(self, kind: str, first_build_platform: str = "fastmoss") -> None:
+        """工作台统一入口：首次构建有提示板（下一帧开始建），之后每次切页只翻层，不拆旧页。"""
+        self._stop_home_flow()
+        if not self._selection_built:
+            if getattr(self, "_building_workbench", False):
+                return
+            self._building_workbench = True
+            self._pending_kind = kind
+            self._busy_show()
+            self.after(30, lambda: self._first_build(first_build_platform))
+            return
+        self._switch_selection_tab(kind)
+        self._raise_selection()
+
+    def show_selection(self, platform: str = "fastmoss") -> None:
+        platform = platform if platform in selection_data.PLATFORMS else "fastmoss"
+        if not self._selection_built:
+            self._open_workbench("selection", platform)
+            return
+        self._open_workbench("selection")
+        if platform != getattr(self, "current_platform", None):
             self._switch_platform(platform)
-        self.selection.pack(fill="both", expand=True)
-        self._switch_selection_tab("selection")
 
     def show_profit(self) -> None:
         """打开利润测算页；左侧导航固定，右侧切到利润表。"""
-        self._stop_home_flow()
-        self.home.pack_forget()
-        if not self._selection_built:
-            self._build_selection()
-            self._selection_built = True
-            self._switch_platform("fastmoss")
-        self.selection.pack(fill="both", expand=True)
-        self._switch_selection_tab("profit")
+        self._open_workbench("profit")
 
     def show_traffic(self) -> None:
         """打开商品流量分析页。"""
-        self._stop_home_flow()
-        self.home.pack_forget()
-        if not self._selection_built:
-            self._build_selection()
-            self._selection_built = True
-            self._switch_platform("fastmoss")
-        self.selection.pack(fill="both", expand=True)
-        self._switch_selection_tab("traffic")
+        self._open_workbench("traffic")
 
     def show_products(self) -> None:
         """打开商品库浏览页：只读展示本机已采集的全量商品。"""
-        self._stop_home_flow()
-        self.home.pack_forget()
-        if not self._selection_built:
-            self._build_selection()
-            self._selection_built = True
-            self._switch_platform("fastmoss")
-        self.selection.pack(fill="both", expand=True)
-        self._switch_selection_tab("products")
+        self._open_workbench("products")
 
     PRODUCT_PLATFORMS = ("fastmoss", "zhenghe", "feigua")
 
@@ -3369,45 +3423,55 @@ class Workbench(tk.Toplevel):
         self._draw_selection_rail()
 
     def _switch_selection_tab(self, kind: str) -> None:
-        # 防御：切页前先把各视图底色强制刷成主题色，避免 pack 间隙冒出 Tk 默认白底
-        for view in ("selection_view", "profit_view", "traffic_view", "products_view"):
-            try:
-                getattr(self, view).configure(bg=C["bg"])
-            except Exception:
-                pass
-        for view in ("selection_view", "profit_view", "traffic_view", "products_view"):
-            try:
-                getattr(self, view).pack_forget()
-            except Exception:
-                pass
+        """右侧四个视图叠在同一格里，切页只翻最上面那层。
+
+        顺序很重要：先把目标页的内容准备好（拉数、重建列表），这时用户看到
+        的还是上一页；全部就绪后才 tkraise，所以切换过程中不会露出窗口底色。
+        """
         try:
             if kind == "profit":
-                self.profit_view.pack(fill="both", expand=True)
                 self.profit_page.on_show()
             elif kind == "traffic":
-                self.traffic_view.pack(fill="both", expand=True)
                 self.traffic_page.on_show()
             elif kind == "products":
-                self.products_view.pack(fill="both", expand=True)
                 self._refresh_products()
-            else:
-                self.selection_view.pack(fill="both", expand=True)
         except Exception:
             pass
+        name = {"profit": "profit_view", "traffic": "traffic_view",
+                "products": "products_view"}.get(kind, "selection_view")
+        # 先刷左侧导航的高亮，再翻页：两处同时变，不会出现“页面换了但高亮还留在上一项”
+        self._set_rail_active(kind)
+        try:
+            target = getattr(self, name)
+            target.grid(row=0, column=0, sticky="nsew")
+            target.tkraise()
+        except Exception:
+            try:
+                getattr(self, name).pack(fill="both", expand=True)
+            except Exception:
+                pass
         # 切页后把整页滚动条归位到顶部，避免停留在上一页的中间位置看漏筛选区
         try:
             self.page_canvas.yview_moveto(0.0)
         except Exception:
             pass
-        self._set_rail_active(kind)
+        self.update_idletasks()
 
     def _build_selection(self) -> None:
         self.selection = tk.Frame(self, bg=C["bg"])
+        # 首页在底层，工作台盖上去；两者共用一个格子，只换谁在上面
+        self.selection.grid(row=0, column=0, sticky="nsew")
         self.selection_shell = tk.Frame(self.selection, bg=C["bg"])
         self.selection_shell.pack(fill="both", expand=True)
         self._build_selection_rail()
         self.selection_content = tk.Frame(self.selection_shell, bg=C["bg"])
         self.selection_content.pack(side="left", fill="both", expand=True)
+        # 四个视图全部叠进同一格：切页只 tkraise，不做“先拿掉旧的再放新的”
+        try:
+            self.selection_content.grid_rowconfigure(0, weight=1)
+            self.selection_content.grid_columnconfigure(0, weight=1)
+        except Exception:
+            pass
         self.selection_view = tk.Frame(self.selection_content, bg=C["bg"])
         # 整页纵向滚动：筛选/运行区再长，也能用右侧滚轮或鼠标滚轮往下看。
         self.page_canvas = tk.Canvas(self.selection_view, bg=C["bg"], highlightthickness=0, bd=0)
@@ -3432,7 +3496,9 @@ class Workbench(tk.Toplevel):
         self.traffic_page.pack(fill="both", expand=True)
         self.products_view = tk.Frame(self.selection_content, bg=C["bg"])
         self._build_products(self.products_view)
-        self.selection_view.pack(fill="both", expand=True)
+        for _view in (self.selection_view, self.profit_view, self.traffic_view, self.products_view):
+            _view.grid(row=0, column=0, sticky="nsew")
+        self.selection_view.tkraise()
         self._set_rail_active("selection")
 
         TechHeader(self.page, height=64, title="小莹半自动选品").pack(fill="x")
@@ -6558,10 +6624,22 @@ class Workbench(tk.Toplevel):
         if self.worker and self.worker.is_alive():
             messagebox.showwarning("流水线还在跑", "先点停止或等它跑完，再回工作台。", parent=self)
             return
-        self.selection.pack_forget()
         self._kb_index = -1
-        # 回来时重建首页，KPI 和 FastMoss 状态都按最新数据刷新
+        # 回来时重建首页，KPI 和 FastMoss 状态都按最新数据刷新；
+        # 新首页先在旧页下面画好再翻上来，中间不会露出残缺画面。
         self._build_home()
+        try:
+            self.update_idletasks()
+            self._home_dirty = True
+            self._draw_home_now()
+            self.update_idletasks()
+        except Exception:
+            pass
+        try:
+            self.home.tkraise()
+        except Exception:
+            pass
+        self.update_idletasks()
 
     def _remember_geometry(self) -> None:
         try:

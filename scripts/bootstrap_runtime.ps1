@@ -105,7 +105,9 @@ function Get-UrlEx { return (Get-Command curl.exe -ErrorAction SilentlyContinue)
 function Get-Asset($name, $dest, $expectBytes) {
     foreach ($prefix in $mirrorPrefixes) {
         $url = $prefix + "https://github.com/$Repo/releases/download/$tag/$name"
-        $curlArgs = @("-L", "--fail", "--progress-bar", "--show-error", "--connect-timeout", "8", "--max-time", "900", "--retry", "1", "--retry-delay", "2", "-C", "-", "-o", $dest, $url)
+        # --speed-limit/--speed-time：线路挂住不回数据时 10 秒内主动放弃，换下一个镜像，
+        # 免得像以前那样一个死连接把整包卡住十几分钟。
+        $curlArgs = @("-L", "--fail", "--progress-bar", "--show-error", "--connect-timeout", "8", "--max-time", "1800", "--retry", "3", "--retry-delay", "2", "--retry-all-errors", "--speed-limit", "10240", "--speed-time", "10", "-C", "-", "-o", $dest, $url)
         if ($Proxy) { $curlArgs = @("-x", $Proxy) + $curlArgs }
         if ($prefix) { Write-Host "[bootstrap]   downloading $name via $prefix" }
         else { Write-Host "[bootstrap]   downloading $name (direct)" }

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -46,6 +47,19 @@ _MIRROR_PREFIXES = [
     "https://ghfast.top/",
     "",
 ]
+
+# ---- 并行分片下载参数 ----
+# 实测：单连接走代理约 1.2 MB/s，16 连接分片能到 5 MB/s 以上；再往上收益很小。
+DEFAULT_WORKERS = 12
+SEG_BYTES = 4 << 20          # 每个分片 4 MB：分片越小收尾越平，尾部不会只剩几条连接在爬
+try:
+    _seg_mb = float(os.environ.get("XYDL_SEG_MB") or 0)
+except Exception:
+    _seg_mb = 0.0
+if 1.0 <= _seg_mb <= 64.0:   # 现场调参用：XYDL_SEG_MB=8 就是 8MB 一片
+    SEG_BYTES = int(_seg_mb * (1 << 20))
+PROBE_BYTES = 256 << 10     # 测速时只拉 256 KB
+MIN_PARALLEL_BYTES = 4 << 20  # 小于这个体积没必要分片
 
 
 # ---------------------------------------------------------------- 配置与网络
@@ -279,6 +293,325 @@ def _download_urls(urls: List[str], dest: Path, cfg: Dict[str, Any] | None,
     raise RuntimeError(f"下载失败 {dest.name}：{last}")
 
 
+# ---------------------------------------------------------------- 并行分片下载
+
+def _worker_count(cfg: Dict[str, Any] | None) -> int:
+    node = (cfg or {}).get("remote_assets") or {}
+    try:
+        n = int(node.get("workers") or 0)
+    except Exception:
+        n = 0
+    if n <= 0:
+        try:
+            n = int(os.environ.get("XYDL_WORKERS") or 0)
+        except Exception:
+            n = 0
+    return max(1, min(n or DEFAULT_WORKERS, 32))
+
+
+def _open_stream(url: str, proxy: str, cfg: Dict[str, Any] | None,
+                 start: Optional[int] = None, end: Optional[int] = None,
+                 timeout: float = 30.0):
+    """带 Range 的请求；proxy 为空串表示直连。"""
+    if proxy:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    else:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    extra: Dict[str, str] = {}
+    if start is not None:
+        extra["Range"] = f"bytes={start}-" + ("" if end is None else str(end))
+    req = urllib.request.Request(url, headers=_headers(cfg, extra))
+    return opener.open(req, timeout=timeout)
+
+
+def _probe_sources(urls: List[str], cfg: Dict[str, Any] | None = None) -> List[tuple]:
+    """并发测速：直连 / 系统代理 × 各个候选地址，返回 [(url, proxy, 支持Range)] 按速率降序。
+
+    测速要点：跳过开头 256KB 的缓冲期再算速率，否则镜像首包快的假象会把直连挤下去；
+    直连速率只要达到最快镜像的 75% 就优先用直连（镜像前面套一层代理，长时间跑反而慢）。
+    """
+    proxy = _cfg(cfg)["proxy"] or system_proxy()
+    plans: List[tuple] = []
+    for idx, u in enumerate(urls):
+        # 直连地址同时试「直连」和「系统代理」；镜像只试直连，免得测速阶段自己抢带宽
+        if idx == 0:
+            plans.append((idx, u, ""))
+            if proxy:
+                plans.append((idx, u, proxy))
+        elif idx <= 2:
+            plans.append((idx, u, ""))
+    found: List[tuple] = []
+    lock = threading.Lock()
+
+    def _test(idx: int, url: str, px: str) -> None:
+        t0 = time.time()
+        got = 0
+        ranges_ok = False
+        warm_t = None
+        warm_b = 0
+        try:
+            with _open_stream(url, px, cfg, 0, (1 << 20) - 1, timeout=6) as resp:
+                ranges_ok = getattr(resp, "status", 200) == 206
+                deadline = t0 + 4.5
+                while time.time() < deadline and got < (1 << 20):
+                    buf = resp.read(128 << 10)
+                    if not buf:
+                        break
+                    got += len(buf)
+                    if warm_t is None and got >= (256 << 10):
+                        warm_t = time.time()
+                        warm_b = got
+        except Exception:
+            return
+        if got < (256 << 10):
+            return
+        if warm_t and got > warm_b:
+            rate = (got - warm_b) / max(time.time() - warm_t, 0.15)
+        else:
+            rate = got / max(time.time() - t0, 0.15)
+        with lock:
+            found.append((rate, idx, url, px, ranges_ok))
+
+    threads = [threading.Thread(target=_test, args=p, daemon=True) for p in plans]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    if not found:
+        return []
+    found.sort(key=lambda x: x[0], reverse=True)
+    best_rate = found[0][0]
+    # 直连优先：直连（含走系统代理的直连）够快时就不用镜像
+    direct_best = None
+    for item in found:
+        if item[1] == 0:
+            direct_best = item
+            break
+    if direct_best and found[0][1] != 0 and direct_best[0] >= best_rate * 0.75:
+        found = [direct_best] + [x for x in found if x is not direct_best]
+    return [(u, p, r) for _rate, _idx, u, p, r in found]
+
+
+def _fetch_segment(url: str, proxy: str, seg: Path, start: int, end: int,
+                   cfg: Dict[str, Any] | None,
+                   on_bytes: Callable[[int], None] | None = None,
+                   cancel: threading.Event | None = None,
+                   attempts: int = 4) -> bool:
+    """把一个字节区间下到独立分片文件，中断后按已有长度续传。"""
+    seg.parent.mkdir(parents=True, exist_ok=True)
+    need = end - start + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            have = seg.stat().st_size if seg.exists() else 0
+            if have >= need:
+                return True
+            cur = start + have
+            with _open_stream(url, proxy, cfg, cur, end, timeout=10) as resp:
+                status = getattr(resp, "status", 200)
+                if status == 200 and have:
+                    # 服务端不支持 Range（回了整包）：清掉重来
+                    seg.unlink(missing_ok=True)
+                    have = 0
+                elif status not in (200, 206):
+                    raise RuntimeError(f"HTTP {status}")
+                with open(seg, "ab") as f:
+                    while have < need:
+                        if cancel is not None and cancel.is_set():
+                            return False
+                        buf = resp.read(128 << 10)
+                        if not buf:
+                            break
+                        f.write(buf)
+                        have += len(buf)
+                        if on_bytes:
+                            on_bytes(len(buf))
+            if seg.stat().st_size >= need:
+                return True
+        except RuntimeError:
+            raise
+        except Exception as e:
+            if os.environ.get("XYDL_DEBUG"):
+                print(f"[dl] seg {seg.name} attempt {attempt} failed: {type(e).__name__}: {e}")
+            time.sleep(min(4.0, 0.6 * attempt))
+    return seg.exists() and seg.stat().st_size >= need
+
+
+_PICK_CACHE: Dict[tuple, tuple] = {}
+_PICK_LOCK = threading.Lock()
+_PICK_TTL = 1800.0
+
+
+def _picks_cached(urls: List[str], cfg: Dict[str, Any] | None) -> List[tuple]:
+    """一次进程内只测速一次；同一个 release 的不同文件共用结果，省掉重复测速。"""
+    key = urls[0].rsplit("/", 1)[0] if urls else ()
+    with _PICK_LOCK:
+        hit = _PICK_CACHE.get(key)
+        if hit and (time.time() - hit[0]) < _PICK_TTL:
+            return hit[1]
+    picks = _probe_sources(urls, cfg)
+    if picks:
+        with _PICK_LOCK:
+            _PICK_CACHE[key] = (time.time(), picks)
+    return picks
+
+
+def _download_fast(urls: List[str], dest: Path, size: int,
+                   cfg: Dict[str, Any] | None = None,
+                   on_bytes: Callable[[int], None] | None = None,
+                   cancel: threading.Event | None = None,
+                   on_msg: Callable[[str], None] | None = None) -> None:
+    """先测速挑出可用线路，再按 8MB 分片多线程下载（分片轮流走不同线路），最后按序合并。"""
+    if cancel is not None and cancel.is_set():
+        raise RuntimeError("已取消")
+    if on_msg:
+        on_msg("正在测速选最快线路")
+    picks = _picks_cached(urls, cfg)
+    if not picks:
+        raise RuntimeError("所有下载源都连不上（可先开代理再重试）")
+    ranges_ok = any(r for _u, _p, r in picks)
+    sources = [(u, p) for u, p, r in picks if r] or [(u, p) for u, p, _r in picks]
+    # 多路并行：分片轮流分配给不同线路，单条线路封顶也不会拖慢整体
+    sources = sources[:4]
+
+    if not ranges_ok or size < MIN_PARALLEL_BYTES:
+        _download_urls([u for u, _p in sources], dest, cfg, on_bytes, cancel)
+        return
+
+    seg_dir = Path(str(dest) + ".segs")
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    count = int(math.ceil(size / float(SEG_BYTES)))
+    jobs: List[tuple] = []
+    for i in range(count):
+        s = i * SEG_BYTES
+        e = min(size - 1, s + SEG_BYTES - 1)
+        jobs.append((i, s, e, seg_dir / f"seg{i:05d}"))
+
+    # 上次跑到一半留下的整块文件（单流时代或上次进程被杀）先按顺序灌进分片，
+    # 这样换版后已有的半截数据不用重下。
+    if dest.exists():
+        have = dest.stat().st_size
+        if 0 < have < size:
+            try:
+                with open(dest, "rb") as src:
+                    for _idx, seg_s, seg_e, path in jobs:
+                        if seg_s >= have:
+                            break
+                        take = min(have, seg_e + 1) - seg_s
+                        if take <= 0:
+                            break
+                        keep = path.exists() and path.stat().st_size >= take
+                        dst = None if keep else open(path, "wb")
+                        left = take
+                        try:
+                            while left > 0:
+                                buf = src.read(min(left, 4 << 20))
+                                if not buf:
+                                    break
+                                if dst is not None:
+                                    dst.write(buf)
+                                left -= len(buf)
+                        finally:
+                            if dst is not None:
+                                dst.close()
+            except Exception:
+                pass
+        elif have >= size:
+            return
+        if dest.exists():
+            dest.unlink(missing_ok=True)
+
+    cursor = {"i": 0}
+    lock = threading.Lock()
+    bad: List[str] = []
+
+    def _run() -> None:
+        while True:
+            if cancel is not None and cancel.is_set():
+                return
+            with lock:
+                if cursor["i"] >= len(jobs):
+                    return
+                job = jobs[cursor["i"]]
+                cursor["i"] += 1
+            idx, s, e, path = job
+            main_src = sources[idx % len(sources)]
+            try:
+                ok = _fetch_segment(main_src[0], main_src[1], path, s, e, cfg, on_bytes, cancel)
+                if not ok and not (cancel is not None and cancel.is_set()):
+                    for b_url, b_proxy in sources:
+                        if (b_url, b_proxy) == main_src:
+                            continue
+                        if _fetch_segment(b_url, b_proxy, path, s, e, cfg, on_bytes, cancel, attempts=2):
+                            ok = True
+                            break
+                if not ok:
+                    if cancel is not None and cancel.is_set():
+                        return
+                    with lock:
+                        bad.append(path.name)
+            except Exception as ex:   # 单块出错不能把线程带走，否则剩下的块没人下
+                if os.environ.get("XYDL_DEBUG"):
+                    print(f"[dl] seg {path.name} crashed: {type(ex).__name__}: {ex}")
+                with lock:
+                    bad.append(path.name)
+
+    workers = min(_worker_count(cfg), len(jobs))
+    threads = [threading.Thread(target=_run, daemon=True) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if cancel is not None and cancel.is_set():
+        raise RuntimeError("已取消")
+
+    # 收尾兜底：并发阶段如果有线程异常退出导致漏块，这里逐块补一遍，绝不带着缺口合并
+    for _round in range(3):
+        short = [j for j in jobs
+                 if (not j[3].exists()) or j[3].stat().st_size < (j[2] - j[1] + 1)]
+        if not short:
+            break
+        if os.environ.get("XYDL_DEBUG"):
+            print(f"[dl] 补下漏块 {len(short)} 个（第 {_round + 1} 轮）")
+        with lock:
+            bad.clear()
+        for idx, s, e, path in short:
+            if cancel is not None and cancel.is_set():
+                raise RuntimeError("已取消")
+            ok = False
+            for u, p in sources:
+                try:
+                    if _fetch_segment(u, p, path, s, e, cfg, on_bytes, cancel, attempts=2):
+                        ok = True
+                        break
+                except Exception:
+                    continue
+            if not ok:
+                with lock:
+                    bad.append(path.name)
+
+    if bad:
+        raise RuntimeError(f"下载失败：{len(bad)} 个分片没下完（{bad[0]} 等），重试会续传")
+    short = [j for j in jobs if (not j[3].exists()) or j[3].stat().st_size < (j[2] - j[1] + 1)]
+    if short:
+        raise RuntimeError(f"下载失败：{len(short)} 个分片不完整，重试会续传")
+
+    with open(dest, "wb") as out:
+        for _i, _s, _e, path in jobs:
+            with open(path, "rb") as f:
+                for buf in iter(lambda: f.read(4 << 20), b""):
+                    out.write(buf)
+    for _i, _s, _e, path in jobs:
+        path.unlink(missing_ok=True)
+    try:
+        seg_dir.rmdir()
+    except OSError:
+        pass
+    if dest.stat().st_size != size:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError(f"合并后体积不符：{dest.stat().st_size if dest.exists() else 0} != {size}")
+
+
 def fetch_package(pkg: Dict[str, Any], cfg: Dict[str, Any] | None = None,
                   progress: Callable[[Dict[str, Any]], None] | None = None,
                   cancel: threading.Event | None = None,
@@ -301,9 +634,17 @@ def fetch_package(pkg: Dict[str, Any], cfg: Dict[str, Any] | None = None,
     if whole.exists():
         whole.unlink()
 
+    _last = {"t": 0.0}
+
     def emit(phase: str, done: int, total: int, msg: str = "") -> None:
-        if progress:
-            progress({"phase": phase, "pkg": pid, "done": done, "total": total, "msg": msg})
+        if not progress:
+            return
+        now = time.time()
+        # 分片是多线程一起涨的，进度事件要限流，别把界面刷爆
+        if phase == "download" and now - _last["t"] < 0.25 and done < total:
+            return
+        _last["t"] = now
+        progress({"phase": phase, "pkg": pid, "done": done, "total": total, "msg": msg})
 
     total = int(pkg.get("zip_bytes") or sum(int(p.get("size") or 0) for p in parts))
     got = 0
@@ -318,8 +659,22 @@ def fetch_package(pkg: Dict[str, Any], cfg: Dict[str, Any] | None = None,
             emit("download", got, total, f"{pid} 第 {i}/{len(parts)} 块已存在")
             continue
         emit("download", got, total, f"{pid} 第 {i}/{len(parts)} 块下载中")
-        _download_urls(asset_sources(cfg, str(part.get("name")), tag), dest, cfg,
-                       on_bytes=lambda n, _g=got: emit("download", _g + n, total), cancel=cancel)
+        # 分片从头下或接着旧的半截文件继续，进度从已有部分算起
+        resume_have = 0
+        if dest.exists() and want and 0 < dest.stat().st_size < want:
+            resume_have = dest.stat().st_size
+        base = got + resume_have
+        recv = {"n": 0}
+
+        def on_part_bytes(n, _recv=recv, _base=base, _i=i):
+            _recv["n"] += n
+            emit("download", _base + _recv["n"], total,
+                 f"{pid} 第 {_i}/{len(parts)} 块下载中")
+
+        _download_fast(asset_sources(cfg, str(part.get("name")), tag), dest, want, cfg,
+                       on_bytes=on_part_bytes,
+                       cancel=cancel,
+                       on_msg=lambda m, _g=got: emit("download", _g, total, f"{pid} {m}"))
         size = dest.stat().st_size
         if want and size != want:
             dest.unlink(missing_ok=True)

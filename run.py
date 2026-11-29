@@ -135,9 +135,11 @@ def ensure_runtime_assets() -> None:
         import tkinter as tk
         import queue as _q
         import threading as _t
+        import time as _time
+
         win = tk.Tk()
         win.title("小莹 AI · 自动准备运行资源")
-        win.geometry("560x212")
+        win.geometry("580x268")
         win.configure(bg="#ffffff")
         win.attributes("-topmost", True)
         tk.Label(win, text=f"首次运行，正在自动准备 {names}", bg="#ffffff",
@@ -145,13 +147,18 @@ def ensure_runtime_assets() -> None:
         tk.Label(win, text=f"合计约 {need}，下载一次后长期保存在本机，下次启动不再重复下载。",
                  bg="#ffffff", fg="#666666", anchor="w").pack(fill="x", padx=16)
         from tkinter import ttk
-        bar = ttk.Progressbar(win, orient="horizontal", mode="determinate")
-        bar.pack(fill="x", padx=16, pady=10)
-        tip = tk.Label(win, text="准备开始…", bg="#ffffff", fg="#444444", anchor="w")
-        tip.pack(fill="x", padx=16)
+        bar = ttk.Progressbar(win, orient="horizontal", mode="determinate", maximum=100)
+        bar.pack(fill="x", padx=16, pady=(12, 6))
+        pct_label = tk.Label(win, text="0%", bg="#ffffff", fg="#1a7f37", anchor="w",
+                             font=("Microsoft YaHei UI", 13, "bold"))
+        pct_label.pack(fill="x", padx=16)
+        tip = tk.Label(win, text="正在准备…", bg="#ffffff", fg="#333333", anchor="w")
+        tip.pack(fill="x", padx=16, pady=(2, 0))
+        sub = tk.Label(win, text="", bg="#ffffff", fg="#666666", anchor="w")
+        sub.pack(fill="x", padx=16)
         tk.Label(win, text="体积较大，可关闭本窗口先进入程序，下载会在后台继续（下次启动断点续传）。",
                  bg="#ffffff", fg="#999999", anchor="w",
-                 font=("Microsoft YaHei UI", 9)).pack(fill="x", padx=16, pady=(6, 10))
+                 font=("Microsoft YaHei UI", 9)).pack(fill="x", padx=16, pady=(8, 10))
 
         events = _q.Queue()
 
@@ -180,6 +187,61 @@ def ensure_runtime_assets() -> None:
         except Exception:
             pass
 
+        # 实时速率/剩余时间：每 0.5 秒采样一次，读数做平滑，不跳来跳去
+        meter = {"t": 0.0, "done": 0, "rate": 0.0, "done_now": 0, "total_now": 0}
+
+        def _human_rate(bps):
+            if bps <= 0:
+                return ""
+            if bps < 1024 * 1024:
+                return f"{bps / 1024:.0f} KB/s"
+            return f"{bps / 1048576:.1f} MB/s"
+
+        def _eta_text(bps, left):
+            if bps <= 1024 * 8 or left <= 0:
+                return ""
+            sec = left / bps
+            if sec < 60:
+                return f"剩余约 {int(sec)} 秒"
+            if sec < 3600:
+                return f"剩余约 {int(sec // 60)} 分钟"
+            return f"剩余约 {sec / 3600:.1f} 小时"
+
+        def tick_meter(done, total):
+            now = _time.time()
+            if meter["t"] and now - meter["t"] >= 0.5:
+                inst = (done - meter["done"]) / (now - meter["t"])
+                meter["rate"] = inst if meter["rate"] <= 0 else meter["rate"] * 0.6 + inst * 0.4
+                meter["t"] = now
+                meter["done"] = done
+            elif not meter["t"]:
+                meter["t"] = now
+                meter["done"] = done
+            meter["done_now"], meter["total_now"] = done, total
+
+        def repaint(msg):
+            total = meter["total_now"]
+            done = meter["done_now"]
+            if msg:
+                meter["msg"] = msg
+            msg = meter.get("msg") or "正在准备…"
+            if not total:
+                pct_label.config(text="0%")
+                tip.config(text=msg)
+                return
+            pct = max(0.0, min(100.0, done * 100.0 / total))
+            bar["value"] = pct
+            pct_label.config(text=f"{pct:.0f}%")
+            tip.config(text=msg)
+            rate = meter["rate"]
+            sub.config(text=f"{remote_assets.human_size(done)} / {remote_assets.human_size(total)}"
+                            f"   ·   {_human_rate(rate)}"
+                            f"   ·   {_eta_text(rate, total - done)}")
+            try:
+                win.title(f"小莹 AI · 已下载 {pct:.0f}%")
+            except Exception:
+                pass
+
         def pump():
             if state["closed"]:
                 return
@@ -189,11 +251,8 @@ def ensure_runtime_assets() -> None:
                     if kind == "ev":
                         total = payload.get("total") or 0
                         done = payload.get("done") or 0
-                        if total:
-                            bar["maximum"] = total
-                            bar["value"] = min(done, total)
-                        tip.config(text=f"{payload.get('msg','')}  "
-                                        f"{remote_assets.human_size(done)}/{remote_assets.human_size(total)}")
+                        tick_meter(done, total)
+                        repaint(str(payload.get("msg", "")))
                     else:
                         failed = (payload or {}).get("failed") or []
                         if failed:
@@ -201,19 +260,23 @@ def ensure_runtime_assets() -> None:
                             win.update_idletasks()
                             win.after(4000, on_close)
                         else:
+                            bar["value"] = 100
+                            pct_label.config(text="100%")
                             tip.config(text="全部就绪，正在启动…")
                             win.update_idletasks()
                             win.after(1200, on_close)
                         return
             except _q.Empty:
                 pass
+            # 没新事件也重刷一次，速率/剩余时间会自己走动
+            repaint("")
             try:
-                win.after(400, pump)
+                win.after(150, pump)
             except Exception:
                 pass
 
         try:
-            win.after(400, pump)
+            win.after(150, pump)
             win.mainloop()
         finally:
             state["closed"] = True
