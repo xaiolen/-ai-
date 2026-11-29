@@ -165,23 +165,32 @@ class ChatBall(tk.Toplevel):
     def _motion(self, event) -> None:
         if not self._drag:
             return
-        # 原地点击时 Windows 也会丢几个 ±2px 的移动事件，不设阈值球会越点越偏
+        # 有些情况下按下后窗口收不到松开事件（比如同时有别的窗口抢走鼠标），
+        # _drag 会残留，下一次移动就把球甩到别处。这里先确认左键还真的按着。
+        if not (getattr(event, "state", 0) & 0x0100):
+            self._drag = None
+            return
+        # 点击时鼠标会有几像素抖动（本机实测到过 7px），不设阈值球会自己跑位、
+        # 还会把“点一下”误判成“拖动”。超过 8px 才算真的要拖。
         fx, fy = self._drag_from
-        if abs(event.x_root - fx) + abs(event.y_root - fy) < 4:
+        if abs(event.x_root - fx) + abs(event.y_root - fy) < 8:
             return
         nx = event.x_root + self._drag[0]
         ny = event.y_root + self._drag[1]
         self.geometry(f"+{nx}+{ny}")
         self._moved += 1
 
-    def _release(self, _event) -> None:
-        if self._moved < 4:
+    def _release(self, event) -> None:
+        """松开时按“总位移”判断：原地点击开聊天框，拖过就只是移动。"""
+        fx, fy = getattr(self, "_drag_from", (event.x_root, event.y_root))
+        dist = abs(event.x_root - fx) + abs(event.y_root - fy)
+        self._drag = None
+        if dist < 8:
             try:
                 self._on_open()
             except Exception as e:
                 from . import app_log
                 app_log.record("warn", "悬浮球", e)
-        self._drag = None
 
     def _hover_in(self, _e) -> None:
         self._paint(hover=True)
