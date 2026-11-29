@@ -1,17 +1,19 @@
 @echo off
-chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 title Xiaoying RPA Studio
 
-rem 安装包瘦身后便携 Python 不再随包，缺了先从仓库拉一次（约 180MB），之后一直在本机
+rem Keep this file ASCII-only. Windows cmd parses .bat with the OEM code page,
+rem and non-ASCII lines here can break the if/start blocks below.
+
 if exist "py\pythonw.exe" (
   start "" "py\pythonw.exe" run.py
   exit /b
 )
 
 echo.
-echo [首次运行] 正在获取 Python 运行环境，约 180MB，请保持网络畅通...
+echo [First run] Fetching the Python runtime (~180 MB). Keep the network connected.
+echo.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\bootstrap_runtime.ps1" -Package py
 if exist "py\pythonw.exe" (
   start "" "py\pythonw.exe" run.py
@@ -32,8 +34,8 @@ exit /b
 
 :nopython
 echo.
-echo Python 运行环境没取到（网络不通或被拦截）。
-echo 可以重跑：scripts\bootstrap_runtime.ps1 -Package py
-echo 或自己装 Python 3.10+ 并勾选 Add to PATH。
+echo Python runtime was not fetched (network blocked or too slow).
+echo Retry: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bootstrap_runtime.ps1 -Package py
+echo Or install Python 3.10+ and check "Add to PATH".
 pause
 exit /b

@@ -27,6 +27,7 @@ VersionInfoDescription=小莹AI v3.23.1 修复补丁（运行资源改为按需�
 [Files]
 Source: "D:\_xy_stage\启动.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "D:\_xy_stage\补取运行资源.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "D:\_xy_stage\自检修复.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "D:\_xy_stage\fetch_assets.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "D:\_xy_stage\run.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "D:\_xy_stage\scripts\bootstrap_runtime.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion

@@ -26,6 +26,26 @@ if (-not $Root) {
 Set-Location $Root
 Write-Host "[bootstrap] target dir: $Root"
 
+# ---- auto-detect the Windows system proxy (Clash / v2rayN etc.) ----
+# curl does not read the WinINET proxy by itself, and a direct connection to
+# github.com usually hangs here, so reuse the system proxy when one is enabled.
+if (-not $Proxy) {
+    try {
+        $reg = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction SilentlyContinue
+        if ($reg -and $reg.ProxyEnable -eq 1 -and $reg.ProxyServer) {
+            $srv = [string]$reg.ProxyServer
+            if ($srv -match "=") {
+                foreach ($piece in $srv.Split(";")) {
+                    if ($piece -match "^(https|http)=(.+)$") { $srv = $Matches[2] }
+                }
+            }
+            if ($srv -notmatch "^https?://") { $srv = "http://$srv" }
+            $Proxy = $srv
+        }
+    } catch { }
+}
+if ($Proxy) { Write-Host "[bootstrap] using system proxy $Proxy" }
+
 $dl = Join-Path $Root "runtime\_dl"
 New-Item -ItemType Directory -Force -Path $dl | Out-Null
 $meta = Join-Path $Root "runtime\_meta"
@@ -39,12 +59,15 @@ $manifestUrls = @(
     "https://ghfast.top/https://raw.githubusercontent.com/$Repo/$Branch/manifest.json"
 )
 
+$CurlExe = Join-Path $env:SystemRoot "System32\curl.exe"
+if (-not (Test-Path $CurlExe)) { $CurlExe = (Get-Command curl.exe -ErrorAction Stop).Source }
+
 $manifest = $null
 foreach ($u in $manifestUrls) {
     try {
         Write-Host "[bootstrap] reading manifest: $u"
         $tmp = Join-Path $dl "manifest.json"
-        & curl.exe -L --fail --silent --show-error --connect-timeout 15 -o $tmp $u 2>$null
+        if ($Proxy) { & $CurlExe -x $Proxy -L --fail --silent --show-error --connect-timeout 8 --max-time 20 -o $tmp $u 2>$null } else { & $CurlExe -L --fail --silent --show-error --connect-timeout 8 --max-time 20 -o $tmp $u 2>$null }
         if ($LASTEXITCODE -eq 0 -and (Test-Path $tmp)) {
             $manifest = Get-Content $tmp -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($manifest.packages) { break }
@@ -58,20 +81,35 @@ if (-not $manifest -or -not $manifest.packages) {
 Write-Host "[bootstrap] manifest version $($manifest.version), release tag $($manifest.release_tag)"
 
 $tag = $manifest.release_tag
-$mirrorPrefixes = @("", "https://ghproxy.net/", "https://gh-proxy.com/", "https://ghfast.top/")
+if ($Proxy) {
+    # 有系统代理：直连 GitHub 走代理最快，镜像只做兜底（代理+镜像双重绕路反而更慢）
+    $mirrorPrefixes = @("", "https://ghproxy.net/", "https://ghfast.top/")
+} else {
+    # 无代理：直连常常挂住不回数据，镜像优先，直连兜底
+    $mirrorPrefixes = @("https://ghproxy.net/", "https://gh-proxy.com/", "https://ghfast.top/", "")
+}
 
 function Get-Sha256($path) {
-    return (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLower()
+    # Pure .NET: Get-FileHash lives in a module that is not always resolvable when
+    # cmd.exe launches powershell.exe on a machine with an odd PSModulePath.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $fs = [System.IO.File]::OpenRead($path)
+        try { $bytes = $sha.ComputeHash($fs) } finally { $fs.Dispose() }
+    } finally { $sha.Dispose() }
+    return (([System.BitConverter]::ToString($bytes) -replace "-", "")).ToLower()
 }
+
+function Get-UrlEx { return (Get-Command curl.exe -ErrorAction SilentlyContinue).Source }
 
 function Get-Asset($name, $dest, $expectBytes) {
     foreach ($prefix in $mirrorPrefixes) {
         $url = $prefix + "https://github.com/$Repo/releases/download/$tag/$name"
-        $curlArgs = @("-L", "--fail", "--retry", "3", "--retry-delay", "3", "-C", "-", "-o", $dest, $url)
+        $curlArgs = @("-L", "--fail", "--progress-bar", "--show-error", "--connect-timeout", "8", "--max-time", "900", "--retry", "1", "--retry-delay", "2", "-C", "-", "-o", $dest, $url)
         if ($Proxy) { $curlArgs = @("-x", $Proxy) + $curlArgs }
         if ($prefix) { Write-Host "[bootstrap]   downloading $name via $prefix" }
         else { Write-Host "[bootstrap]   downloading $name (direct)" }
-        & curl.exe @curlArgs
+        & $CurlExe @curlArgs
         if ($LASTEXITCODE -eq 0 -and (Test-Path $dest)) {
             if (-not $expectBytes -or (Get-Item $dest).Length -eq $expectBytes) { return $true }
             Write-Host "[bootstrap]   size mismatch, retry"
@@ -139,6 +177,7 @@ foreach ($pkg in $targets) {
     foreach ($part in $pkg.parts) {
         $i++
         $dest = Join-Path $dl ("{0}.part{1:D3}" -f $id, $i)
+        if ((Test-Path $dest) -and ((Get-Item $dest).Length -eq 0)) { Remove-Item $dest -Force }
         $partFiles += $dest
         if ((Test-Path $dest) -and ((Get-Item $dest).Length -eq $part.size)) {
             Write-Host "[bootstrap]   part $i/$($pkg.parts.Count) already present"
@@ -190,7 +229,25 @@ foreach ($pkg in $targets) {
 
     Write-Host "[bootstrap]   extracting to $Root"
     try {
-        Expand-Archive -Path $whole -DestinationPath $Root -Force
+        # Pure .NET unzip: Expand-Archive depends on the same module subsystem that
+        # broke Get-FileHash on this machine. Also guards against path traversal.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $rootFull = [System.IO.Path]::GetFullPath($Root)
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($whole)
+        try {
+            foreach ($entry in $zip.Entries) {
+                $rel = $entry.FullName.Replace("/", "\")
+                $target = [System.IO.Path]::GetFullPath((Join-Path $rootFull $rel))
+                if (-not $target.StartsWith($rootFull)) { throw "entry escapes target dir: $rel" }
+                if ($rel.EndsWith("\")) {
+                    if (-not (Test-Path $target)) { New-Item -ItemType Directory -Force -Path $target | Out-Null }
+                    continue
+                }
+                $parent = Split-Path -Parent $target
+                if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+            }
+        } finally { $zip.Dispose() }
     } catch {
         Write-Host "[bootstrap]   extract failed: $($_.Exception.Message)"
         $failed++

@@ -1,11 +1,13 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
 
-rem 小莹急救入口：优先用独立体检器（不依赖主程序源码），
-rem Python 都坏了才退回随包修复补丁。
-if exist "小莹AI-自检修复.exe" (
-    start "" "小莹AI-自检修复.exe"
+rem Keep this file ASCII-only. Windows cmd parses .bat with the OEM code page;
+rem non-ASCII text here would break the if/start blocks below.
+rem The installer ships these two helpers under ASCII names on purpose.
+
+if exist "XiaoyingAI-SelfCheck.exe" (
+    start "" "XiaoyingAI-SelfCheck.exe"
     exit /b 0
 )
 if exist "doctor.exe" (
@@ -20,9 +22,10 @@ if exist "py\python.exe" (
     start "" "py\python.exe" "doctor.py"
     exit /b 0
 )
-if exist "repair\小莹AI-修复补丁.exe" (
-    start "" "repair\小莹AI-修复补丁.exe"
+if exist "repair\XiaoyingAI-Patch.exe" (
+    start "" "repair\XiaoyingAI-Patch.exe"
     exit /b 0
 )
-echo 找不到小莹安装文件，请重新解压完整安装包，或联系发包人。
+echo Cannot find the Xiaoying installation files. Reinstall the package or contact the maintainer.
 pause
+exit /b 1

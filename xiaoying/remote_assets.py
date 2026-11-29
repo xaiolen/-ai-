@@ -39,12 +39,12 @@ DL_DIR = ROOT / "runtime" / "_dl"
 
 _LOCK = threading.RLock()
 _UA = "Mozilla/5.0 (Xiaoying-AI Assets)"
-# 公共镜像前缀，按顺序尝试；空串表示 GitHub 直连
+# 镜像前缀按顺序尝试；空串表示 GitHub 直连（放最后：国内直连 releases 常挂住不回数据）
 _MIRROR_PREFIXES = [
-    "",
     "https://ghproxy.net/",
     "https://gh-proxy.com/",
     "https://ghfast.top/",
+    "",
 ]
 
 
@@ -113,22 +113,29 @@ def manifest_url(cfg: Dict[str, Any] | None = None) -> str:
     return f"https://raw.githubusercontent.com/{c['repo']}/{c['branch']}/manifest.json"
 
 
+def _has_proxy(cfg: Dict[str, Any] | None) -> bool:
+    return bool(_cfg(cfg)["proxy"] or system_proxy())
+
+
 def manifest_sources(cfg: Dict[str, Any] | None = None) -> List[str]:
-    """清单候选地址：直连 → jsDelivr CDN → 公共镜像，任一成功即可。"""
+    """清单候选地址。
+
+    有代理时直连最优（代理+镜像双重绕路更慢）；无代理时镜像优先，
+    因为国内直连 raw.githubusercontent 常被重置。
+    """
     c = _cfg(cfg)
     direct = manifest_url(cfg)
-    return [
-        direct,
-        f"https://cdn.jsdelivr.net/gh/{c['repo']}@{c['branch']}/manifest.json",
-        *[p + direct for p in _MIRROR_PREFIXES if p],
-    ]
+    mirrors = [p + direct for p in _MIRROR_PREFIXES if p]
+    jsdelivr = f"https://cdn.jsdelivr.net/gh/{c['repo']}@{c['branch']}/manifest.json"
+    return [direct, *mirrors, jsdelivr] if _has_proxy(cfg) else [*mirrors, direct, jsdelivr]
 
 
 def asset_sources(cfg: Dict[str, Any] | None, name: str, tag: str) -> List[str]:
-    """分块下载候选地址。"""
+    """分块下载候选地址，顺序同上。"""
     c = _cfg(cfg)
     direct = f"https://github.com/{c['repo']}/releases/download/{tag}/{name}"
-    return [direct, *[p + direct for p in _MIRROR_PREFIXES if p]]
+    mirrors = [p + direct for p in _MIRROR_PREFIXES if p]
+    return [direct, *mirrors] if _has_proxy(cfg) else [*mirrors, direct]
 
 
 def _read_json_urls(urls: List[str], cfg: Dict[str, Any] | None) -> Dict[str, Any]:
