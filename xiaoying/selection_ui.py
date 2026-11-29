@@ -29,6 +29,7 @@ except Exception:  # 极少数精简运行库缺少 Pillow 时，主页退回纯
 
 from . import fastmoss_api, selection_data, selection_store, selection_calibration, theme, __version__
 from . import app_log
+from . import auto_login, mouse_swarm
 from .browser import browser
 from .config import load_config
 from .cosmic_ui import CosmicFlow, LIGHT_THEME
@@ -265,6 +266,10 @@ class Workbench(tk.Toplevel):
         self.status_var = tk.StringVar(value="就绪")
         self.unified_var = tk.StringVar(value="FastMoss · 仅网页")
         self.auth_var = tk.StringVar(value="登录：检测中")
+        self.swarm_var = tk.StringVar(value="自动")
+        self.swarm_state_var = tk.StringVar(value="蜂群 1 只待命")
+        self._login_flowing = False
+        self._pending_cfg: Optional[Dict[str, Any]] = None
         self.estimate_var = tk.StringVar(value="预计：20 条")
         self.calib_var = tk.StringVar(value="结果 0 条 · 未校准")
         self._active_run_id = ""
@@ -276,6 +281,9 @@ class Workbench(tk.Toplevel):
         self.date_end_var = tk.StringVar(value="")
 
         self.events: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+        # 后台线程不能直接碰 Tk，统一投到这个队列由主线程执行
+        self._ui_q: "queue.Queue" = queue.Queue()
+        self._ui_q_alive = True
         self._filters_locked = False
         self.stop_event = threading.Event()
         self.pause_event = threading.Event()
@@ -339,6 +347,18 @@ class Workbench(tk.Toplevel):
         # Windows 有时会按“层叠窗口”改写隐藏期间设置的坐标，显示后再钉一次
         self.geometry(self._target_geometry)
         self.lift()
+        # 后台线程 → 主线程的消息泵
+        self.after(80, self._drain_ui_q)
+        # 蜂群鼠标：按配置初始化，默认 1 只
+        try:
+            cfg = load_config() or {}
+            mode = (cfg.get("swarm") or {}).get("pointers", "auto")
+            sw = mouse_swarm.configure(mode)
+            self.swarm_var.set("自动" if sw.auto else str(sw.count))
+            sw.add_listener(self._on_swarm_state)
+            self._paint_swarm()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 主页
     def _open_browser(self) -> None:
@@ -2165,6 +2185,18 @@ class Workbench(tk.Toplevel):
                                  font=_font(9), cursor="hand2")
         self.key_btn.pack(side="left", padx=(10, 0))
 
+        # 蜂群鼠标：1~10，默认“自动”=按任务数派（只有一件事就 1 只）
+        self.swarm_state_lbl = tk.Label(mode_row, textvariable=self.swarm_state_var, bg=C["panel"],
+                                       fg=C["accent"], font=_font(8))
+        self.swarm_state_lbl.pack(side="right", padx=(4, 0))
+        self.swarm_box = ttk.Combobox(mode_row, textvariable=self.swarm_var, width=4,
+                                      state="readonly", font=_font(8),
+                                      values=["自动", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"])
+        self.swarm_box.pack(side="right", padx=(6, 2))
+        self.swarm_box.bind("<<ComboboxSelected>>", lambda _e: self._on_swarm_change())
+        tk.Label(mode_row, text="蜂群鼠标", bg=C["panel"], fg=C["sub"],
+                 font=_font(9)).pack(side="right", padx=(10, 0))
+
         range_actions = tk.Frame(run, bg=C["panel"])
         range_actions.pack(fill="x", pady=(6, 0))
         range_box = tk.Frame(range_actions, bg=C["panel"])
@@ -2528,9 +2560,13 @@ class Workbench(tk.Toplevel):
             win = st.get("window") or {}
             url = str(win.get("url") or "")
             if self.current_platform == "fastmoss":
+                low = url.lower()
+                # SSO 登录页也在 fastmoss.com 域名下，不能当成“已登录”
+                if "sso" in low or "/login" in low or "signin" in low or "passport" in low:
+                    return "FastMoss 登录中"
                 if win.get("guest"):
                     return "FastMoss 游客"
-                if "fastmoss.com" in url:
+                if "fastmoss.com" in low:
                     return "FastMoss 已登录"
                 return "FastMoss 未打开"
             text = ""
@@ -2567,16 +2603,158 @@ class Workbench(tk.Toplevel):
         threading.Thread(target=work, daemon=True).start()
 
     def _open_login_page(self) -> None:
-        _login_base = {"fastmoss": "https://www.fastmoss.com/",
-                       "zhenghe": "https://zhenghedata.com/",
-                       "feigua": selection_data.FEIGUA_BASE + "/"}
-        url = _login_base.get(self.current_platform, "https://www.fastmoss.com/")
+        """打开登录：自动点开平台的登录面板（二维码 / 手机号），而不是只丢一个首页。"""
+        if self._login_flowing:
+            self._focus_login()
+            return
+        platform = self.current_platform
+        self._login_flowing = True
+        self.status_var.set("打开登录页…")
+        self.log("正在打开登录页并自动点开登录入口…")
+
+        def work() -> None:
+            info = auto_login.present_login(
+                platform, log=lambda m: self._ui_post(lambda m=m: self.log(m)))
+            self._ui_post(lambda: self._after_open_login(info))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _after_open_login(self, info: Dict[str, Any]) -> None:
+        self._login_flowing = False
+        self._focus_login()
+        stage = info.get("stage")
+        if stage == "panel":
+            self.log("登录面板已在前台：直接扫码或输手机号收验证码即可。", "ok")
+        elif stage in ("clicked", "manual"):
+            self.log("登录页已打开，请点一下登录按钮完成扫码/验证码。", "warn")
+        else:
+            messagebox.showwarning("登录页打开失败", str(info.get("message") or "未知错误"), parent=self)
+        self.after(1200, self._refresh_auth_async)
+
+    def _is_logged(self) -> bool:
+        """快探一次登录态。探不到就放行，避免因为探测抖动卡住用户。"""
         try:
-            browser().open(url, wait=15)
-            self.log("已打开平台首页，请在内置浏览器完成登录；登录后点“平台体检”复核。")
-            self.after(1200, self._refresh_auth_async)
+            st = self._probe_auth()
+        except Exception:
+            return True
+        return "已登录" in st
+
+    def _auto_login_then_run(self, cfg: Dict[str, Any]) -> None:
+        """没登录：打开登录页 → 自动点开登录面板 → 等用户扫码/验证码 → 自动开跑。"""
+        platform = self.current_platform
+        name = str(self.meta.get("name") or platform)
+        self._pending_cfg = dict(cfg)
+        self._login_flowing = True
+        self.status_var.set(f"等待{name}登录")
+        self.log(f"检测到{name}还没登录：自动打开登录页，把登录面板摆到前台。", "warn")
+        self.log("请在弹出的内置浏览器里扫码，或输入手机号收验证码；登录成功后会自动开始，不用再点。")
+
+        def check() -> bool:
+            try:
+                return "已登录" in self._probe_auth()
+            except Exception:
+                return False
+
+        def work() -> None:
+            res = auto_login.ensure_login(
+                platform, check,
+                log=lambda m: self._ui_post(lambda m=m: self.log(m)),
+                timeout=240.0,
+                on_present=lambda info: self._ui_post(self._focus_login),
+                on_wait=lambda sec: self._ui_post(
+                    lambda sec=sec: self.status_var.set(f"等待登录 {int(sec)}s · 扫码/验证码后自动开始")),
+            )
+            self._ui_post(lambda: self._after_login(res))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _focus_login(self) -> None:
+        """把内置浏览器和本窗口都提到最前，让登录面板就在眼前。"""
+        try:
+            browser().show()
+        except Exception:
+            pass
+        try:
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(1500, lambda: self.attributes("-topmost", False))
+        except Exception:
+            pass
+
+    def _after_login(self, res: Dict[str, Any]) -> None:
+        self._login_flowing = False
+        cfg = self._pending_cfg or {}
+        self._pending_cfg = None
+        self.after(600, self._refresh_auth_async)
+        if res.get("logged"):
+            self.log("登录检测通过，自动开始采集。", "ok")
+            self.status_var.set("就绪")
+            if cfg:
+                self._launch_pipeline(cfg)
+            return
+        self.status_var.set("未登录 · 已暂停")
+        if not cfg:
+            return
+        if messagebox.askyesno(
+                "还没检测到登录",
+                "登录页已打开，但没等到登录成功。\n\n"
+                "点是 = 先不登录，只用公开榜单行继续跑（详情/主图会缺）；\n"
+                "点否 = 先不跑，登录好后再点“开始选品”。",
+                parent=self):
+            self.log("按选择跳过登录，直接采公开数据。", "warn")
+            self._launch_pipeline(cfg)
+
+    # ------------------------------------------------------------ 蜂群鼠标
+    def _ui_post(self, fn) -> None:
+        """后台线程把要做的事投到主线程队列。"""
+        try:
+            self._ui_q.put(fn)
+        except Exception:
+            pass
+
+    def _drain_ui_q(self) -> None:
+        try:
+            for _ in range(40):
+                fn = self._ui_q.get_nowait()
+                try:
+                    fn()
+                except Exception:
+                    pass
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+        finally:
+            if getattr(self, "_ui_q_alive", False):
+                try:
+                    self.after(60, self._drain_ui_q)
+                except Exception:
+                    pass
+
+    def _on_swarm_state(self, _snap=None) -> None:
+        self._ui_post(self._paint_swarm)
+
+    def _paint_swarm(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+            self.swarm_state_var.set(mouse_swarm.swarm().label())
+        except Exception:
+            pass
+
+    def _on_swarm_change(self) -> None:
+        raw = str(self.swarm_var.get() or "自动")
+        try:
+            sw = mouse_swarm.configure("auto" if raw == "自动" else int(raw))
+            self.swarm_state_var.set(sw.label())
+            cfg = load_config() or {}
+            cfg["swarm"] = dict(cfg.get("swarm") or {})
+            cfg["swarm"]["pointers"] = "auto" if sw.auto else sw.count
+            from .config import save_config
+            save_config(cfg)
+            self.log(f"蜂群鼠标已设为{'自动' if sw.auto else str(sw.count) + ' 只'}。")
         except Exception as exc:
-            messagebox.showwarning("打开失败", str(exc), parent=self)
+            self.log(f"蜂群设置保存失败：{exc}", "warn")
 
     def _platform_health(self) -> None:
         auth = self._probe_auth()
@@ -3278,9 +3456,24 @@ class Workbench(tk.Toplevel):
         if self.worker and self.worker.is_alive():
             messagebox.showinfo("正在跑", "流水线还在运行，先等它跑完或点停止。", parent=self)
             return
+        if self._login_flowing:
+            messagebox.showinfo("正在等登录",
+                                "登录面板已经打开了，扫码或输手机号验证码后会自动开始；不登录也可以等它超时后再点开始。",
+                                parent=self)
+            return
         cfg = self._validate()
         if not cfg:
             return
+        self._begin_run(cfg)
+
+    def _begin_run(self, cfg: Dict[str, Any]) -> None:
+        """登录态先行：没登录就自动把登录面板摆到用户面前，登录成功后自动接着跑。"""
+        if self._is_logged():
+            self._launch_pipeline(cfg)
+            return
+        self._auto_login_then_run(cfg)
+
+    def _launch_pipeline(self, cfg: Dict[str, Any]) -> None:
         self.run_meta = dict(cfg)
         self._resume_cfg = dict(cfg)
         self._run_error = False

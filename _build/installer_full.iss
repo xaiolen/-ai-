@@ -2,7 +2,7 @@
 ; 体积大的运行资源不随包：便携 Python、Ollama 本体与模型库、WebView2、Playwright、MiniMind 权重
 ; 首次启动由 启动.bat → scripts\bootstrap_runtime.ps1 与 run.py 按清单从公开仓库自动下载
 #define MyAppName "小莹智能工作台"
-#define MyAppVersion "3.23.3"
+#define MyAppVersion "3.23.4"
 #define MyAppPublisher "小莹 AI"
 #define StageDir "D:\_xy_stage"
 
@@ -18,7 +18,7 @@ UsePreviousAppDir=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=D:\_xy_build\安装包
-OutputBaseFilename=小莹AI-安装包-v3.23.3-精简版
+OutputBaseFilename=小莹AI-安装包-v3.23.4-精简版
 SetupIconFile={#StageDir}\assets\icon.ico
 Compression=lzma2/max
 SolidCompression=yes
@@ -27,7 +27,7 @@ DisableProgramGroupPage=yes
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\assets\icon.ico
-VersionInfoVersion=3.23.3.0
+VersionInfoVersion=3.23.4.0
 VersionInfoDescription=小莹智能工作台 精简安装包（运行资源首次启动自动下载）
 VersionInfoProductName={#MyAppName}
 ; 精简包不含大件，无需分卷
