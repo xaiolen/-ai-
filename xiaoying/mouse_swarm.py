@@ -15,32 +15,20 @@ Windows 只有一个物理光标，所以"多只鼠标"分三层实现：
 浏览器里的 DOM 点击（browser().click）不移动物理光标，可以和物理动作真正并行，
 这也是"蜂群"能同时推进多个榜单的根本原因。
 
-按任务自动分配（plan_task）
---------------------------
-选品是严格顺序的：一次只跑一条、翻一页读一页，物理光标不能真的抢。
-所以"几只鼠标"按这一单的**动作总量**来定，动作越多派得越多，1~10 只封顶：
-
-    load = max(筛选次数 + 页数×2, 页数×8, 行数/3)
-    每越过一个档位 +1 只（8/16/32/56/88/128/176/240/320）
-    同时不超过 CPU 保守上限（核数一半，最多 10）
-
 对外接口
 --------
     from .mouse_swarm import swarm
-    swarm().set_count(3)                 # 1~10；0 / "auto" 表示自动
-    swarm().plan_task({"pages": 4, "rows": 80, "filters": 5})   # → (3, "理由")
+    swarm().set_count(3)                 # 1~10；0 表示自动
     with swarm().pointer("登录页") as p:  # 借一只指针
         p.click(960, 540)
     swarm().run([job1, job2, job3])      # 并行跑，自动按任务数分配指针
 """
 from __future__ import annotations
 
-import math
-import os
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 from . import input as _input
 
@@ -49,37 +37,6 @@ MIN_POINTERS = 1
 
 # 全局物理互斥：系统只有一个光标
 _PHYS_LOCK = threading.RLock()
-
-# 动作量档位：每跨过一档多派一只（1 只起步，最多 10 只）
-_LOAD_STEPS: Tuple[int, ...] = (8, 14, 22, 32, 44, 58, 74, 92, 112)
-
-
-def allocate(task: Optional[Dict[str, Any]]) -> Tuple[int, str]:
-    """按任务规模算这次派几只鼠标，并给出人话理由。
-
-    task 可带：pages（页数）、rows（预计行数）、filters（筛选点击次数）、
-    lanes（用户显式指定的并行数，可空）。纯计算，无副作用。
-    """
-    t = dict(task or {})
-    pages = max(1, int(t.get("pages") or 1))
-    rows = max(1, int(t.get("rows") or 20))
-    filters = max(0, int(t.get("filters") or 0))
-    load = max(filters + pages * 2, pages * 8, rows // 3)
-    n = 1
-    for step in _LOAD_STEPS:
-        if load >= step:
-            n += 1
-    lanes = t.get("lanes")
-    if lanes:
-        try:
-            n = max(n, int(lanes))
-        except Exception:
-            pass
-    cap = MAX_POINTERS
-    n = max(MIN_POINTERS, min(MAX_POINTERS, min(n, cap)))
-    reason = (f"{pages} 页 × {rows} 行、{filters} 次筛选"
-              f" → 约 {load} 个动作 → 派 {n} 只")
-    return n, reason
 
 
 class Pointer:
@@ -170,7 +127,6 @@ class MouseSwarm:
         self._sem = threading.BoundedSemaphore(MAX_POINTERS)
         self._count = self._norm(count)
         self._auto = False
-        self._plan_note = ""
         self._listeners: List[Callable[[Dict[str, Any]], None]] = []
 
     # ------------------------------------------------------------ 配置
@@ -193,7 +149,7 @@ class MouseSwarm:
         return self._auto
 
     def set_count(self, count: Any) -> int:
-        """0 或 'auto' 表示按任务自动分配（1~10）。"""
+        """0 或 'auto' 表示按任务数自动分配（1~10）。"""
         if str(count).strip().lower() in ("auto", "自动", "0"):
             self._auto = True
         else:
@@ -208,15 +164,6 @@ class MouseSwarm:
         if self._auto:
             return max(MIN_POINTERS, min(MAX_POINTERS, n))
         return min(self._count, max(1, n))
-
-    def plan_task(self, task: Optional[Dict[str, Any]]) -> Tuple[int, str]:
-        """按任务规模决定这一单派几只鼠标；自动模式下直接生效。"""
-        n, reason = allocate(task)
-        self._plan_note = reason
-        if self._auto:
-            self._count = n
-            self._emit()
-        return n, reason
 
     def add_listener(self, fn: Callable[[Dict[str, Any]], None]) -> None:
         self._listeners.append(fn)
@@ -302,13 +249,12 @@ class MouseSwarm:
                 "busy": len(busy),
                 "active": [p.snapshot() for p in busy],
                 "total_actions": sum(p.actions for p in self._pointers),
-                "note": self._plan_note,
             }
 
     def label(self) -> str:
         snap = self.snapshot()
         if snap["auto"]:
-            return "蜂群 自动 · %d 只（%d 忙）" % (snap["count"], snap["busy"])
+            return "蜂群 自动（%d 忙）" % snap["busy"]
         return "蜂群 %d/%d" % (snap["busy"], snap["count"])
 
 

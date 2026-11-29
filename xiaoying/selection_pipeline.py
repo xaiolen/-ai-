@@ -20,7 +20,6 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urljoin
 
 from . import fastmoss_api, selection_store
-from . import human_click
 from . import imagefetch
 from .browser import browser
 from .config import ROOT
@@ -256,7 +255,7 @@ _JS_ENUM_ITEMS = r"""
 
 _JS_CLICK_TEXT = r"""
 (() => {
- const want=__WANT__, mode=__MODE__, rectOnly=__RECT__;
+ const want=__WANT__, mode=__MODE__;
  const norm=s=>String(s||'').replace(/[\s\u00a0:：]+/g,'');
  const vis=e=>{const r=e.getBoundingClientRect();return r.width>2&&r.height>2;};
  const sel='button,a,li,label,option,[role="button"],[role="option"],[role="menuitem"],div.pointer.item,span.pointer';
@@ -290,15 +289,6 @@ _JS_CLICK_TEXT = r"""
  });
  const e=pool[0];
  const t=e.querySelector('span')||e.querySelector('input')||e;
- if(rectOnly){
-   // 只报坐标，不点击：交给主程序用真人鼠标走过去点
-   e.scrollIntoView({block:'center',inline:'center'});
-   const rr=e.getBoundingClientRect();
-   return {ok:true, rectOnly:true,
-           x:rr.left+rr.width/2, y:rr.top+rr.height/2,
-           innerW:innerWidth, innerH:innerHeight,
-           text:norm(e.innerText||e.getAttribute('aria-label')||'')};
- }
  const r=t.getBoundingClientRect();
  const opts={bubbles:true,cancelable:true,view:window,clientX:r.x+2,clientY:r.y+2,button:0};
  for(const ev of ['pointerdown','mousedown','pointerup','mouseup','click']){t.dispatchEvent(new MouseEvent(ev,opts));}
@@ -446,11 +436,6 @@ _JS_NEXT_PAGE = r"""
  if(disabled) return {ok:false, err:'last-page'};
  const target=btn.querySelector('button,a,span')||btn;
  const r=target.getBoundingClientRect();
- if(__RECT__){
-   // 只报坐标：让真人鼠标走过去点“下一页”
-   return {ok:true, rectOnly:true, x:r.left+r.width/2, y:r.top+r.height/2,
-           innerW:innerWidth, innerH:innerHeight};
- }
  const opts={bubbles:true,cancelable:true,view:window,clientX:r.x+2,clientY:r.y+2,button:0};
  for(const t of ['pointerdown','mousedown','pointerup','mouseup','click']){
    target.dispatchEvent(new MouseEvent(t,opts));
@@ -1356,18 +1341,7 @@ class SelectionPipeline:
             return cur + "|" + "|".join(checked)
 
         def click_by_text(kw: str, mode: str) -> bool:
-            # 第一优先：真人鼠标 —— 只取坐标，然后真的把鼠标走过去点
-            try:
-                r = _result(b.eval(_js(_JS_CLICK_TEXT, want=kw, mode=mode, rect=1)))
-                if isinstance(r, dict) and r.get("ok") and r.get("rectOnly"):
-                    if human_click.click_css(float(r.get("x") or 0), float(r.get("y") or 0),
-                                             float(r.get("innerW") or 0),
-                                             float(r.get("innerH") or 0)):
-                        return True
-            except Exception:
-                pass
-            # 真人点击不可用（浏览器没开/坐标算不出）才回落隐藏式 DOM 点击
-            r = _result(b.eval(_js(_JS_CLICK_TEXT, want=kw, mode=mode, rect=0)))
+            r = _result(b.eval(_js(_JS_CLICK_TEXT, want=kw, mode=mode)))
             return isinstance(r, dict) and bool(r.get("ok"))
 
         # 已是目标值则短路。
@@ -1491,8 +1465,7 @@ class SelectionPipeline:
             if isinstance(res, dict) and res.get("err") in ("no-value", "no-row"):
                 for label in ("展开", "更多", "全部类目"):
                     try:
-                        if not human_click.click_target(text=label, purpose="类目展开"):
-                            b.click(text=label)
+                        b.click(text=label)
                         time.sleep(0.8)
                         res = _result(b.eval(_js(_JS_FILTER, title=title, value=value)))
                         if isinstance(res, dict) and res.get("ok"):
@@ -1569,16 +1542,6 @@ class SelectionPipeline:
             time.sleep(1.2)
         return res if isinstance(res, dict) else {}
 
-    def _next_page(self) -> Any:
-        """翻页统一入口：优先真人鼠标点“下一页”，不可用才回落 DOM 派发。"""
-        r = _result(browser().eval(_js(_JS_NEXT_PAGE, rect=1)))
-        if isinstance(r, dict) and r.get("ok") and r.get("rectOnly"):
-            if human_click.click_css(float(r.get("x") or 0), float(r.get("y") or 0),
-                                     float(r.get("innerW") or 0),
-                                     float(r.get("innerH") or 0)):
-                return {"ok": True, "via": "human"}
-        return _result(browser().eval(_js(_JS_NEXT_PAGE, rect=0)))
-
     def _goto_page(self, page: int) -> bool:
         b = browser()
         if self.platform == "fastmoss":
@@ -1608,7 +1571,7 @@ class SelectionPipeline:
                 return False
             attempts = 0
             while current < page and attempts < page + 2:
-                res = self._next_page()
+                res = _result(b.eval(_JS_NEXT_PAGE))
                 time.sleep(2.0)
                 if not (isinstance(res, dict) and res.get("ok")):
                     self.log("飞瓜没有可点的“下一页”，已到最后一页。", "warn")
@@ -1631,7 +1594,7 @@ class SelectionPipeline:
             return False
         attempts = 0
         while current < page and attempts < page + 2:
-            res = self._next_page()
+            res = _result(b.eval(_JS_NEXT_PAGE))
             time.sleep(2.0)
             if not (isinstance(res, dict) and res.get("ok")):
                 return False
@@ -1797,8 +1760,7 @@ class SelectionPipeline:
             row["__detail_text"] = text
             if bool(self.cfg.get("collect_ads")):
                 try:
-                    if not human_click.click_target(text="投流分析", purpose="投流分析"):
-                        b.click(text="投流分析")
+                    hit = b.click(text="投流分析")
                     time.sleep(1.5)
                     ad_text = b.text(limit=12000).get("text") or ""
                     ad = parse_ad_text(ad_text)

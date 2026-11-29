@@ -463,21 +463,24 @@ class Workbench(tk.Toplevel):
 
     # ------------------------------------------------------------ 光标层
     def _attach_cursor_layer(self) -> None:
-        """把可见光标层建好并**先藏起来**：没点"开始选品"之前页面上不能出现鼠标。"""
+        """把可见光标层贴到窗口上；只负责"好看 + 有目的性"，出错不报。"""
         try:
             if cursor_layer.attached():
                 return
-            n = 1
+            n = 8
             try:
-                mode = (load_config() or {}).get("swarm", {}).get("pointers", "auto")
-                if str(mode).strip().lower() not in ("auto", "自动", "0"):
-                    n = max(1, min(10, int(mode)))
+                n = max(4, min(12, int((load_config() or {}).get("cursor_agents") or 8)))
             except Exception:
-                n = 1
+                n = 8
             if cursor_layer.attach(self, count=n):
-                # 建好就整层收起，等"开始选品"再显形
+                # 待命时只放一只干净的箭头在右下角，不散开、不闪，干活时才出手
                 cursor_layer.idle(hard=True)
-                cursor_layer.hide()
+            # 主窗口失焦就藏起箭头，回到本窗口再显出来
+            try:
+                self.bind("<FocusIn>", lambda _e: cursor_layer.set_visible(True), add="+")
+                self.bind("<FocusOut>", lambda _e: cursor_layer.set_visible(False), add="+")
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -487,11 +490,8 @@ class Workbench(tk.Toplevel):
         except Exception:
             return None
 
-    def _cursor_fan(self, pts: List[Tuple[float, float]], purpose: str = "",
-                    force: bool = False) -> None:
+    def _cursor_fan(self, pts: List[Tuple[float, float]], purpose: str = "") -> None:
         """pts 是画布坐标，这里换算成屏幕坐标交给覆盖层。"""
-        if not force and not getattr(self, "_cursor_run_active", False):
-            return
         try:
             if not cursor_layer.attached():
                 return
@@ -506,11 +506,8 @@ class Workbench(tk.Toplevel):
         except Exception:
             pass
 
-    def _cursor_fan_widgets(self, names: Sequence[str], purpose: str = "",
-                            force: bool = False) -> None:
+    def _cursor_fan_widgets(self, names: Sequence[str], purpose: str = "") -> None:
         """按控件名取屏幕坐标：光标落在真实的按钮/表格上，不是随便乱飞。"""
-        if not force and not getattr(self, "_cursor_run_active", False):
-            return
         try:
             if not cursor_layer.attached():
                 return
@@ -538,9 +535,7 @@ class Workbench(tk.Toplevel):
             pts = self._dash_anchor_pts()
             if not pts:
                 return
-            cursor_layer.set_count(max(1, int(mouse_swarm.swarm().count)))
-            cursor_layer.show()
-            self._cursor_fan(pts, purpose="演示", force=True)
+            self._cursor_fan(pts, purpose="演示")
             self._cursor_idle_soon(4000)
         except Exception:
             pass
@@ -4149,11 +4144,6 @@ class Workbench(tk.Toplevel):
         try:
             sw = mouse_swarm.configure("auto" if raw == "自动" else int(raw))
             self.swarm_state_var.set(sw.label())
-            # 手动改了只数，连看得见的光标层一起改，免得屏幕上对不上
-            try:
-                cursor_layer.set_count(sw.count)
-            except Exception:
-                pass
             cfg = load_config() or {}
             cfg["swarm"] = dict(cfg.get("swarm") or {})
             cfg["swarm"]["pointers"] = "auto" if sw.auto else sw.count
@@ -4880,24 +4870,6 @@ class Workbench(tk.Toplevel):
             return
         self._auto_login_then_run(cfg)
 
-    def _swarm_plan(self, cfg: Dict[str, Any]) -> Any:
-        """按这一单的规模算派几只鼠标（1~10），返回 (只数, 人话理由)。"""
-        try:
-            pages = 1
-            if cfg.get("start_page"):
-                pages = max(1, int(cfg.get("end_page") or 1) - int(cfg.get("start_page") or 1) + 1)
-            rows = max(1, int(cfg.get("end_rank") or 20) - int(cfg.get("start_rank") or 1) + 1)
-            filters = 0
-            for key in ("country", "category", "subcategory", "subsubcategory",
-                        "shop_type", "sub_rank"):
-                v = str(cfg.get(key) or "").strip()
-                if v and v not in ("全部", "全球", "全站"):
-                    filters += 1
-            return mouse_swarm.swarm().plan_task(
-                {"pages": pages, "rows": rows, "filters": filters})
-        except Exception:
-            return 1, ""
-
     def _launch_pipeline(self, cfg: Dict[str, Any]) -> None:
         self.run_meta = dict(cfg)
         self._resume_cfg = dict(cfg)
@@ -4936,21 +4908,9 @@ class Workbench(tk.Toplevel):
             self.log(f"运行历史写入失败（不影响本次采集）：{exc}", "warn")
         self.worker = threading.Thread(target=pipeline.run, daemon=True)
         self.worker.start()
-        # 开工才显形：按任务规模派 1~10 只，先去大屏上走一圈，再跟着浏览器里的点击走
-        self._cursor_run_active = True
-        try:
-            n, note = self._swarm_plan(cfg)
-            if not cursor_layer.attached():
-                self._attach_cursor_layer()
-            cursor_layer.set_count(n)
-            cursor_layer.show()
-            self.swarm_state_var.set(mouse_swarm.swarm().label())
-            if note:
-                self.log(f"蜂群鼠标：{note}")
-        except Exception as exc:
-            app_log.warn("蜂群鼠标出场", exc)
+        # 开工：光标从待命点散到「进度条 / 结果表 / 日志」，明确是去干这三件事
         self._cursor_fan_widgets(("progress", "tree", "log_text"),
-                                 purpose="开始采集", force=True)
+                                 purpose="开始采集")
         self.after(80, self._poll)
 
     def _toggle_pause(self) -> None:
@@ -4973,12 +4933,6 @@ class Workbench(tk.Toplevel):
         self.stop_event.set()
         self.pause_event.clear()
         self.status_var.set("正在停止…")
-        # 停手就把蜂群收起来，别让鼠标停在页面上
-        try:
-            cursor_layer.idle()
-            self.after(1000, cursor_layer.hide)
-        except Exception:
-            pass
         self.log("已全部停止：流水线、翻页、详情页和浏览器一起收掉。", "warn")
         # 用户点“停止”就是全局停止：浏览器里正在加载的页面也立即关掉，
         # 否则停止后还会弹出来。工作线程会捕获关闭异常并收尾。
@@ -5057,7 +5011,12 @@ class Workbench(tk.Toplevel):
                 except Exception as exc:
                     app_log.warn("进度落库", exc)
             self._save_resume(self._last_rank, done, total)
-            # 采集中的光标不再往本窗口来回飞：这会儿手应该跟着浏览器里的点击走
+            # 每采到一条，光标就往进度条、表格、日志各飞一次（有节流，别一直抖）
+            now_t = time.time()
+            if now_t - getattr(self, "_cursor_pulse_ts", 0.0) > 0.9:
+                self._cursor_pulse_ts = now_t
+                self._cursor_fan_widgets(("progress", "tree", "log_text"),
+                                         purpose="采集中")
         elif kind == "quota_fallback":
             self.status_var.set("额度不可用，已自动切网页")
             self.log("FastMoss 额度模式失败：" + str(ev.get("reason") or "")
@@ -5123,11 +5082,9 @@ class Workbench(tk.Toplevel):
                 self._draw_home_now()
         except Exception as exc:
             app_log.warn("刷新大屏", exc)
-        # 收工：先在大屏上确认一眼结果，随后整层收起，页面上不再留鼠标
-        self._cursor_fan_widgets(("tree", "log_text", "start_btn"),
-                                 purpose="采集完成", force=True)
-        self._cursor_idle_soon(1600)
-        self._cursor_run_active = False
+        # 收工：光标先在大屏上走一圈确认数据，再缩回一个点
+        self._cursor_fan_widgets(("tree", "log_text", "start_btn"), purpose="采集完成")
+        self._cursor_idle_soon(5000)
 
     def _auto_export(self) -> None:
         try:

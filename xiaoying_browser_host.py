@@ -249,34 +249,6 @@ def _active_tab():
     return TABS[0] if TABS else None
 
 
-def _window_geometry():
-    """当前标签页 WebView2 的屏幕位置（WinForms 坐标系，仅 UI 线程调用）。
-
-    返回给主程序做"真人鼠标点击"的坐标换算：主程序拿 x/y/w/h + 页面 innerWidth
-    就能把 CSS 坐标换算成屏幕坐标，再换算成物理像素（用 dpi 字段）。
-    """
-    tab = _active_tab()
-    if not tab or not tab.get("wv"):
-        return {"ok": False, "error": "浏览器页面未就绪"}
-    wv = tab["wv"]
-    try:
-        pt = wv.PointToScreen(Point(0, 0))
-    except Exception as e:
-        return {"ok": False, "error": f"取窗口坐标失败：{e!r}"}
-    try:
-        sz = wv.Size
-    except Exception:
-        sz = Size(0, 0)
-    dpi = 96
-    try:
-        if FORM is not None:
-            dpi = int(ctypes.windll.user32.GetDpiForWindow(int(FORM.Handle.ToInt64())) or 96)
-    except Exception:
-        dpi = 96
-    return {"ok": True, "x": int(pt.X), "y": int(pt.Y),
-            "w": int(sz.Width), "h": int(sz.Height), "dpi": dpi}
-
-
 def _core_of(tab):
     if not tab or not tab.get("wv"):
         return None
@@ -335,47 +307,6 @@ const __xy_visible = e => {
       && r.top < Math.max(innerHeight * 3, 3000) && r.left < Math.max(innerWidth * 3, 3000);
   } catch (e) { return false; }
 };
-"""
-
-PROBE_JS = FIND_JS + r"""
-const target = __xy_target;
-const sel = __xy_selector;
-const idx = __xy_index || 0;
-let pool = [];
-if (sel) {
-  pool = Array.from(document.querySelectorAll(sel)).filter(__xy_visible);
-} else {
-  const all = Array.from(document.querySelectorAll('button,a,[role=button],input[type=button],input[type=submit],span,div,li,label,td'));
-  for (const e of all) {
-    if (!__xy_visible(e)) continue;
-    const t = __xy_norm(e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('title') || '');
-    if (!t) continue;
-    let sc = -1e9;
-    if (t === target) sc = 100;
-    else if (t.startsWith(target)) sc = 70;
-    else if (t.includes(target)) sc = 45;
-    else continue;
-    const tag = e.tagName;
-    if (tag === 'BUTTON' || tag === 'A' || e.getAttribute('role') === 'button') sc += 30;
-    if (e.querySelector('button,a')) sc -= 25;
-    const r = e.getBoundingClientRect();
-    const area = r.width * r.height;
-    if (area > 600000) sc -= 50; else if (area < 80000) sc += 10;
-    if (r.top < 0 || r.top > innerHeight) sc -= 15;
-    sc += Math.min(t.length, 40) / 100;
-    pool.push({e, sc});
-  }
-  pool.sort((a, b) => b.sc - a.sc);
-  pool = pool.map(x => x.e);
-}
-if (!pool.length) return {ok:false, reason:'未找到目标', target, selector:sel};
-const el = pool[Math.min(idx, pool.length - 1)];
-el.scrollIntoView({block:'center', inline:'center'});
-const r = el.getBoundingClientRect();
-return {ok:true, x:r.left + r.width / 2, y:r.top + r.height / 2,
-        w:r.width, h:r.height, innerW:innerWidth, innerH:innerHeight,
-        text:__xy_norm(el.innerText || el.value || '').slice(0, 80),
-        count:pool.length};
 """
 
 PICK_JS = FIND_JS + r"""
@@ -1740,14 +1671,6 @@ def _dispatch(cmd: str, args: dict) -> dict:
               f"const __xy_value={json.dumps(str(args.get('value') or ''))}; "
               f"const __xy_clear={str(bool(args.get('clear', True))).lower()}; "
               f"const __xy_submit={str(bool(args.get('submit', False))).lower()}; " + XPATH_INPUT_JS)
-        return _run_js(js) or {"ok": False, "reason": "无返回"}
-    if cmd == "geom":
-        return _ui(_window_geometry)
-    if cmd == "probe":
-        text = str(args.get("text") or "")
-        selector = str(args.get("selector") or "")
-        js = (f"const __xy_target={json.dumps(text)}; const __xy_selector={json.dumps(selector)}; "
-              f"const __xy_index={int(args.get('index', 0) or 0)}; " + PROBE_JS)
         return _run_js(js) or {"ok": False, "reason": "无返回"}
     if cmd == "click":
         text = str(args.get("text") or "")

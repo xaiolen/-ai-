@@ -491,14 +491,6 @@ class BrowserService:
     def click_xpath(self, xpath: str, index: int = 0) -> Dict[str, Any]:
         return self.call("click_xpath", {"xpath": xpath, "index": index}, timeout=15)
 
-    def geom(self) -> Dict[str, Any]:
-        """当前标签页 WebView2 的屏幕矩形 + 系统 DPI，用于真人鼠标点击换算。"""
-        return self.call("geom", {}, timeout=8)
-
-    def probe(self, text: str = "", selector: str = "", index: int = 0) -> Dict[str, Any]:
-        """只找目标不点击：返回它在视口里的 CSS 坐标和视口尺寸（会先滚到视野中间）。"""
-        return self.call("probe", {"text": text, "selector": selector, "index": index}, timeout=12)
-
     def input_xpath(self, xpath: str, value: str, clear: bool = True,
                     submit: bool = False) -> Dict[str, Any]:
         return self.call("input_xpath", {"xpath": xpath, "value": value,
