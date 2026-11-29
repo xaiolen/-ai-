@@ -1,11 +1,14 @@
-# 小莹AI 运行资源引导器：安装包瘦身后，首次启动用它把大件从公开仓库拉下来。
+﻿# Xiaoying runtime bootstrapper.
+# The installer no longer bundles multi-GB runtime assets; the first launch pulls them
+# from the public asset repo described by manifest.json.
 #
-# 用法：
+# Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bootstrap_runtime.ps1 -Package py
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bootstrap_runtime.ps1 -Package all
+#   ... -Proxy http://127.0.0.1:7890
 #
-# 只依赖 Windows 自带组件（curl / .NET / Expand-Archive），不做任何系统改动。
-# 全程可断点续传；校验 sha256 通过才解包，失败自动换镜像重试。
+# Only uses components shipped with Windows (curl.exe / .NET / Expand-Archive).
+# Resumable; a package is only unpacked after its sha256 matches.
 
 param(
     [string]$Package = "py",
@@ -21,14 +24,14 @@ if (-not $Root) {
     $Root = Split-Path -Parent $PSScriptRoot
 }
 Set-Location $Root
-Write-Host "目标目录: $Root"
+Write-Host "[bootstrap] target dir: $Root"
 
 $dl = Join-Path $Root "runtime\_dl"
 New-Item -ItemType Directory -Force -Path $dl | Out-Null
 $meta = Join-Path $Root "runtime\_meta"
 New-Item -ItemType Directory -Force -Path $meta | Out-Null
 
-# ---- 清单：直连失败自动换镜像 ----
+# ---- manifest: direct first, then mirrors ----
 $manifestUrls = @(
     "https://raw.githubusercontent.com/$Repo/$Branch/manifest.json",
     "https://cdn.jsdelivr.net/gh/$Repo@$Branch/manifest.json",
@@ -39,7 +42,7 @@ $manifestUrls = @(
 $manifest = $null
 foreach ($u in $manifestUrls) {
     try {
-        Write-Host "读取清单: $u"
+        Write-Host "[bootstrap] reading manifest: $u"
         $tmp = Join-Path $dl "manifest.json"
         & curl.exe -L --fail --silent --show-error --connect-timeout 15 -o $tmp $u 2>$null
         if ($LASTEXITCODE -eq 0 -and (Test-Path $tmp)) {
@@ -49,84 +52,123 @@ foreach ($u in $manifestUrls) {
     } catch { }
 }
 if (-not $manifest -or -not $manifest.packages) {
-    Write-Host "清单读取失败，请检查网络（可用 -Proxy http://127.0.0.1:7890）。"
+    Write-Host "[bootstrap] manifest unavailable, check network (or pass -Proxy http://127.0.0.1:7890)."
     exit 1
 }
-Write-Host "清单版本: $($manifest.version)  发布标签: $($manifest.release_tag)"
+Write-Host "[bootstrap] manifest version $($manifest.version), release tag $($manifest.release_tag)"
 
 $tag = $manifest.release_tag
-$mirrorPrefixes = @("", "https://ghproxy.net/", "https://ghfast.top/")
-
-function Get-Asset($name, $dest) {
-    foreach ($prefix in $mirrorPrefixes) {
-        $url = $prefix + "https://github.com/$Repo/releases/download/$tag/$name"
-        $curlArgs = @("-L", "--fail", "--retry", "3", "--retry-delay", "3", "-C", "-", "-o", $dest, $url)
-        if ($Proxy) { $curlArgs = @("-x", $Proxy) + $curlArgs }
-        Write-Host "  下载 $name  $(if($prefix){"via $prefix"}else{"直连"})"
-        & curl.exe @curlArgs
-        if ($LASTEXITCODE -eq 0 -and (Test-Path $dest)) {
-            return $true
-        }
-    }
-    return $false
-}
+$mirrorPrefixes = @("", "https://ghproxy.net/", "https://gh-proxy.com/", "https://ghfast.top/")
 
 function Get-Sha256($path) {
     return (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLower()
 }
 
+function Get-Asset($name, $dest, $expectBytes) {
+    foreach ($prefix in $mirrorPrefixes) {
+        $url = $prefix + "https://github.com/$Repo/releases/download/$tag/$name"
+        $curlArgs = @("-L", "--fail", "--retry", "3", "--retry-delay", "3", "-C", "-", "-o", $dest, $url)
+        if ($Proxy) { $curlArgs = @("-x", $Proxy) + $curlArgs }
+        if ($prefix) { Write-Host "[bootstrap]   downloading $name via $prefix" }
+        else { Write-Host "[bootstrap]   downloading $name (direct)" }
+        & curl.exe @curlArgs
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $dest)) {
+            if (-not $expectBytes -or (Get-Item $dest).Length -eq $expectBytes) { return $true }
+            Write-Host "[bootstrap]   size mismatch, retry"
+        }
+    }
+    return $false
+}
+
+# ---- resolve requested packages ----
 $targets = @()
 if ($Package -eq "all") {
-    $targets = $manifest.packages
+    foreach ($p in $manifest.packages) { $targets += $p }
 } else {
-    foreach ($p in $Package.Split(",")) {
-        $id = $p.Trim()
-        $hit = $manifest.packages | Where-Object { $_.id -eq $id }
-        if ($hit) { $targets += $hit } else { Write-Host "清单里没有包: $id" }
+    foreach ($name in $Package.Split(",")) {
+        $id = $name.Trim()
+        foreach ($p in $manifest.packages) {
+            if ([string]$p.id -eq $id) { $targets += $p }
+        }
     }
+}
+if ($targets.Count -eq 0) {
+    Write-Host "[bootstrap] nothing to do for: $Package"
+    exit 1
+}
+
+# ---- existing state (read without -AsHashtable, PowerShell 5.1 compatible) ----
+$statePath = Join-Path $meta "assets_state.json"
+$packagesState = @{}
+if (Test-Path $statePath) {
+    try {
+        $old = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($old.packages) {
+            foreach ($prop in $old.packages.PSObject.Properties) {
+                $packagesState[$prop.Name] = $prop.Value
+            }
+        }
+    } catch { $packagesState = @{} }
 }
 
 $failed = 0
 foreach ($pkg in $targets) {
-    $id = $pkg.id
+    $id = [string]$pkg.id
     $sizeMB = [math]::Round($pkg.zip_bytes / 1MB, 1)
-    Write-Host "== 资源包 $id ($sizeMB MB, $($pkg.parts.Count) 块) -> $($pkg.target)"
+    Write-Host "[bootstrap] == package $id ($sizeMB MB, $($pkg.parts.Count) part(s)) -> $($pkg.target)"
+
+    # skip when already installed: recorded sha matches, or target dir already has the expected volume
+    $rec = $packagesState[$id]
+    if ($rec -and [string]$rec.zip_sha256 -eq [string]$pkg.zip_sha256) {
+        Write-Host "[bootstrap]   already installed (state match), skip"
+        continue
+    }
+    $targetPath = Join-Path $Root ([string]$pkg.target)
+    if (Test-Path $targetPath) {
+        $have = (Get-ChildItem $targetPath -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+        if ($have -and $have -ge $pkg.zip_bytes) {
+            Write-Host "[bootstrap]   already installed (folder size), skip"
+            $packagesState[$id] = @{ zip_sha256 = [string]$pkg.zip_sha256; adopted = $true; at = (Get-Date -Format "yyyy-MM-dd HH:mm:ss") }
+            continue
+        }
+    }
 
     $partFiles = @()
     $i = 0
     $okAll = $true
     foreach ($part in $pkg.parts) {
         $i++
-        $dest = Join-Path $dl ("$id.part{0:D3}" -f $i)
+        $dest = Join-Path $dl ("{0}.part{1:D3}" -f $id, $i)
         $partFiles += $dest
         if ((Test-Path $dest) -and ((Get-Item $dest).Length -eq $part.size)) {
-            Write-Host "  第 $i/$($pkg.parts.Count) 块已存在"
-        } else {
-            if (-not (Get-Asset -name $part.name -dest $dest)) {
-                Write-Host "  第 $i 块下载失败"
-                $okAll = $false
-                break
-            }
+            Write-Host "[bootstrap]   part $i/$($pkg.parts.Count) already present"
+        } elseif (-not (Get-Asset $part.name $dest $part.size)) {
+            Write-Host "[bootstrap]   part $i download failed"
+            $okAll = $false
+            break
         }
         if ($part.sha256) {
-            $h = Get-Sha256 $dest
-            if ($h -ne $part.sha256) {
-                Write-Host "  第 $i 块校验不符，删除重下"
+            if ((Get-Sha256 $dest) -ne $part.sha256) {
+                Write-Host "[bootstrap]   part $i checksum mismatch, will retry next run"
                 Remove-Item $dest -Force -ErrorAction SilentlyContinue
                 $okAll = $false
                 break
             }
         }
+        if ((Get-Item $dest).Length -ne $part.size) {
+            Write-Host "[bootstrap]   part $i size mismatch"
+            $okAll = $false
+            break
+        }
     }
     if (-not $okAll) { $failed++; continue }
 
-    # 拼接
     $whole = Join-Path $dl "$id.zip"
     if ((Test-Path $whole) -and ((Get-Item $whole).Length -ne $pkg.zip_bytes)) {
         Remove-Item $whole -Force
     }
     if (-not (Test-Path $whole)) {
-        Write-Host "  合并分块..."
+        Write-Host "[bootstrap]   merging parts"
         $out = [System.IO.File]::Create($whole)
         try {
             foreach ($pf in $partFiles) {
@@ -137,21 +179,20 @@ foreach ($pkg in $targets) {
     }
 
     if ($pkg.zip_sha256) {
-        $h = Get-Sha256 $whole
-        if ($h -ne $pkg.zip_sha256) {
-            Write-Host "  整体校验失败，删除后重试"
+        if ((Get-Sha256 $whole) -ne $pkg.zip_sha256) {
+            Write-Host "[bootstrap]   archive checksum mismatch, removed"
             Remove-Item $whole -Force
             $failed++
             continue
         }
-        Write-Host "  校验通过"
+        Write-Host "[bootstrap]   checksum ok"
     }
 
-    Write-Host "  解压到 $Root"
+    Write-Host "[bootstrap]   extracting to $Root"
     try {
         Expand-Archive -Path $whole -DestinationPath $Root -Force
     } catch {
-        Write-Host "  解压失败: $($_.Exception.Message)"
+        Write-Host "[bootstrap]   extract failed: $($_.Exception.Message)"
         $failed++
         continue
     }
@@ -159,20 +200,15 @@ foreach ($pkg in $targets) {
     Remove-Item $whole -Force -ErrorAction SilentlyContinue
     foreach ($pf in $partFiles) { Remove-Item $pf -Force -ErrorAction SilentlyContinue }
 
-    $statePath = Join-Path $meta "assets_state.json"
-    $state = @{}
-    if (Test-Path $statePath) {
-        try { $state = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable } catch { $state = @{} }
-    }
-    if (-not $state.packages) { $state.packages = @{} }
-    $state.packages[$id] = @{ zip_sha256 = $pkg.zip_sha256; at = (Get-Date -Format "yyyy-MM-dd HH:mm:ss") }
-    $state | ConvertTo-Json -Depth 6 | Out-File -FilePath $statePath -Encoding UTF8
-    Write-Host "  $id 完成"
+    $packagesState[$id] = @{ zip_sha256 = [string]$pkg.zip_sha256; at = (Get-Date -Format "yyyy-MM-dd HH:mm:ss") }
+    Write-Host "[bootstrap]   $id done"
 }
 
+@{ packages = $packagesState } | ConvertTo-Json -Depth 6 | Out-File -FilePath $statePath -Encoding UTF8
+
 if ($failed -gt 0) {
-    Write-Host "有 $failed 个包未完成，可重跑本脚本继续。"
+    Write-Host "[bootstrap] $failed package(s) incomplete, rerun this script to continue."
     exit 1
 }
-Write-Host "全部完成。"
+Write-Host "[bootstrap] all done."
 exit 0
