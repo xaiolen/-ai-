@@ -1,4 +1,4 @@
-; 小莹AI v3.23.1 独立修复补丁：把「运行资源外置 + 自动取回」改造装进已有安装
+﻿; 小莹AI v3.23.1 独立修复补丁：把「运行资源外置 + 自动取回」改造装进已有安装
 ; 只覆盖改动文件，不动运行时资源、不动登录态、不动数据库；老机器补完即用，不会重新下载已存在的资源。
 #define MyAppName "小莹智能工作台 修复补丁"
 #define MyAppVersion "3.23.1"
@@ -33,6 +33,7 @@ Source: "D:\_xy_stage\run.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "D:\_xy_stage\scripts\bootstrap_runtime.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "D:\_xy_stage\xiaoying\remote_assets.py"; DestDir: "{app}\xiaoying"; Flags: ignoreversion
 Source: "D:\_xy_stage\xiaoying\config.py"; DestDir: "{app}\xiaoying"; Flags: ignoreversion
+Source: "D:\_xy_stage\scripts\uninstall_options.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\启动.bat"; Description: "补丁装好了，立即启动小莹"; Flags: postinstall nowait skipifsilent shellexec unchecked

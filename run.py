@@ -113,11 +113,11 @@ _RESOURCE_IDS = ("py", "models", "ollama", "ollama_models", "webview2", "playwri
 
 
 def ensure_runtime_assets() -> None:
-    """安装包不再内置几 GB 运行资源，缺的在这里按清单从公开仓库补齐。
+    """启动时自动体检：缺的运行资源直接从仓库补齐，不再询问。
 
     - 全部就绪 → 直接返回，不联网；
-    - 有缺失 → 先问你，同意后边下边显示进度；
-    - 你拒绝或下载失败 → 照常启动，界面里会提示缺哪些能力；
+    - 有缺失 → 立刻开始下载，只弹一个进度窗（全自动，无需点确认）；
+    - 下载失败 → 照常启动，界面里会提示缺哪些能力，之后可用「补取运行资源」重试；
     - 任何异常都吞掉，绝不让资源检查拖垮启动。
     """
     try:
@@ -133,33 +133,25 @@ def ensure_runtime_assets() -> None:
         names = "、".join(str(p.get("id")) for p in miss)
 
         import tkinter as tk
-        from tkinter import messagebox
-        probe = tk.Tk()
-        probe.withdraw()
-        ok = messagebox.askyesno(
-            "小莹 AI · 首次准备运行资源",
-            f"这台电脑还缺这些运行资源：{names}\n"
-            f"合计约 {need}，需要从仓库下载一次，之后一直存在本机。\n\n"
-            "现在下载吗？（选“否”会先启动，但 Ollama、模型、内置浏览器等能力不可用）",
-        )
-        probe.destroy()
-        if not ok:
-            return
-
         import queue as _q
         import threading as _t
         win = tk.Tk()
-        win.title("小莹 AI · 下载运行资源")
-        win.geometry("520x160")
+        win.title("小莹 AI · 自动准备运行资源")
+        win.geometry("560x212")
         win.configure(bg="#ffffff")
         win.attributes("-topmost", True)
-        tk.Label(win, text=f"正在准备 {names}", bg="#ffffff",
+        tk.Label(win, text=f"首次运行，正在自动准备 {names}", bg="#ffffff",
                  font=("Microsoft YaHei UI", 11), anchor="w").pack(fill="x", padx=16, pady=(14, 2))
+        tk.Label(win, text=f"合计约 {need}，下载一次后长期保存在本机，下次启动不再重复下载。",
+                 bg="#ffffff", fg="#666666", anchor="w").pack(fill="x", padx=16)
         from tkinter import ttk
         bar = ttk.Progressbar(win, orient="horizontal", mode="determinate")
-        bar.pack(fill="x", padx=16, pady=8)
+        bar.pack(fill="x", padx=16, pady=10)
         tip = tk.Label(win, text="准备开始…", bg="#ffffff", fg="#444444", anchor="w")
         tip.pack(fill="x", padx=16)
+        tk.Label(win, text="体积较大，可关闭本窗口先进入程序，下载会在后台继续（下次启动断点续传）。",
+                 bg="#ffffff", fg="#999999", anchor="w",
+                 font=("Microsoft YaHei UI", 9)).pack(fill="x", padx=16, pady=(6, 10))
 
         events = _q.Queue()
 
@@ -173,7 +165,24 @@ def ensure_runtime_assets() -> None:
 
         _t.Thread(target=worker, daemon=True).start()
 
+        state = {"closed": False}
+
+        def on_close():
+            # 关掉进度窗＝先启动程序，下载在后台继续（下次启动会断点续传）
+            state["closed"] = True
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        try:
+            win.protocol("WM_DELETE_WINDOW", on_close)
+        except Exception:
+            pass
+
         def pump():
+            if state["closed"]:
+                return
             try:
                 while True:
                     kind, payload = events.get_nowait()
@@ -188,20 +197,26 @@ def ensure_runtime_assets() -> None:
                     else:
                         failed = (payload or {}).get("failed") or []
                         if failed:
-                            tip.config(text="部分资源没下成功，可稍后在「运行资源」里重试")
+                            tip.config(text="部分资源没下成功，稍后可用「补取运行资源」重试")
                             win.update_idletasks()
-                            win.after(4000, win.destroy)
+                            win.after(4000, on_close)
                         else:
                             tip.config(text="全部就绪，正在启动…")
                             win.update_idletasks()
-                            win.after(1200, win.destroy)
+                            win.after(1200, on_close)
                         return
             except _q.Empty:
                 pass
-            win.after(400, pump)
+            try:
+                win.after(400, pump)
+            except Exception:
+                pass
 
-        win.after(400, pump)
-        win.mainloop()
+        try:
+            win.after(400, pump)
+            win.mainloop()
+        finally:
+            state["closed"] = True
     except Exception:
         pass
 
