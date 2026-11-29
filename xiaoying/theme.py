@@ -1,35 +1,35 @@
 # -*- coding: utf-8 -*-
-"""浅色（纯白底）主题：纯白背景、浅灰面板、深灰文字，品牌靛蓝保留作强调，Windows / macOS / Linux 同一套配色。
+"""磨砂玻璃主题（冷灰蓝）：slate 底色托浅玻璃面板，细亮边框、深色文字，品牌蓝绿保留作强调。
 
-工作台、半自动选品、利润测算、流程自动化共用这套 C；
-浏览器原生壳和 HTML 首页另有自己的定义，保持同一套冷蓝。
+电商大屏首页（主工作台）另有深青蓝大屏配色，不走这套；
+选品、商品库、利润、流量、流程自动化、对话浮窗与浏览器壳共用这套 C。
 """
 from __future__ import annotations
 
 import tkinter.font as tkfont
 
 C = {
-    # 浅色（纯白底）主题：主背景纯白，面板浅灰，文字深灰，品牌蓝保留作强调。
-    "bg": "#FFFFFF",
-    "panel": "#F5F7FB",
-    "panel2": "#EAEFF7",
-    "line": "#D6DEEC",
-    "text": "#1E2536",
-    "sub": "#5C6B86",
-    "accent": "#3E5C9E",
-    "accent2": "#2E4A82",
-    "ok": "#16A34A",
-    "warn": "#D97706",
-    "err": "#DC2626",
-    "ai": "#3E5C9E",
-    "danger_bg": "#FDECEC",
-    "danger_fg": "#DC2626",
-    "log_bg": "#F2F5FA",
-    "log_fg": "#3A475E",
-    "shadow": "#D9DEE8",
-    "border": "#C2CEE0",
-    "hover": "#DCE6F5",
-    "nav": "#1E2536",
+    # 玻璃风：中冷灰蓝作底，面板是更浅的磨砂玻璃，内凹输入框再深一档，文字保持高对比。
+    "bg": "#5E7077",
+    "panel": "#D9E4E7",
+    "panel2": "#C6D5D9",
+    "line": "#AEBFC6",
+    "text": "#18262D",
+    "sub": "#3E535B",
+    "accent": "#2E6E84",
+    "accent2": "#245868",
+    "ok": "#168A4A",
+    "warn": "#B97312",
+    "err": "#C23A3A",
+    "ai": "#2E6E84",
+    "danger_bg": "#F6DADA",
+    "danger_fg": "#C23A3A",
+    "log_bg": "#D3E0E4",
+    "log_fg": "#2E424A",
+    "shadow": "#9FB6BD",
+    "border": "#9FB6BD",
+    "hover": "#CDDDE1",
+    "nav": "#18262D",
 }
 
 

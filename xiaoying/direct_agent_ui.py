@@ -25,12 +25,12 @@ from .agent import Xiaoying
 from .ops import Ctx
 
 FAM = "Microsoft YaHei UI"
-BG = "#F4F6FA"
-CARD = "#FFFFFF"
-TEXT = "#101828"
-SUB = "#667085"
-MUTED = "#98A2B3"
-DARK = "#0B1220"
+BG = "#C6D5D9"
+CARD = "#D9E4E7"
+TEXT = "#18262D"
+SUB = "#3E535B"
+MUTED = "#5A7078"
+DARK = "#245868"
 
 
 def _has(text: str, *words: str) -> bool:
@@ -434,7 +434,7 @@ class DirectAgentWindow(tk.Toplevel):
                  font=(FAM, 18, "bold")).pack(side="left", padx=(24, 8), pady=(18, 0), anchor="n")
         tk.Label(top, text="一句话，直接看屏幕 / 操作界面 / 生成文件", bg=CARD, fg=SUB,
                  font=(FAM, 10)).pack(side="left", pady=(25, 0), anchor="n")
-        tk.Label(top, text="截图只在内存，不落盘", bg=CARD, fg="#067647",
+        tk.Label(top, text="截图只在内存，不落盘", bg=CARD, fg="#168A4A",
                  font=(FAM, 9, "bold")).pack(side="right", padx=24, pady=(20, 0), anchor="n")
 
         chips = tk.Frame(self, bg=BG)
@@ -448,32 +448,32 @@ class DirectAgentWindow(tk.Toplevel):
         ]
         for label, cmd in examples:
             b = tk.Button(chips, text=label, command=lambda c=cmd: self._fill(c),
-                          bg="#FFFFFF", fg="#344054", relief="flat", bd=0,
+                          bg=CARD, fg=SUB, relief="flat", bd=0,
                           font=(FAM, 9), padx=10, pady=5, cursor="hand2",
-                          activebackground="#EEF2F6")
+                          activebackground=BG)
             b.pack(side="left", padx=(0, 8))
 
         body = tk.Frame(self, bg=BG)
         # 先建控件、最后 pack：保证输入区固定在底部，不被日志区挤掉
-        self.log = tk.Text(body, bg="#FFFFFF", fg="#344054", relief="flat", bd=0,
+        self.log = tk.Text(body, bg=CARD, fg=SUB, relief="flat", bd=0,
                            font=(FAM, 10), wrap="word", padx=16, pady=12,
                            state="disabled", spacing1=3, spacing3=3)
         self.log.pack(fill="both", expand=True)
-        self.log.tag_configure("step", foreground="#175CD3", font=(FAM, 10, "bold"))
-        self.log.tag_configure("ok", foreground="#067647", font=(FAM, 10, "bold"))
-        self.log.tag_configure("warn", foreground="#B54708")
-        self.log.tag_configure("error", foreground="#B42318")
-        self.log.tag_configure("ai", foreground="#6941C6")
-        self.log.tag_configure("info", foreground="#475467")
+        self.log.tag_configure("step", foreground="#2E6E84", font=(FAM, 10, "bold"))
+        self.log.tag_configure("ok", foreground="#168A4A", font=(FAM, 10, "bold"))
+        self.log.tag_configure("warn", foreground="#B97312")
+        self.log.tag_configure("error", foreground="#C23A3A")
+        self.log.tag_configure("ai", foreground="#2E6E84")
+        self.log.tag_configure("info", foreground=SUB)
 
-        self.result = tk.Frame(body, bg="#FFFFFF")
+        self.result = tk.Frame(body, bg=CARD)
         self.result.pack(fill="x", pady=(6, 0))
 
         bottom = tk.Frame(self, bg=BG)
         bottom.pack(side="bottom", fill="x", padx=20, pady=(0, 16))
-        self.entry = tk.Text(bottom, height=3, bg="#FFFFFF", fg=TEXT, relief="flat", bd=0,
+        self.entry = tk.Text(bottom, height=3, bg="#C6D5D9", fg=TEXT, relief="flat", bd=0,
                              font=(FAM, 10), wrap="word", padx=12, pady=10,
-                             insertbackground=DARK)
+                             insertbackground=TEXT)
         self.entry.pack(side="left", fill="both", expand=True)
         self.entry.bind("<Control-Return>", lambda e: (self._start(), "break")[1])
         self.entry.insert("1.0", "查抖音热榜前 20 条")
@@ -484,9 +484,9 @@ class DirectAgentWindow(tk.Toplevel):
                                  font=(FAM, 10, "bold"), padx=18, pady=12, cursor="hand2")
         self.btn_run.pack(fill="x")
         self.btn_stop = tk.Button(side, text="停止", command=self._stop,
-                                  bg="#FFFFFF", fg="#344054", relief="flat", bd=0,
+                                  bg=CARD, fg=SUB, relief="flat", bd=0,
                                   font=(FAM, 9), padx=18, pady=6, cursor="hand2",
-                                  highlightthickness=1, highlightbackground="#D0D5DD")
+                                  highlightthickness=1, highlightbackground="#AEBFC6")
         self.btn_stop.pack(fill="x", pady=(6, 0))
         self.status = tk.Label(self, text="就绪", bg=BG, fg=MUTED, font=(FAM, 9), anchor="w")
         self.status.pack(side="bottom", fill="x", padx=24, pady=(0, 8))
@@ -507,8 +507,8 @@ class DirectAgentWindow(tk.Toplevel):
         self.abort.clear()
         self._clear_result()
         self._log("你：" + text, "step")
-        self.status.configure(text="执行中…", fg="#175CD3")
-        self.btn_run.configure(state="disabled", bg="#98A2B3")
+        self.status.configure(text="执行中…", fg="#2E6E84")
+        self.btn_run.configure(state="disabled", bg="#9FB6BD")
         router = DirectRouter(self.app, self._emit_thread, self._confirm_from_thread, self.abort)
         self.worker = threading.Thread(target=self._run_worker, args=(router, text), daemon=True)
         self.worker.start()
@@ -522,7 +522,7 @@ class DirectAgentWindow(tk.Toplevel):
 
     def _stop(self):
         self.abort.set()
-        self.status.configure(text="已请求停止", fg="#B54708")
+        self.status.configure(text="已请求停止", fg="#B97312")
         self._log("已请求停止；当前动作执行完后退出。", "warn")
 
     # ------------------------------------------------------------ 线程通信
@@ -565,7 +565,7 @@ class DirectAgentWindow(tk.Toplevel):
     def _finish(self, r: Dict[str, Any]):
         self.btn_run.configure(state="normal", bg=DARK)
         ok = bool(r.get("ok"))
-        self.status.configure(text="完成" if ok else "未完成", fg="#067647" if ok else "#B42318")
+        self.status.configure(text="完成" if ok else "未完成", fg="#168A4A" if ok else "#C23A3A")
         self._log(("完成：" if ok else "未完成：") + str(r.get("message") or ""), "ok" if ok else "error")
         files = [p for p in (r.get("files") or []) if p]
         if files:
@@ -580,20 +580,20 @@ class DirectAgentWindow(tk.Toplevel):
 
     def _show_files(self, files: list[str]):
         self._last_files = files
-        head = tk.Frame(self.result, bg="#FFFFFF")
+        head = tk.Frame(self.result, bg=CARD)
         head.pack(fill="x", padx=12, pady=(10, 4))
-        tk.Label(head, text="生成文件", bg="#FFFFFF", fg=TEXT,
+        tk.Label(head, text="生成文件", bg=CARD, fg=TEXT,
                  font=(FAM, 10, "bold")).pack(side="left")
         tk.Button(head, text="打开输出目录", command=lambda: office_skill.open_path(str(office_skill.OUT_DIR)),
-                  bg="#F2F4F7", fg="#344054", relief="flat", bd=0, font=(FAM, 9),
+                  bg=BG, fg=SUB, relief="flat", bd=0, font=(FAM, 9),
                   padx=10, pady=3, cursor="hand2").pack(side="right")
         for p in files:
-            row = tk.Frame(self.result, bg="#FFFFFF")
+            row = tk.Frame(self.result, bg=CARD)
             row.pack(fill="x", padx=12, pady=2)
-            tk.Label(row, text=p, bg="#FFFFFF", fg="#475467", font=(FAM, 9),
+            tk.Label(row, text=p, bg=CARD, fg=SUB, font=(FAM, 9),
                      anchor="w").pack(side="left", fill="x", expand=True)
             tk.Button(row, text="打开", command=lambda x=p: office_skill.open_path(x),
-                      bg="#FFFFFF", fg="#175CD3", relief="flat", bd=0, font=(FAM, 9, "bold"),
+                      bg=CARD, fg="#2E6E84", relief="flat", bd=0, font=(FAM, 9, "bold"),
                       padx=8, cursor="hand2").pack(side="right")
 
 

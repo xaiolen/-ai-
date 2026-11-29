@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from PIL import Image, ImageTk
 
-from . import theme, __version__
+from . import theme, glass, __version__
 from .cosmic_ui import AuroraStrip, CosmicFlow
 from . import model_eval
 from .agent import Xiaoying
@@ -328,17 +328,17 @@ class App(tk.Tk):
         try:
             sp = tk.Toplevel(self)
             sp.overrideredirect(True)
-            sp.configure(bg="#FFFFFF")
+            sp.configure(bg=theme.C["panel"])
             w, h = 420, 150
             x = max(0, (self.winfo_screenwidth() - w) // 2)
             y = max(0, (self.winfo_screenheight() - h) // 3)
             sp.geometry(f"{w}x{h}+{x}+{y}")
             tk.Frame(sp, bg=theme.C["accent"], height=4).pack(fill="x")
-            tk.Label(sp, text="小莹正在启动", bg="#FFFFFF", fg=theme.C["text"],
+            tk.Label(sp, text="小莹正在启动", bg=theme.C["panel"], fg=theme.C["text"],
                      font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=24, pady=(18, 2))
-            tk.Label(sp, text="正在准备工作台、流程自动化与本地模型服务…", bg="#FFFFFF", fg=theme.C["sub"],
+            tk.Label(sp, text="正在准备工作台、流程自动化与本地模型服务…", bg=theme.C["panel"], fg=theme.C["sub"],
                      font=("Microsoft YaHei UI", 9)).pack(anchor="w", padx=24)
-            tk.Label(sp, text="小莹  ·  智能自动化", bg="#FFFFFF", fg="#475467",
+            tk.Label(sp, text="小莹  ·  智能自动化", bg=theme.C["panel"], fg=theme.C["sub"],
                      font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=24, pady=(14, 0))
             sp.attributes("-topmost", True)
             sp.update()
@@ -763,29 +763,17 @@ class App(tk.Tk):
                arrowcolor=[("active", C["text"])])
 
     def _btn(self, parent, text, cmd, kind="normal", width=None, small=False):
+        """玻璃按钮：真实渲染的材质图（上亮边 / 下暗边 / 外投影），按下会下沉 1px。"""
         C = theme.C
-        colors = {
-            "normal": (C["panel2"], C["text"]),
-            "ghost": (C["panel"], C["sub"]),
-            "back": (C["panel"], C["accent"]),
-            "dark": (C["nav"], "#ffffff"),
-            "primary": (C["nav"], "#ffffff"),
-            "ai": (C["accent2"], "#ffffff"),
-            "danger": (C["danger_bg"], C["danger_fg"]),
-        }
-        bg, fg = colors.get(kind, colors["normal"])
-        b = tk.Button(parent, text=text, command=cmd, bg=bg, fg=fg, relief="flat", bd=0,
-                      activebackground=C["hover"] if kind == "back" else (
-                          C["accent"] if kind != "danger" else C["danger_fg"]),
-                      activeforeground=C["accent"] if kind == "back" else "#fff",
-                      cursor="hand2",
-                      font=(self.th["family"], 10 if small else 11),
-                      padx=12 if small else 16, pady=6 if small else 8,
-                      highlightthickness=1 if kind == "back" else 0,
-                      highlightbackground=C["border"] if kind == "back" else C["panel"],
-                      highlightcolor=C["accent"] if kind == "back" else C["panel"])
-        if width:
-            b.configure(width=width)
+        k2 = {"normal": "glass", "ghost": "glass", "back": "glass",
+              "dark": "dark", "primary": "primary", "ai": "primary",
+              "danger": "danger"}.get(kind, "glass")
+        b = glass.GlassButton(
+            parent, text=text, command=cmd, kind=k2,
+            font=(self.th["family"], 10 if small else 11, "bold" if k2 in ("primary", "dark") else "normal"),
+            padx=11 if small else 15, pady=5 if small else 7,
+            fg=("#C23A3A" if kind == "danger" else (C["accent"] if kind == "back" else None)),
+        )
         return b
 
     # ------------------------------------------------------------ 主框架
@@ -2900,6 +2888,8 @@ class App(tk.Tk):
             self.float_chat = FloatingChat(self)
             return self.float_chat
         except Exception as e:
+            from . import app_log
+            app_log.record("error", "悬浮对话框", e)
             messagebox.showerror("小莹对话框", f"打开失败：{e}", parent=self)
             return None
 

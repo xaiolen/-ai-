@@ -13,12 +13,12 @@ import random
 import tkinter as tk
 
 # 配色（贴小莹浅色主题，品牌蓝头发 + 青色点缀）
-HAIR = "#3E5C9E"
-HAIR_DK = "#2E4A82"
+HAIR = "#245868"
+HAIR_DK = "#183944"
 SKIN = "#FFE9DE"
 SKIN_SH = "#F7D7C9"
 DRESS = "#FFFFFF"
-DRESS_SH = "#DCE7F5"
+DRESS_SH = "#C6D5D9"
 EYE = "#1E2536"
 BLUSH = "#FFC2D1"
 BLUSH_SOFT = "#FFD9E2"

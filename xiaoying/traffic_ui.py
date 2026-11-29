@@ -95,7 +95,7 @@ class TrafficPage(tk.Frame):
         bar = tk.Frame(self, bg=C["bg"])
         bar.pack(fill="x", padx=18, pady=(0, 12))
         tk.Button(bar, text="连接 TK 卖家后台", command=self._open_seller_center, bd=0,
-                  bg="#0B1220", fg="#ffffff", activebackground=C["accent2"],
+                  bg="#245868", fg="#ffffff", activebackground=C["accent2"],
                   font=_font(10, "bold"), padx=16, pady=8, cursor="hand2").pack(side="left")
 
     def _open_seller_center(self) -> None:

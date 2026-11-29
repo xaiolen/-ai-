@@ -1,8 +1,8 @@
-; 小莹AI 精简安装包（v3.23.8）
+; 小莹AI 精简安装包（v3.23.9）
 ; 体积大的运行资源不随包：便携 Python、Ollama 本体与模型库、WebView2、Playwright、MiniMind 权重
 ; 首次启动由 启动.bat → scripts\bootstrap_runtime.ps1 与 run.py 按清单从公开仓库自动下载
 #define MyAppName "小莹智能工作台"
-#define MyAppVersion "3.23.8"
+#define MyAppVersion "3.23.9"
 #define MyAppPublisher "小莹 AI"
 #define StageDir "D:\_xy_stage"
 
@@ -18,7 +18,7 @@ UsePreviousAppDir=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=D:\_xy_build\安装包
-OutputBaseFilename=小莹AI-安装包-v3.23.8-精简版
+OutputBaseFilename=小莹AI-安装包-v3.23.9-精简版
 SetupIconFile={#StageDir}\assets\icon.ico
 Compression=lzma2/max
 SolidCompression=yes
@@ -27,7 +27,7 @@ DisableProgramGroupPage=yes
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\assets\icon.ico
-VersionInfoVersion=3.23.8.0
+VersionInfoVersion=3.23.9.0
 VersionInfoDescription=小莹智能工作台 精简安装包（运行资源首次启动自动下载）
 VersionInfoProductName={#MyAppName}
 ; 精简包不含大件，无需分卷
@@ -44,7 +44,7 @@ Name: "startupicon"; Description: "开机自动启动小莹（后台常驻）"; 
 ; 只带源码、脚本、界面资源与工具程序。
 ; py / models / Ollama / WebView2 / Playwright 由客户端首次启动按清单拉取；
 ; 本机 config.json、浏览器登录态、数据库、日志、缓存一律不打包，避免把上一台机器的状态带到新机器。
-Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__\*,*.pyc,.gitignore,_build\*"
+Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__\*,*.pyc,.gitignore,_build\*,runtime\*,config.json,*.db,*.sqlite,*.log,*.cookie"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\启动.bat"; IconFilename: "{app}\assets\icon.ico"

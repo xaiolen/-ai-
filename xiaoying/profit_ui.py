@@ -710,7 +710,7 @@ class ProfitPage(tk.Frame):
                 text = f"{self._cur_sym}{text}"
             self.out_vars[key].set(text)
         ok = v.get("status") == "达标"
-        color = "#0F8A5F" if ok else "#C23345"
+        color = "#168A4A" if ok else "#C23A3A"
         for key in ("profit", "margin", "status"):
             try:
                 self.out_labels[key].configure(fg=color)
@@ -719,7 +719,7 @@ class ProfitPage(tk.Frame):
         self.margin_lbl.configure(text=_fmt(v.get("margin", 0.0), "pct"), fg=color)
         gross = v.get("gross", 0.0)
         self.gross_lbl.configure(text=f"{self._cur_sym}{_fmt(gross, 'money')}",
-                                 fg=("#0F8A5F" if gross >= 0 else "#C23345"))
+                                 fg=("#168A4A" if gross >= 0 else "#C23A3A"))
         self.gross_margin_lbl.configure(text="粗毛利率  " + _fmt(v.get("gross_margin", 0.0), "pct"))
         self.status_lbl.configure(text=str(v.get("status", "—")), fg=color)
         self.be_price_lbl.configure(text=f"{self._cur_sym}{_fmt(v.get('be_price', 0.0), 'money')}")
