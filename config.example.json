@@ -1,0 +1,51 @@
+{
+  "_note": "复制本文件为 config.json 后按本机情况填写；config.json 已被 .gitignore 排除，不会上传。云端模型的 api_key 留空，首次在设置页填入。",
+  "active_profile": "B8",
+  "llm": {
+    "provider": "local",
+    "base_url": "http://127.0.0.1:11434/v1",
+    "api_key": "local",
+    "model": "qwen2.5vl:3b",
+    "timeout": 300,
+    "require_api_key": false,
+    "max_image_width": 1024,
+    "models": { "ground": "qwen2.5vl:3b", "vision": "qwen2.5vl:3b", "chat": "qwen2.5vl:3b" }
+  },
+  "ocr": {
+    "enabled": true,
+    "engine": "auto",
+    "lang": "chi_sim+eng",
+    "psm": 11,
+    "tesseract_cmd": "",
+    "rapidocr": { "enabled": true, "max_side": 1024 }
+  },
+  "gateway": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8766,
+    "auto_start": true,
+    "allow_desktop_actions": false,
+    "token_file": "runtime/gateway_token.txt",
+    "max_body_mb": 12
+  },
+  "knowledge": {
+    "enabled": false,
+    "platform": "gitee",
+    "owner": "",
+    "repo": "",
+    "branch": "main",
+    "files": [],
+    "token": "",
+    "top_k": 3,
+    "timeout": 12,
+    "max_chars": 4000
+  },
+  "execution": {
+    "mode": "local",
+    "fallback_local": true,
+    "confirm_high_risk": true,
+    "idempotency": true,
+    "windows": { "enabled": false, "url": "", "token": "", "timeout": 1800 },
+    "github": { "enabled": false, "repo": "", "workflow": "xiaoying-task.yml", "ref": "main", "token": "", "timeout": 1800 }
+  }
+}

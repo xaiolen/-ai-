@@ -1,0 +1,73 @@
+{
+  "$schema": "opencore/workflow/v1",
+  "name": "选品-FastMoss-API",
+  "version": "1.0",
+  "updatedAt": "2026-11-24T12:15:00",
+  "steps": [
+    {
+      "id": "a1",
+      "type": "log",
+      "name": "开始 API 选品",
+      "params": {
+        "message": "开始 FastMoss API 选品：走官方 product/v1/search，不依赖网页表格"
+      },
+      "enabled": true
+    },
+    {
+      "id": "a2",
+      "type": "fastmoss_api_status",
+      "name": "检查 API Key",
+      "params": {},
+      "enabled": true
+    },
+    {
+      "id": "a3",
+      "type": "fastmoss_api_search",
+      "name": "API 搜索马来西亚车载支架",
+      "params": {
+        "keywords": "car phone holder",
+        "region": "MY",
+        "pagesize": "30",
+        "page": "1",
+        "orderby": "day7_units_sold",
+        "save_to": "products",
+        "csv": "fastmoss_api_products.csv"
+      },
+      "enabled": true
+    },
+    {
+      "id": "a4",
+      "type": "product_clean",
+      "name": "整理第三方商品数据",
+      "params": {
+        "source": "products",
+        "platform": "FastMoss",
+        "market": "MY",
+        "commission_min": "0",
+        "price_min": "0",
+        "price_max": "0",
+        "sales7_min": "0",
+        "gmv7_min": "0",
+        "sort_by": "近7天GMV",
+        "top": "0",
+        "output": "runtime/fastmoss_api_products_clean.csv",
+        "save_to": "products_clean"
+      },
+      "enabled": true
+    },
+    {
+      "id": "a5",
+      "type": "log",
+      "name": "完成提示",
+      "params": {
+        "message": "API 选品完成：原始数据在 products，整理结果在 products_clean，CSV 在 runtime 目录"
+      },
+      "enabled": true
+    }
+  ],
+  "meta": {
+    "engine": "FastMoss OpenAPI",
+    "orchestrator": "OpenCore",
+    "note": "首次使用前，在浏览器 FastMoss API 控制台保存 client_secret"
+  }
+}

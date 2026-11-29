@@ -1,0 +1,14 @@
+{
+  "name": "FastMoss-销量榜第一名.json",
+  "steps": [
+    {
+      "id": "fm_top1_table",
+      "type": "table_from_json",
+      "name": "载入 FastMoss 销量榜第一名",
+      "params": {
+        "path": "runtime/fastmoss_top1.json"
+      },
+      "enabled": true
+    }
+  ]
+}

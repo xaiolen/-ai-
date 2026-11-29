@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>新标签页</title>
+<style>
+  :root{
+    --bg:#070313;
+    --bg2:#150a2e;
+    --card:rgba(20,12,44,.72);
+    --card2:rgba(28,18,56,.82);
+    --line:#33255c;
+    --line2:#4b3780;
+    --text:#f5f1ff;
+    --sub:#b9a9e8;
+    --dim:#8f82bb;
+    --accent:#8b5cf6;
+    --accent2:#6d28d9;
+    --cyan:#22d3ee;
+    --shadow:0 18px 50px rgba(0,0,0,.32);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:
+      radial-gradient(900px 500px at 78% -14%, rgba(124,58,237,.24) 0%, rgba(124,58,237,0) 68%),
+      radial-gradient(760px 480px at 18% 112%, rgba(34,211,238,.12) 0%, rgba(34,211,238,0) 70%),
+      linear-gradient(160deg, var(--bg) 0%, var(--bg2) 58%, #09051a 100%);
+    color:var(--text);
+    font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;
+    font-size:14px;
+    overflow:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+  /* 会缓慢漂移的极光星云，不是一张静态底图 */
+  body::before{
+    content:"";position:fixed;inset:-18%;z-index:-1;pointer-events:none;
+    background:
+      radial-gradient(38% 32% at 22% 52%, rgba(124,58,237,.30) 0%, rgba(124,58,237,0) 72%),
+      radial-gradient(34% 28% at 72% 20%, rgba(79,70,229,.26) 0%, rgba(79,70,229,0) 72%),
+      radial-gradient(30% 26% at 66% 78%, rgba(192,38,211,.20) 0%, rgba(192,38,211,0) 74%);
+    filter:blur(4px);
+    animation:nebulaDrift 26s ease-in-out infinite alternate;
+  }
+  /* 星点层：缓慢向上漂、周期闪烁 */
+  body::after{
+    content:"";position:fixed;inset:-10%;z-index:-1;pointer-events:none;opacity:.9;
+    background-image:
+      radial-gradient(1px 1px at 18% 24%, #fff 55%, transparent 56%),
+      radial-gradient(1.5px 1.5px at 72% 38%, #d8ccff 55%, transparent 56%),
+      radial-gradient(1px 1px at 43% 74%, #a78bfa 55%, transparent 56%),
+      radial-gradient(1.5px 1.5px at 88% 66%, #7dd3fc 55%, transparent 56%),
+      radial-gradient(1px 1px at 8% 86%, #fff 55%, transparent 56%),
+      radial-gradient(1px 1px at 57% 12%, #f0abfc 55%, transparent 56%);
+    background-size:360px 360px, 420px 420px, 300px 300px, 500px 500px, 260px 260px, 380px 380px;
+    animation:starDrift 80s linear infinite, twinkle 7s ease-in-out infinite alternate;
+  }
+  @keyframes nebulaDrift{
+    0%{transform:translate3d(-1.5%,-1%,0) scale(1)}
+    50%{transform:translate3d(2%,1.4%,0) scale(1.04)}
+    100%{transform:translate3d(-.5%,2%,0) scale(1.02)}
+  }
+  @keyframes starDrift{
+    from{background-position:0 0, 0 0, 0 0, 0 0, 0 0, 0 0}
+    to{background-position:0 -420px, 0 -520px, 0 -300px, 0 -600px, 0 -260px, 0 -460px}
+  }
+  @keyframes twinkle{from{opacity:.55}to{opacity:1}}
+  @keyframes auroraLine{
+    0%,100%{transform:translateX(-2%) scaleX(1);opacity:.55}
+    50%{transform:translateX(2%) scaleX(1.05);opacity:.9}
+  }
+
+  .page{height:100%;display:flex;flex-direction:column;padding:22px 34px 18px;overflow:auto;position:relative}
+  .top{display:flex;align-items:center;gap:12px;min-height:32px}
+  .brandmini{display:flex;align-items:center;gap:8px;color:var(--sub);font-size:12px;letter-spacing:.4px}
+  .brandmini .mark{width:24px;height:24px;border-radius:8px;background:linear-gradient(135deg,#a78bfa,#7c3aed);color:#fff;font-weight:900;display:grid;place-items:center;font-size:13px;box-shadow:0 0 18px rgba(139,92,246,.4)}
+  .grow{flex:1}
+  .pill{
+    display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:999px;
+    border:1px solid var(--line);background:rgba(18,12,42,.72);color:var(--sub);font-size:11px;
+    backdrop-filter:blur(10px);cursor:pointer;user-select:none;
+  }
+  .pill:hover{border-color:var(--line2);background:rgba(42,27,78,.82)}
+  .dot{width:6px;height:6px;border-radius:50%;background:#f87171}
+  .dot.on{background:var(--cyan);box-shadow:0 0 8px rgba(34,211,238,.9)}
+
+  .hero{width:min(760px,86vw);margin:clamp(18px,5vh,58px) auto 0;text-align:center;position:relative}
+  .logo{
+    font-size:clamp(44px,6.2vw,70px);line-height:1.05;font-weight:900;letter-spacing:-2px;
+    color:var(--text);text-shadow:0 0 38px rgba(139,92,246,.35);
+  }
+  .logo em{font-style:normal;background:linear-gradient(90deg,#c4b5fd,#8b5cf6 55%,#22d3ee);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .logo .subdot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--cyan);margin-left:5px;vertical-align:baseline;box-shadow:0 0 16px rgba(34,211,238,.6)}
+  .tagline{margin-top:12px;color:var(--sub);font-size:13px;letter-spacing:.8px}
+  .aurora{height:1px;width:min(520px,72vw);margin:18px auto 0;background:linear-gradient(90deg,transparent,#7c3aed,#22d3ee,#c084fc,transparent);box-shadow:0 0 18px rgba(124,58,237,.55);animation:auroraLine 7s ease-in-out infinite}
+
+  .search{margin:26px auto 0;display:flex;align-items:center;height:54px;padding:0 9px 0 18px;background:rgba(20,12,44,.74);
+    border:1px solid var(--line);border-radius:28px;box-shadow:0 12px 40px rgba(0,0,0,.26);backdrop-filter:blur(14px);
+    transition:border-color .18s, box-shadow .18s;
+  }
+  .search:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(139,92,246,.12),0 12px 44px rgba(0,0,0,.3)}
+  .search svg{width:20px;height:20px;fill:#8f82bb;flex:0 0 auto}
+  .search input{flex:1;min-width:0;height:50px;border:0;outline:0;background:transparent;padding:0 12px;font-size:16px;color:var(--text);font-family:inherit}
+  .search input::placeholder{color:#7e6fae}
+  .search button{height:38px;padding:0 18px;border:0;border-radius:20px;background:linear-gradient(180deg,#9f7aff,#6d28d9);color:#fff;font-weight:800;font-size:13px;cursor:pointer;box-shadow:0 0 22px rgba(124,58,237,.4)}
+  .search button:hover{filter:brightness(1.08)}
+  .engines{display:flex;justify-content:center;gap:7px;margin-top:12px}
+  .engine{height:26px;padding:0 11px;border-radius:999px;border:1px solid transparent;background:transparent;color:var(--dim);font-size:11px;cursor:pointer}
+  .engine:hover{background:rgba(42,27,78,.7);color:var(--sub)}
+  .engine.on{background:rgba(124,58,237,.18);border-color:rgba(139,92,246,.55);color:#e9e0ff;font-weight:700}
+
+  .sectionhead{width:min(1040px,94vw);margin:clamp(22px,4.2vh,46px) auto 12px;display:flex;align-items:center;gap:10px}
+  .sectionhead h2{margin:0;font-size:12px;color:var(--sub);font-weight:600;letter-spacing:.6px}
+  .sectionhead .line{height:1px;background:linear-gradient(90deg,var(--line),rgba(75,55,128,.15));flex:1}
+  .sectionhead .tip{font-size:10px;color:var(--dim)}
+  .sites{width:min(1040px,94vw);margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:14px 10px;padding:2px 0 8px}
+  .site{position:relative;display:flex;flex-direction:column;align-items:center;gap:7px;padding:7px 4px 9px;border-radius:12px;background:transparent;border:0;cursor:pointer;font-family:inherit;color:var(--text);min-width:0}
+  .site:hover{background:rgba(42,27,78,.55)}
+  .site .ico{width:48px;height:48px;border-radius:13px;display:grid;place-items:center;font-weight:900;color:#f4f0ff;font-size:16px;letter-spacing:.2px;box-shadow:0 6px 20px rgba(0,0,0,.34),inset 0 0 16px rgba(139,92,246,.16);border:1px solid rgba(180,150,255,.38);text-shadow:0 1px 1px rgba(0,0,0,.2)}
+  .site .name{max-width:100%;font-size:12px;color:#d8ccff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .site .del{position:absolute;right:3px;top:2px;width:17px;height:17px;border-radius:50%;border:0;background:rgba(42,27,78,.9);color:#fff;font-size:10px;line-height:17px;padding:0;display:none;cursor:pointer}
+  .site:hover .del{display:block}
+  .site.add .ico{background:rgba(20,12,44,.78);color:var(--sub);border:1px dashed var(--line2);box-shadow:none;font-size:26px;font-weight:400}
+  .site.add .name{color:var(--dim)}
+  .emptyhint{color:var(--dim);font-size:12px;text-align:center;padding:12px}
+
+  .foot{width:min(1040px,94vw);margin:auto auto 0;padding-top:16px;display:flex;align-items:center;gap:12px;color:var(--dim);font-size:10px;border-top:1px solid rgba(75,55,128,.28)}
+  .foot .grow{flex:1}
+  .kbd{display:inline-block;padding:1px 5px;border:1px solid var(--line2);border-radius:4px;background:rgba(20,12,44,.8);color:var(--sub);font-size:9px;font-family:Consolas,monospace}
+
+  .overlay{position:fixed;inset:0;background:rgba(4,2,12,.66);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;z-index:50}
+  .overlay.show{display:flex}
+  .dialog{width:min(420px,92vw);background:linear-gradient(160deg,rgba(28,18,56,.96),rgba(15,10,32,.96));border:1px solid var(--line2);border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.48);padding:20px}
+  .dialog h3{margin:0 0 4px;font-size:16px;color:var(--text)}
+  .dialog p{margin:0 0 15px;color:var(--dim);font-size:11px}
+  .dialog label{display:block;color:var(--sub);font-size:11px;margin:11px 0 5px}
+  .dialog input{width:100%;height:38px;border:1px solid var(--line);border-radius:9px;padding:0 11px;font-size:13px;outline:0;font-family:inherit;background:rgba(9,5,22,.85);color:var(--text)}
+  .dialog input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(139,92,246,.13)}
+  .dialog .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+  .dialog .actions button{height:34px;padding:0 15px;border-radius:8px;border:1px solid var(--line);background:rgba(20,12,44,.85);color:var(--sub);cursor:pointer;font-size:12px}
+  .dialog .actions button.primary{background:linear-gradient(180deg,#9f7aff,#6d28d9);border-color:transparent;color:#fff;font-weight:800}
+  .dialog .err{color:#f87171;font-size:11px;min-height:15px;margin-top:7px}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="top">
+    <div class="brandmini"><span class="mark">萤</span><span>小莹多标签浏览器</span></div>
+    <div class="grow"></div>
+    <div class="pill" id="apiPill" title="打开 FastMoss API 控制台"><span class="dot" id="apiDot"></span><span id="apiText">检查 FastMoss API…</span></div>
+  </div>
+
+  <div class="hero">
+    <div class="logo">小莹<em>浏览器</em><span class="subdot"></span></div>
+    <div class="tagline">搜索网页 · 直达常用站点 · 马来西亚 TikTok Shop 选品工作台</div>
+    <div class="aurora"></div>
+
+    <div class="search" role="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="#8f82bb" stroke-width="1.8"/><path d="M15.5 15.5l5 5" stroke="#8f82bb" stroke-width="1.8"/></svg>
+      <input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="搜索网页、商品、关键词…">
+      <button id="go" type="button">搜索</button>
+    </div>
+    <div class="engines" id="engines">
+      <button class="engine" data-engine="bing" type="button">Bing</button>
+      <button class="engine" data-engine="google" type="button">Google</button>
+      <button class="engine" data-engine="baidu" type="button">百度</button>
+      <button class="engine" data-engine="tiktok" type="button">TikTok 商品</button>
+    </div>
+  </div>
+
+  <div class="sectionhead">
+    <h2>快捷网站</h2><div class="line"></div><span class="tip">悬停可删除 · 点“+”添加</span>
+  </div>
+  <div class="sites" id="sites"></div>
+
+  <div class="foot">
+    <span>小莹 AI v3.19.0 · WebView2 多标签 · 流动星云</span>
+    <span>·</span>
+    <span>数据与登录态只存本机</span>
+    <div class="grow"></div>
+    <span>按 <span class="kbd">Ctrl+K</span> 聚焦搜索</span>
+  </div>
+</div>
+
+<div class="overlay" id="overlay">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+    <h3 id="dlgTitle">添加快捷网站</h3>
+    <p>名称和地址只保存在本机，可以随时删除。</p>
+    <label for="siteName">名称</label>
+    <input id="siteName" type="text" maxlength="16" placeholder="例如：FastMoss 马来西亚">
+    <label for="siteUrl">网址</label>
+    <input id="siteUrl" type="text" maxlength="500" placeholder="https://…">
+    <div class="err" id="dlgErr"></div>
+    <div class="actions">
+      <button type="button" onclick="closeDialog()">取消</button>
+      <button type="button" class="primary" onclick="saveSite()">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const DEFAULT_SITES = [
+  {id:'fastmoss', name:'FastMoss', url:'https://www.fastmoss.com/zh/e-commerce/search?region=MY', color:'#17b87a', icon:'F'},
+  {id:'tiktokshop', name:'TikTok Shop', url:'https://seller.tiktokshop.com/', color:'#161823', icon:'T'},
+  {id:'shopee', name:'Shopee 马来西亚', url:'https://shopee.com.my/', color:'#ee4d2d', icon:'S'},
+  {id:'shopeeseller', name:'Shopee 卖家', url:'https://seller.shopee.com.my/', color:'#f53d2d', icon:'卖'},
+  {id:'temu', name:'Temu 马来西亚', url:'https://www.temu.com/my', color:'#fb7701', icon:'T'},
+  {id:'1688', name:'1688 货源', url:'https://www.1688.com/', color:'#ff6a00', icon:'16'},
+  {id:'creative', name:'TikTok 创意中心', url:'https://ads.tiktok.com/business/creativecenter/inspiration/popular/hashtag/pc/en', color:'#00c3b3', icon:'C'},
+  {id:'panel', name:'API 控制台', url:'xy://panel', color:'#8b5cf6', icon:'萤'}
+];
+const ENGINES = {
+  bing:{label:'Bing', url:'https://www.bing.com/search?q=', ph:'在 Bing 搜索网页、商品、关键词…'},
+  google:{label:'Google', url:'https://www.google.com/search?q=', ph:'在 Google 搜索网页、商品、关键词…'},
+  baidu:{label:'百度', url:'https://www.baidu.com/s?wd=', ph:'在百度搜索网页、商品、关键词…'},
+  tiktok:{label:'TikTok 商品', url:'https://www.tiktok.com/search?q=', ph:'在 TikTok 搜索商品或视频…'}
+};
+let sites = DEFAULT_SITES.slice();
+let engine = 'bing';
+let editing = null;
+
+function api(){ return (window.pywebview && window.pywebview.api) ? window.pywebview.api : null; }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function nav(url){
+  if(!url) return;
+  const a = api();
+  if(a && a.open_url) a.open_url(url).catch(()=>{ location.href = url; });
+  else location.href = url;
+}
+function openPanel(){
+  const a = api();
+  if(a && a.open_panel) a.open_panel();
+  else location.href = 'fastmoss_api_panel.html';
+}
+
+function setEngine(name){
+  engine = ENGINES[name] ? name : 'bing';
+  document.querySelectorAll('.engine').forEach(b=>b.classList.toggle('on', b.dataset.engine===engine));
+  const q = document.getElementById('q');
+  q.placeholder = ENGINES[engine].ph;
+  try{ localStorage.setItem('xy_engine', engine); }catch(e){}
+}
+function doSearch(){
+  const q = document.getElementById('q').value.trim();
+  if(!q){ document.getElementById('q').focus(); return; }
+  const e = ENGINES[engine] || ENGINES.bing;
+  nav(e.url + encodeURIComponent(q));
+}
+
+function tile(s){
+  const internal = s.url === 'xy://panel';
+  const el = document.createElement('div');
+  el.className = 'site';
+  el.title = s.name + '\n' + s.url;
+  el.innerHTML =
+    '<div class="ico" style="background:linear-gradient(145deg,rgba(139,92,246,.34),rgba(20,12,44,.96));border-color:' + esc(s.color || '#8b5cf6') + '">' + esc(s.icon || (s.name || '?').slice(0,2)) + '</div>' +
+    '<div class="name">' + esc(s.name) + '</div>' +
+    '<button class="del" type="button" title="删除">✕</button>';
+  el.querySelector('.ico').addEventListener('click', ()=> internal ? openPanel() : nav(s.url));
+  el.querySelector('.name').addEventListener('click', ()=> internal ? openPanel() : nav(s.url));
+  el.querySelector('.del').addEventListener('click', e=>{ e.stopPropagation(); removeSite(s.id); });
+  return el;
+}
+function addTile(){
+  const el = document.createElement('div');
+  el.className = 'site add';
+  el.innerHTML = '<div class="ico">+</div><div class="name">添加网站</div>';
+  el.addEventListener('click', openDialog);
+  return el;
+}
+function renderSites(){
+  const box = document.getElementById('sites');
+  box.innerHTML = '';
+  if(!sites.length){
+    const hint = document.createElement('div');
+    hint.className = 'emptyhint';
+    hint.textContent = '还没有快捷网站，点下面的“+”添加。';
+    box.appendChild(hint);
+  }
+  sites.forEach(s=> box.appendChild(tile(s)));
+  box.appendChild(addTile());
+}
+function persist(){
+  const a = api();
+  if(a && a.home_sites_save) a.home_sites_save(sites).catch(()=>{});
+}
+function removeSite(id){
+  sites = sites.filter(s=>s.id!==id);
+  renderSites();
+  persist();
+}
+function openDialog(){
+  document.getElementById('siteName').value = '';
+  document.getElementById('siteUrl').value = 'https://';
+  document.getElementById('dlgErr').textContent = '';
+  document.getElementById('overlay').classList.add('show');
+  setTimeout(()=>document.getElementById('siteName').focus(), 40);
+}
+function closeDialog(){ document.getElementById('overlay').classList.remove('show'); }
+function saveSite(){
+  const name = document.getElementById('siteName').value.trim();
+  let url = document.getElementById('siteUrl').value.trim();
+  const err = document.getElementById('dlgErr');
+  if(!name){ err.textContent = '请填写名称'; return; }
+  if(!/^https?:\/\/\S+/i.test(url)){
+    if(/^[\w.-]+\.[a-z]{2,}/i.test(url)) url = 'https://' + url;
+    else { err.textContent = '网址要以 http:// 或 https:// 开头'; return; }
+  }
+  if(sites.length >= 16){ err.textContent = '最多 16 个快捷网站'; return; }
+  sites.push({id:'s'+Date.now(), name:name.slice(0,16), url, color:'#3b82f6', icon:name.slice(0,2)});
+  renderSites(); persist(); closeDialog();
+}
+
+async function bootSites(){
+  try{
+    const a = api();
+    if(a && a.home_sites){
+      const r = await a.home_sites();
+      if(r && r.ok && Array.isArray(r.sites)) sites = r.sites;
+    }
+  }catch(e){}
+  try{ const saved = localStorage.getItem('xy_engine'); if(saved) setEngine(saved); else setEngine('bing'); }catch(e){ setEngine('bing'); }
+  renderSites();
+}
+async function bootApi(){
+  try{
+    const a = api();
+    if(!a || !a.fastmoss_status) return;
+    const st = await a.fastmoss_status();
+    const ok = !!(st && st.configured);
+    document.getElementById('apiDot').classList.toggle('on', ok);
+    document.getElementById('apiText').textContent = ok ? ('FastMoss API 已连接' + (st.masked ? ' · ' + st.masked : '')) : 'FastMoss API 未配置';
+  }catch(e){
+    document.getElementById('apiText').textContent = 'FastMoss API 未配置';
+  }
+}
+
+document.getElementById('go').addEventListener('click', doSearch);
+document.getElementById('q').addEventListener('keydown', e=>{ if(e.key==='Enter') doSearch(); });
+document.querySelectorAll('.engine').forEach(b=> b.addEventListener('click', ()=>setEngine(b.dataset.engine)));
+document.getElementById('apiPill').addEventListener('click', openPanel);
+document.getElementById('overlay').addEventListener('click', e=>{ if(e.target.id==='overlay') closeDialog(); });
+document.addEventListener('keydown', e=>{
+  if(e.key==='Escape') closeDialog();
+  if((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k'){ e.preventDefault(); document.getElementById('q').focus(); }
+});
+setEngine('bing');
+renderSites();
+bootSites();
+bootApi();
+</script>
+</body>
+</html>

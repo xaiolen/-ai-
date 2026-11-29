@@ -1,0 +1,139 @@
+{
+  "$schema": "opencore/workflow/v1",
+  "name": "选品-FastMoss-内置浏览器",
+  "version": "1.0",
+  "updatedAt": "2026-11-24T11:20:00",
+  "steps": [
+    {
+      "id": "b1",
+      "type": "browser_show",
+      "name": "显示内置浏览器",
+      "params": {},
+      "enabled": true
+    },
+    {
+      "id": "b2",
+      "type": "browser_open",
+      "name": "打开 FastMoss 马来西亚商品搜索",
+      "params": {
+        "url": "https://www.fastmoss.com/zh/e-commerce/search?region=MY",
+        "wait": "25"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b3",
+      "type": "browser_press",
+      "name": "关闭升级弹窗",
+      "params": {
+        "key": "esc"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b4",
+      "type": "browser_input",
+      "name": "输入选品关键词并搜索",
+      "params": {
+        "label": "商品搜索",
+        "value": "car phone holder",
+        "selector": "",
+        "clear": "True",
+        "submit": "True"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b5",
+      "type": "browser_wait",
+      "name": "等待搜索结果",
+      "params": {
+        "text": "售价",
+        "selector": "",
+        "timeout": "20"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b5b",
+      "type": "browser_press",
+      "name": "先关掉普通版提示",
+      "params": {
+        "key": "esc"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b5c",
+      "type": "browser_eval",
+      "name": "滚动到商品表格",
+      "params": {
+        "js": "window.scrollTo(0, 820); 'ok'"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b5d",
+      "type": "wait",
+      "name": "等页面滚动完成",
+      "params": {
+        "seconds": "1"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b6",
+      "type": "browser_screenshot",
+      "name": "保存搜索结果截图",
+      "params": {
+        "filename": "fastmoss_result.png"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b7",
+      "type": "browser_products",
+      "name": "提取商品数据并写 CSV",
+      "params": {
+        "max": "30",
+        "keyword": "car phone holder",
+        "save_to": "products",
+        "csv": "fastmoss_products.csv"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b7b",
+      "type": "product_clean",
+      "name": "整理第三方商品数据",
+      "params": {
+        "source": "products",
+        "platform": "FastMoss",
+        "market": "MY",
+        "commission_min": "0",
+        "price_min": "0",
+        "price_max": "0",
+        "sales7_min": "0",
+        "gmv7_min": "0",
+        "sort_by": "近7天GMV",
+        "top": "0",
+        "output": "runtime/products/fastmoss_products_clean.csv",
+        "save_to": "products_clean"
+      },
+      "enabled": true
+    },
+    {
+      "id": "b8",
+      "type": "log",
+      "name": "完成提示",
+      "params": {
+        "message": "选品完成：原始数据在 products，整理结果在 products_clean，CSV 在 runtime 目录"
+      },
+      "enabled": true
+    }
+  ],
+  "meta": {
+    "engine": "Xiaoying Built-in Browser (WebView2)",
+    "orchestrator": "OpenCore"
+  }
+}

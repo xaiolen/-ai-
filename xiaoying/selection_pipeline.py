@@ -1,0 +1,1885 @@
+# -*- coding: utf-8 -*-
+"""小莹半自动选品：严格顺序的榜单流水线。
+
+设计原则：
+1. 一次只跑一条：第 1 名→详情→回榜→第 2 名……绝不并发、绝不跳过；
+2. FastMoss 优先用官方 API（额度模式），额度不可用时自动回落网页模式；
+3. 郑和只维护自己的一套国家与一级类目，不跟 FastMoss 混用；
+4. 详情打不开时保留榜单行数据，并在风险提示里写明“详情未取到”。
+"""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urljoin
+
+from . import fastmoss_api, selection_store
+from .browser import browser
+from .config import ROOT
+from .selection_adaptive import get_rules
+from .selection_brain import SelectionBrain
+from .selection_data import (
+    PLATFORMS, FEIGUA_SUB_RANK_PATHS,
+    ai_judge, estimate_profit, image_path,
+    list_row, normalize_row, num, parse_ad_text, parse_detail_text, pct, validate_row,
+)
+
+FASTMOSS_BASE = "https://www.fastmoss.com"
+ZHENGHE_BASE = "https://zhenghedata.com"
+FEIGUA_BASE = "https://dy.feigua.cn"
+
+# 开跑前巡检 / 榜单校验：各平台预期表头。must 缺失提示改版或未登录；
+# numeric 列用于判断单元格是不是数字形态，串成文字/乱码时标可疑。
+_REQUIRED_HEADS = {
+    "fastmoss": {
+        "must": ["商品", "所属店铺"],
+        "numeric": ["销量", "销售额", "总销量", "总销售额", "佣金比例"],
+    },
+    "zhenghe": {
+        "must": ["商品信息", "店铺信息"],
+        "numeric": ["销量", "销售额", "总销量"],
+    },
+    "feigua": {
+        "must": ["商品"],
+        "numeric": ["销量", "销售额", "佣金"],
+    },
+}
+
+# 视觉兜底：截图 OCR / VL 复核时用来判断页面到底是什么状态。
+_LIST_HINTS = ["商品", "店铺", "销量", "销售额", "售价", "价格", "佣金",
+               "排行", "排名", "gmv", "销量榜", "新品榜"]
+_BLOCK_HINTS = [
+    ("登录", "平台要求登录或登录状态失效；请在内置浏览器登录后重跑。"),
+    ("注册", "平台要求登录或登录状态失效；请在内置浏览器登录后重跑。"),
+    ("验证", "页面弹出人机验证；请手动完成验证后重跑。"),
+    ("滑块", "页面弹出人机验证；请手动完成验证后重跑。"),
+    ("暂无数据", "当前榜单为空（暂无数据）；请换国家/类目或稍后再试。"),
+    ("没有找到", "当前榜单为空；请换国家/类目或稍后再试。"),
+    ("开通会员", "该内容需要开通会员或更高权限解锁；当前账号看不到榜单。"),
+    ("权限", "该内容需要更高权限解锁；当前账号看不到榜单。"),
+]
+IMAGE_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+_JS_FILTER = r"""
+(() => {
+ const title=__TITLE__, value=__VALUE__;
+ const norm=s=>String(s||'').replace(/[\s\u00a0]+/g,'').replace(/[：:]/g,'');
+ const vis=e=>{const r=e.getBoundingClientRect(); return r.width>0 && r.height>0;};
+ let cands=[...document.querySelectorAll('label,td,div,span')].filter(e=>{
+   return vis(e) && e.children.length<=2 && norm(e.innerText)===norm(title);
+ });
+ const t=cands[0];
+ if(!t) return {ok:false, err:'no-title'};
+ let row=t.closest('.ant-row,tr');
+ if(!row){
+   let p=t.parentElement;
+   for(let i=0;i<6&&p;i++){
+     if(p.querySelectorAll('label,div.pointer.item').length>3){row=p;break;}
+     p=p.parentElement;
+   }
+ }
+ if(!row) return {ok:false, err:'no-row'};
+ const vals=[...row.querySelectorAll('label,div.pointer.item,button,span')].filter(e=>{
+   return vis(e) && norm(e.innerText)===norm(value);
+ });
+ if(!vals.length) return {ok:false, err:'no-value', row:(row.innerText||'').slice(0,300)};
+ const e=vals[0];
+ const target=e.querySelector('span')||e.querySelector('input')||e;
+ const r=target.getBoundingClientRect();
+ const opts={bubbles:true,cancelable:true,view:window,clientX:r.x+2,clientY:r.y+2,button:0};
+ for(const t of ['pointerdown','mousedown','pointerup','mouseup','click']){
+   target.dispatchEvent(new MouseEvent(t,opts));
+ }
+ try{(e.closest('label')||e).click();}catch(_){}
+ const checked=[...row.querySelectorAll(
+   '.ant-radio-button-wrapper-checked,.ant-segmented-item-selected,.activte,.active,'+
+   '.ant-select-selection-item,[aria-checked="true"],[aria-selected="true"],input:checked'
+ )].map(x=>norm(x.innerText||x.value||x.getAttribute('aria-label')||'')).filter(Boolean);
+ return {ok:true, clicked:norm(e.innerText), checked:checked};
+})()
+"""
+
+_JS_SELECTED = r"""
+(() => {
+ const title=__TITLE__;
+ const norm=s=>String(s||'').replace(/[\s\u00a0]+/g,'').replace(/[：:]/g,'');
+ const t=[...document.querySelectorAll('label,td,div,span')].find(e=>{
+   const r=e.getBoundingClientRect();
+   return r.width>0 && r.height>0 && e.children.length<=2 && norm(e.innerText)===norm(title);
+ });
+ if(!t) return '';
+ let row=t.closest('.ant-row,tr');
+ if(!row){let p=t.parentElement;for(let i=0;i<6&&p;i++){if(p.querySelectorAll('label,div.pointer.item').length>3){row=p;break;}p=p.parentElement;}}
+ if(!row) return '';
+ const checked=[...row.querySelectorAll(
+   '.ant-radio-button-wrapper-checked,.ant-segmented-item-selected,.activte,.active,'+
+   '.ant-select-selection-item,[aria-checked="true"],[aria-selected="true"],input:checked'
+ )].filter(e=>{
+   const r=e.getBoundingClientRect();
+   return r.width>0 || e.tagName==='INPUT';
+ }).map(e=>norm(e.innerText||e.value||e.getAttribute('aria-label')||'')).filter(Boolean);
+ return checked.join('|');
+})()
+"""
+
+# FastMoss 新版侧栏：筛选项是“折叠按钮(标题+当前值)”，点击后弹出 fixed 浮层 button 列表。
+_SIDE_ALIASES = {
+    "国家/地区": ["国家", "地区"],
+    "商品分类": ["商品类目", "类目"],
+    "商品类目": ["商品分类", "类目"],
+    "店铺类型": ["卖家类型", "店铺类型"],
+}
+
+_JS_SIDE_OPEN = r"""
+(() => {
+ const title=__TITLE__, value=__VALUE__, aliases=__ALIASES__;
+ const norm=s=>String(s||'').replace(/[\s\u00a0:：]+/g,'');
+ const vis=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;};
+ const aside=document.querySelector('aside[data-filter-sidebar]')||document.querySelector('aside');
+ const scope=aside||document;
+ const titles=[title,...(aliases||[])];
+ const btn=[...scope.querySelectorAll('button')].find(e=>{
+   if(!vis(e)) return false;
+   const spans=[...e.querySelectorAll('span')].map(s=>norm(s.innerText));
+   return spans.some(t=>titles.includes(t));
+ });
+ if(!btn) return {ok:false, err:'no-title'};
+ const spans=[...btn.querySelectorAll('span')].map(s=>norm(s.innerText)).filter(Boolean);
+ const cur=spans.filter(t=>!titles.includes(t)).join('')||spans[spans.length-1]||'';
+ if(cur && norm(value) && norm(cur).includes(norm(value))) return {ok:true, already:true, current:cur};
+ btn.click();
+ return {ok:true, opened:true, current:cur};
+})()
+"""
+
+_JS_SIDE_PICK = r"""
+(() => {
+ const value=__VALUE__;
+ const norm=s=>String(s||'').replace(/[\s\u00a0:：]+/g,'');
+ const vis=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;};
+ const pops=[...document.querySelectorAll('div.fixed,[class*="fixed"]')].filter(p=>{
+   const r=p.getBoundingClientRect(); return r.width>60&&r.height>40&&vis(p);
+ });
+ let target=null;
+ for(const p of pops){
+   const btns=[...p.querySelectorAll('button,li,[role="option"]')].filter(e=>vis(e));
+   const hit=btns.find(e=>norm(e.innerText)===norm(value));
+   if(hit){target=hit;break;}
+ }
+ if(!target){
+   const all=[...document.querySelectorAll('button,li,[role="option"]')].filter(e=>vis(e)&&norm(e.innerText)===norm(value));
+   target=all[0];
+ }
+ if(!target) return {ok:false, err:'no-value'};
+ const t=target.querySelector('span')||target;
+ const r=t.getBoundingClientRect();
+ const opts={bubbles:true,cancelable:true,view:window,clientX:r.x+2,clientY:r.y+2,button:0};
+ for(const ev of ['pointerdown','mousedown','pointerup','mouseup','click']){t.dispatchEvent(new MouseEvent(ev,opts));}
+ try{target.click();}catch(_){}
+ return {ok:true, clicked:norm(target.innerText)};
+})()
+"""
+
+_JS_SIDE_CURRENT = r"""
+(() => {
+ const title=__TITLE__, aliases=__ALIASES__;
+ const norm=s=>String(s||'').replace(/[\s\u00a0:：]+/g,'');
+ const aside=document.querySelector('aside[data-filter-sidebar]')||document.querySelector('aside');
+ const scope=aside||document;
+ const titles=[title,...(aliases||[])];
+ const btn=[...scope.querySelectorAll('button')].find(e=>{
+   const spans=[...e.querySelectorAll('span')].map(s=>norm(s.innerText));
+   return spans.some(t=>titles.includes(t));
+ });
+ if(!btn) return '';
+ const spans=[...btn.querySelectorAll('span')].map(s=>norm(s.innerText)).filter(Boolean);
+ return spans.filter(t=>!titles.includes(t)).join('')||spans[spans.length-1]||'';
+})()
+"""
+
+# 通用自适应：不依赖 aside / ant-row / fixed 等结构类，只按“可见可点元素 + 文本语义”枚举。
+# 前端换皮、换布局、行内改浮层，只要文案语义还在就能匹配到；旧结构选择器仅作兜底。
+_JS_ENUM_ITEMS = r"""
+(() => {
+ const norm=s=>String(s||'').replace(/[\s\u00a0:：]+/g,'');
+ const vis=e=>{const r=e.getBoundingClientRect();return r.width>2&&r.height>2;};
+ const sel='button,a,li,label,option,[role="button"],[role="option"],[role="menuitem"],div.pointer.item,div[class*="pointer"],span[class*="pointer"]';
+ const items=[]; const seen=new Set();
+ for(const e of [...document.querySelectorAll(sel)]){
+   if(!vis(e)) continue;
+   const txt=(e.innerText||e.getAttribute('aria-label')||'').trim();
+   if(!txt) continue;
+   const r=e.getBoundingClientRect();
+   if(r.width>380||r.height>140) continue;
+   const role=(e.tagName||'').toLowerCase()||e.getAttribute('role')||'';
+   const key=role+'|'+norm(txt)+'|'+Math.round(r.x)+','+Math.round(r.y);
+   if(seen.has(key)) continue;
+   seen.add(key);
+   items.push({tag:role, text:txt.slice(0,60), norm:norm(txt),
+     x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2),
+     w:Math.round(r.width), h:Math.round(r.height)});
+ }
+ return {ok:true, items};
+})()
+"""
+
+_JS_CLICK_TEXT = r"""
+(() => {
+ const want=__WANT__, mode=__MODE__;
+ const norm=s=>String(s||'').replace(/[\s\u00a0:：]+/g,'');
+ const vis=e=>{const r=e.getBoundingClientRect();return r.width>2&&r.height>2;};
+ const sel='button,a,li,label,option,[role="button"],[role="option"],[role="menuitem"],div.pointer.item,span.pointer';
+ const scope=document.querySelector('aside[data-filter-sidebar]')||document.querySelector('aside')||document.querySelector('[class*="sidebar"],[class*="filter"]')||document;
+ const pops=[...document.querySelectorAll('div.fixed,[class*="fixed"],[role="listbox"],[role="menu"]')]
+   .filter(p=>!String(p.className||'').includes('agent'));
+ const w=norm(want);
+ function match(list){
+   let pool=list.filter(e=>norm(e.innerText||e.getAttribute('aria-label')||'')===w);
+   if(mode!=='exact'&&!pool.length){
+     pool=list.filter(e=>{const t=norm(e.innerText||'');return t&&t.includes(w)&&t.length<=w.length+14;});
+   }
+   return pool;
+ }
+ // 分层候选：侧栏 → 弹出浮层 → 全页；顶部导航条(y<50)在选项匹配时降权，避免同名误点。
+ const layers=[
+   [...scope.querySelectorAll(sel)].filter(vis),
+   pops.flatMap(p=>[...p.querySelectorAll(sel)]).filter(vis),
+   [...document.querySelectorAll(sel)].filter(vis)
+ ];
+ let pool=[];
+ for(const layer of layers){
+   pool=match(layer);
+   if(pool.length) break;
+ }
+ if(!pool.length) return {ok:false, err:'no-match'};
+ pool.sort((a,b)=>{
+   const ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+   const ya=ra.top<50?1:0, yb=rb.top<50?1:0;
+   return (ya-yb)||(ra.width-rb.width);
+ });
+ const e=pool[0];
+ const t=e.querySelector('span')||e.querySelector('input')||e;
+ const r=t.getBoundingClientRect();
+ const opts={bubbles:true,cancelable:true,view:window,clientX:r.x+2,clientY:r.y+2,button:0};
+ for(const ev of ['pointerdown','mousedown','pointerup','mouseup','click']){t.dispatchEvent(new MouseEvent(ev,opts));}
+ try{e.click();}catch(_){}
+ return {ok:true, clicked:norm(e.innerText||e.getAttribute('aria-label')||'')};
+})()
+"""
+
+_JS_READ_VALUE = r"""
+(() => {
+ const titles=__TITLES__;
+ const norm=s=>String(s||'').replace(/[\s\u00a0:：]+/g,'');
+ const titleSet=new Set(titles.map(norm));
+ const hasTitle=e=>[...e.querySelectorAll('span')].map(s=>norm(s.innerText)).some(t=>titleSet.has(t));
+ let btn=[...document.querySelectorAll('button,[role="button"],label,li')].filter(e=>{
+   const r=e.getBoundingClientRect(); return r.width>2&&r.height>2&&hasTitle(e);
+ })[0];
+ if(!btn){
+   btn=[...document.querySelectorAll('div,span')].filter(e=>{
+     const r=e.getBoundingClientRect();
+     return r.width>2&&r.height>2&&r.width<360&&r.height<120&&hasTitle(e);
+   })[0];
+ }
+ let current='';
+ if(btn){
+   const all=[...btn.querySelectorAll('span')].map(s=>norm(s.innerText)).filter(Boolean);
+   current=all.filter(t=>!titleSet.has(t)).join('')||all[all.length-1]||'';
+ }
+ const checked=[...document.querySelectorAll('.ant-radio-button-wrapper-checked,.ant-segmented-item-selected,.active,[aria-checked="true"],[aria-selected="true"],input:checked')]
+   .map(x=>norm(x.innerText||x.value||x.getAttribute('aria-label')||''))
+   .filter(t=>t&&!/^(caret|down|up|▾|▸|›|>)$/.test(t));
+ return {ok:true, current, checked};
+})()
+"""
+
+_JS_PREFLIGHT = r"""
+(() => {
+ const ready=document.readyState;
+ const body=(document.body&&document.body.innerText)||'';
+ const table=document.querySelector('table');
+ const heads=table?[...table.querySelectorAll('thead th')].map(e=>(e.innerText||'').trim().replace(/[\s\u00a0]+/g,' ')).filter(Boolean):[];
+ const rows=table?[...table.querySelectorAll('tbody tr')].filter(tr=>tr.querySelector('td')).length:0;
+ const blockKeys=['暂无数据','暂无相关','No data','没有找到','加载失败','滑块','登录后查看','请先登录'];
+ const blocked=blockKeys.filter(k=>body.includes(k));
+ return {ok:true, ready, textLen:body.length, heads, rowCount:rows, blocked, head:body.slice(0,300)};
+})()
+"""
+
+_JS_ROWS_FASTMOSS = r"""
+(() => {
+ const table=document.querySelector('table');
+ if(!table) return {ok:false, err:'no-table'};
+ const heads=[...table.querySelectorAll('thead th')].map(e=>(e.innerText||'').trim().replace(/[\s\u00a0]+/g,' ')).filter(Boolean);
+ const rows=[...table.querySelectorAll('tbody tr')].map(tr=>{
+   const a=tr.querySelector('a[href*="/e-commerce/detail/"]');
+   if(!a && !(tr.innerText||'').includes('RM')) return null;
+   const cells=[...tr.querySelectorAll('td')].map(td=>(td.innerText||'').trim().replace(/[ \t\u00a0]+/g,' '));
+   return {cells, href: a?a.getAttribute('href'):'', title:a?(a.innerText||'').split('\n')[0].trim():''};
+ }).filter(Boolean);
+ return {ok:true, heads, rows};
+})()
+"""
+
+_JS_ROWS_ZHENGHE = r"""
+(() => {
+ const link=[...document.querySelectorAll('span.link')].find(e=>!String(e.className).includes('pointer') && e.getBoundingClientRect().width>0);
+ if(!link) return {ok:false, err:'no-link'};
+ const wrap=link.closest('.ant-table');
+ if(!wrap) return {ok:false, err:'no-table'};
+ const heads=[...wrap.querySelectorAll('.ant-table-thead th')].map(e=>(e.innerText||'').trim().replace(/[\s\u00a0]+/g,' ')).filter(Boolean);
+ const rows=[...wrap.querySelectorAll('.ant-table-tbody tr')].filter(tr=>tr.querySelector('span.link')).map(tr=>{
+   const cells=[...tr.querySelectorAll('td')].map(td=>(td.innerText||'').trim().replace(/[ \t\u00a0]+/g,' '));
+   const a=tr.querySelector('span.link:not(.pointer)');
+   return {cells, href:'', title:a?(a.innerText||'').trim():''};
+ });
+ return {ok:true, heads, rows};
+})()
+"""
+
+_JS_ROWS_FEIGUA = r"""
+(() => {
+ const norm=s=>String(s||'').trim().replace(/[\s\u00a0]+/g,' ');
+ const imgsOf=root=>[...root.querySelectorAll('img')].map(i=>i.src||'').filter(s=>s&&!/icon|static|avatar|logo/i.test(s));
+ const tables=[...document.querySelectorAll('table')].filter(t=>{
+   const r=t.getBoundingClientRect(); return r.width>0&&r.height>0;
+ });
+ if(tables.length){
+   const scored=t=>{const h=[...t.querySelectorAll('thead th')].map(e=>norm(e.innerText)).join(' ');
+     return (h.match(/商品|销量|佣金|销售额|浏览|价格|达人|排行/)||[]).length;};
+   const table=tables.slice().sort((a,b)=>scored(b)-scored(a))[0];
+   const heads=[...table.querySelectorAll('thead th')].map(e=>norm(e.innerText)).filter(Boolean);
+   const rows=[...table.querySelectorAll('tbody tr')].map(tr=>{
+     const a=tr.querySelector('a[href]');
+     const imgs=imgsOf(tr);
+     const cells=[...tr.querySelectorAll('td')].map(td=>norm(td.innerText).replace(/[ \t\u00a0]+/g,' '));
+     return {cells, href:a?a.getAttribute('href'):'', title:a?norm(a.innerText).split('\n')[0].trim():'', img:imgs[0]||''};
+   }).filter(r=>r.title || r.cells.length);
+   return {ok:true, heads, rows};
+ }
+ // 卡片兜底：页面不是 table 布局时，取含链接的最内层列表项/卡片。
+ const items=[...document.querySelectorAll('li,.ant-list-item,[class*="card"],[class*="item"]')].filter(e=>{
+   const r=e.getBoundingClientRect(); return r.width>40&&r.height>20&&e.querySelector('a[href]');
+ });
+ const seen=new Set(); const rows=[];
+ for(const el of items){
+   const a=el.querySelector('a[href]');
+   const cells=el.innerText.split('\n').map(x=>norm(x)).filter(Boolean);
+   const row={cells, href:a?a.getAttribute('href'):'', title:a?norm(a.innerText).split('\n')[0].trim():'', img:imgsOf(el)[0]||''};
+   const key=row.href+'|'+row.title;
+   if((row.title||row.img)&&!seen.has(key)){seen.add(key); rows.push(row);}
+ }
+ return {ok:rows.length>0, heads:[], rows, err:rows.length?'':'no-table'};
+})()
+"""
+
+_JS_GOTO_FASTMOSS = r"""
+(() => {
+ const box=document.querySelector('.ant-pagination-options-quick-jumper');
+ if(!box) return {ok:false, err:'no-jump'};
+ const inp=box.querySelector('input');
+ if(!inp) return {ok:false, err:'no-input'};
+ const proto=Object.getPrototypeOf(inp);
+ const setter=Object.getOwnPropertyDescriptor(proto,'value').set;
+ setter.call(inp,String(__PAGE__));
+ inp.dispatchEvent(new Event('input',{bubbles:true}));
+ inp.dispatchEvent(new Event('change',{bubbles:true}));
+ for(const t of ['keydown','keypress','keyup']){
+   inp.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));
+ }
+ return {ok:true, val:inp.value};
+})()
+"""
+
+_JS_NEXT_PAGE = r"""
+(() => {
+ const cands=[...document.querySelectorAll('button,a,div,span,li')].filter(e=>{
+   const r=e.getBoundingClientRect();
+   if(!r.width||!r.height) return false;
+   const t=String(e.innerText||'').trim();
+   return ['下一页','下页','>','›','Next'].includes(t) || String(e.className).includes('next');
+ });
+ if(!cands.length) return {ok:false, err:'no-next'};
+ const btn=cands[0];
+ const disabled=btn.disabled || String(btn.className).includes('disabled');
+ if(disabled) return {ok:false, err:'last-page'};
+ const target=btn.querySelector('button,a,span')||btn;
+ const r=target.getBoundingClientRect();
+ const opts={bubbles:true,cancelable:true,view:window,clientX:r.x+2,clientY:r.y+2,button:0};
+ for(const t of ['pointerdown','mousedown','pointerup','mouseup','click']){
+   target.dispatchEvent(new MouseEvent(t,opts));
+ }
+ return {ok:true};
+})()
+"""
+
+_JS_PAGE_STATE = r"""
+(() => {
+ const act=document.querySelector('.ant-pagination-item-active');
+ const num=act ? Number(String(act.innerText||'').trim()) : 0;
+ return {ok:true, page:Number.isFinite(num)?num:0};
+})()
+"""
+
+# 飞瓜分页结构未确认是 Ant：兼容 ant 高亮项、通用高亮/选中页码按钮、aria-current。
+_JS_PAGE_STATE_FEIGUA = r"""
+(() => {
+ const norm=s=>String(s||'').trim();
+ const act=document.querySelector('.ant-pagination-item-active, .ant-pagination-item-selected, [aria-current="page"], [class*="active"][class*="page"], [class*="selected"][class*="page"]');
+ let num=act?Number(norm(act.innerText)):0;
+ if(!Number.isFinite(num)||num<=0){
+   const cand=[...document.querySelectorAll('li,button,a,span')].filter(e=>{
+     const r=e.getBoundingClientRect(); if(!r.width||!r.height) return false;
+     const t=norm(e.innerText); return /^[0-9]{1,3}$/.test(t) && (e.className||'').match(/active|selected|current/);
+   });
+   if(cand.length) num=Number(norm(cand[0].innerText));
+ }
+ return {ok:true, page:Number.isFinite(num)?num:0};
+})()
+"""
+
+_JS_RANK_PERIOD = r"""
+(() => {
+ const value=__VALUE__;
+ const norm=s=>String(s||'').replace(/[\s\u00a0]+/g,'');
+ const cands=[...document.querySelectorAll('div,span,button,a,li')].filter(e=>{
+   const r=e.getBoundingClientRect();
+   return r.width>0 && r.height>0 && e.children.length<=1 && norm(e.innerText)===norm(value);
+ });
+ if(!cands.length) return {ok:false,err:'no-period'};
+ const e=cands[0];
+ const target=e.querySelector('span')||e;
+ const r=target.getBoundingClientRect();
+ const opts={bubbles:true,cancelable:true,view:window,clientX:r.x+2,clientY:r.y+2,button:0};
+ for(const t of ['pointerdown','mousedown','pointerup','mouseup','click']){
+   target.dispatchEvent(new MouseEvent(t,opts));
+ }
+ return {ok:true};
+})()
+"""
+
+_JS_SET_DATE = r"""
+(() => {
+ const which=__WHICH__, value=__VALUE__;
+ const inp=[...document.querySelectorAll('input')].find(e=>{
+   const ph=String(e.placeholder||'');
+   return which==='start' ? ph.includes('开始') : ph.includes('结束');
+ });
+ if(!inp) return {ok:false, err:'no-date-input'};
+ const proto=Object.getPrototypeOf(inp);
+ const setter=Object.getOwnPropertyDescriptor(proto,'value').set;
+ setter.call(inp,value);
+ inp.dispatchEvent(new Event('input',{bubbles:true}));
+ inp.dispatchEvent(new Event('change',{bubbles:true}));
+ for(const t of ['keydown','keypress','keyup']){
+   inp.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));
+ }
+ return {ok:true, val:inp.value};
+})()
+"""
+
+_JS_GET_DATE = r"""
+(() => {
+ const which=__WHICH__;
+ const inp=[...document.querySelectorAll('input')].find(e=>{
+   const ph=String(e.placeholder||'');
+   return which==='start' ? ph.includes('开始') : ph.includes('结束');
+ });
+ return inp ? String(inp.value||'') : '';
+})()
+"""
+
+_JS_IMAGE = r"""
+(() => {
+ const imgs=[...document.querySelectorAll('img')].map(e=>{
+   const src=e.currentSrc||e.src||'';
+   const r=e.getBoundingClientRect();
+   return {src, w:r.width, h:r.height, area:r.width*r.height};
+ }).filter(x=>x.src && x.w>80 && x.h>80);
+ const prefer=imgs.filter(x=>/tt_product|500fd|fastmoss|product/i.test(x.src)).sort((a,b)=>b.area-a.area);
+ const any=imgs.sort((a,b)=>b.area-a.area);
+ return (prefer[0]||any[0]||{}).src || '';
+})()
+"""
+
+_JS_CLICK_ZHENGHE = r"""
+(() => {
+ const links=[...document.querySelectorAll('span.link')].filter(e=>!String(e.className).includes('pointer') && e.getBoundingClientRect().width>0);
+ const e=links[__INDEX__];
+ if(!e) return {ok:false, err:'no-row'};
+ const target=e;
+ const r=target.getBoundingClientRect();
+ const opts={bubbles:true,cancelable:true,view:window,clientX:r.x+3,clientY:r.y+3,button:0};
+ for(const t of ['pointerdown','mousedown','pointerup','mouseup','click']){
+   target.dispatchEvent(new MouseEvent(t,opts));
+ }
+ return {ok:true, title:(e.innerText||'').slice(0,80)};
+})()
+"""
+
+
+def _js(template: str, **kwargs: Any) -> str:
+    text = template
+    for k, v in kwargs.items():
+        text = text.replace("__" + k.upper() + "__", json.dumps(v, ensure_ascii=False))
+    return text
+
+
+def _result(resp: Dict[str, Any], default: Any = None) -> Any:
+    if isinstance(resp, dict) and resp.get("ok"):
+        return resp.get("result", default)
+    return default
+
+
+class SelectionPipeline:
+    def __init__(self, cfg: Dict[str, Any], emit: Callable[[Dict[str, Any]], None],
+                 stop_event: Optional[threading.Event] = None,
+                 pause_event: Optional[threading.Event] = None) -> None:
+        self.cfg = dict(cfg or {})
+        self.emit = emit
+        self.stop_event = stop_event or threading.Event()
+        self.pause_event = pause_event or threading.Event()
+        self.platform = str(self.cfg.get("platform") or "fastmoss")
+        self.meta = PLATFORMS.get(self.platform, PLATFORMS["fastmoss"])
+        self._prefs = self._load_memory_prefs()
+        self.rank_type = str(self.cfg.get("rank_type")
+                             or self._pick_pref(["榜单", "排行", "榜单类型", "排名类型"])
+                             or "销量榜")
+        self.country = self._resolve_country(str(self.cfg.get("country") or ""))
+        self.category = str(self.cfg.get("category")
+                             or self._pick_pref(["类目", "品类", "一级类目", "类别"]) or "全部")
+        self.category1 = str(self.cfg.get("category1") or self.category or "全部")
+        self.category2 = str(self.cfg.get("category2") or "")
+        self.category3 = str(self.cfg.get("category3") or "")
+        self.sub_rank = str(self.cfg.get("sub_rank") or "全部")
+        if self.platform == "fastmoss" and not self._country_code():
+            raise ValueError(
+                f"FastMoss 国家/地区“{self.country or '空'}”没有明确 country code；"
+                "不允许用马来西亚兜底并继续标成其它国家，请在选品页明确选择国家。"
+            )
+        # 佣金（利润代理口径）下限：配置显式指定优先，其次长期记忆偏好；0/未设表示不过滤。
+        self.min_commission = self._resolve_min_commission()
+        # 估算净利率口径：成本率假设来自 config profit 段；缺售价时回落佣金代理口径。
+        self.profit_cfg = self._resolve_profit_cfg()
+        self.profit_enabled = bool(self.profit_cfg.get("enabled"))
+        self.min_margin = self._resolve_min_margin()
+        self.rejected_by_threshold = 0
+        self.start_rank = max(1, int(self.cfg.get("start_rank") or 1))
+        self.end_rank = min(500, max(self.start_rank, int(self.cfg.get("end_rank") or self.start_rank)))
+        self.start_page = max(0, int(self.cfg.get("start_page") or 0))
+        self.end_page = max(0, int(self.cfg.get("end_page") or 0))
+        if self.start_page and self.end_page and self.end_page < self.start_page:
+            self.end_page = self.start_page
+        if self.page_mode:
+            self.start_rank, self.end_rank = 1, 500
+        self.use_api = bool(self.cfg.get("use_api")) and not self.page_mode
+        self.rows: List[Dict[str, Any]] = []
+        self._seen: set[str] = set()
+        self.current_page = 0
+        self.page_size = 10
+        self.produced = 0
+        self.processed = 0
+        self.list_only = False
+        self.detail_warned = False
+        self.applied_category = self.category
+        self.filter_fallback = False
+        self.run_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
+        self.store: Optional[selection_store.SelectionStore] = None
+        self.store_error = False
+        self.new_count = 0
+        self.update_count = 0
+        # 视觉兜底惰性句柄：DOM/文本失效时才构造，正常路径不加载模型/OCR。
+        self._llm: Any = None
+        self._ocr: Any = None
+        self._vision_tried = False
+        # 选品大脑（AI 语义补缺 / 改版诊断）惰性构造；不可用时安静降级规则解析。
+        self._brain: Optional[SelectionBrain] = None
+        self._brain_tried = False
+        # 自适应规则库：大脑反推并经回跑校验通过的表头别名，运行期优先于内置别名。
+        self._rules: Any = None
+        self._rules_tried = False
+        self._aliases: Dict[str, str] = {}
+
+    # ---------- 长期记忆偏好兜底 ----------
+    @staticmethod
+    def _load_memory_prefs() -> Dict[str, str]:
+        try:
+            from . import memory_store
+            return memory_store.get_memory().all_preferences()
+        except Exception:
+            return {}
+
+    def _pick_pref(self, aliases: List[str]) -> str:
+        for a in aliases:
+            for k, v in self._prefs.items():
+                if a in str(k) and str(v).strip():
+                    return str(v).strip()
+        return ""
+
+    @staticmethod
+    def _parse_pct(text: Any) -> float:
+        """从「18」「18%」「≥18%」「佣金不低于 18」里抽百分比数值；抽不到返回 0。"""
+        if text is None:
+            return 0.0
+        m = re.search(r"(\d+(?:\.\d+)?)", str(text))
+        return float(m.group(1)) if m else 0.0
+
+    def _resolve_min_commission(self) -> float:
+        raw = ""
+        for k in ("min_commission", "commission_floor", "min_profit_margin", "profit_margin"):
+            if str(self.cfg.get(k) or "").strip():
+                raw = str(self.cfg.get(k))
+                break
+        if not raw:
+            raw = self._pick_pref(["利润率下限", "佣金下限", "最低佣金", "佣金比例下限",
+                                   "利润阈值", "利润率", "佣金"])
+        return round(self._parse_pct(raw), 2)
+
+    def _resolve_profit_cfg(self) -> Dict[str, Any]:
+        """成本假设：全局 config profit 段兜底，本次 cfg 显式覆盖。"""
+        base: Dict[str, Any] = {}
+        try:
+            from .config import load_config
+            base = dict(load_config().get("profit") or {})
+        except Exception:
+            base = {}
+        extra = self.cfg.get("profit")
+        if isinstance(extra, dict):
+            base.update(extra)
+        return base
+
+    def _resolve_min_margin(self) -> float:
+        """估算净利率下限，统一返回小数（0.18=18%）；0/未设表示不按净利率过滤。"""
+        raw = ""
+        for k in ("min_margin", "min_profit_margin", "profit_margin"):
+            if str(self.cfg.get(k) or "").strip():
+                raw = str(self.cfg.get(k))
+                break
+        if not raw:
+            raw = self._pick_pref(["净利率下限", "利润率下限", "最低净利率", "利润阈值"])
+        if str(raw).strip():
+            pct_val = self._parse_pct(raw)  # 文本抽出的数值，如 18 或 0.18
+            if "%" in str(raw):
+                val = pct_val / 100.0
+            else:
+                val = pct_val / 100.0 if pct_val > 1 else pct_val
+            return round(val, 4)
+        try:
+            val = float(self.profit_cfg.get("min_margin") or 0)
+        except Exception:
+            val = 0.0
+        # 配置段本身是小数；若被误写成 >1 的百分数值，也归一到小数。
+        return round(val / 100.0 if val > 1 else val, 4)
+
+    def _resolve_country(self, raw: str) -> str:
+        raw = str(raw or "").strip()
+        if raw:
+            return raw
+        pref = self._pick_pref(["目标市场", "国家", "站点", "地区", "市场"])
+        if not pref:
+            return str(self.meta.get("default_country") or "")
+        # 记忆值可能带备注（如“马来西亚（MY）”），在国家列表里做包含匹配取标准名。
+        for name, _code in self.meta.get("countries", []):
+            if name == pref or name in pref:
+                return name
+        return pref
+
+    # ---------- 事件 ----------
+    def log(self, text: str, level: str = "info") -> None:
+        self.emit({"type": "log", "text": str(text), "level": level, "time": time.strftime("%H:%M:%S")})
+
+    def friendly_error(self, exc: Any) -> str:
+        text = str(exc or "")
+        low = text.lower()
+        if "登录" in text:
+            return "平台要求登录或登录状态失效；请在内置浏览器登录后重跑。"
+        if "筛选" in text or "没找到" in text or "类目" in text:
+            return text
+        if "timeout" in low or "超时" in text:
+            return "页面加载超时；请检查网络或平台是否卡住，稍后重跑。"
+        if "10061" in text or "refused" in low or "连不上" in text:
+            return "本地浏览器调试端口没起来；请关闭内置浏览器后重开小莹，或运行自检修复。"
+        if "额度" in text or "quota" in low or "401" in text or "403" in text:
+            return "FastMoss 接口额度或 Key 不可用；已尝试自动回落网页模式。"
+        return f"流水线中止：{text}" if text else "流水线中止：未知原因"
+
+    def progress(self, done: int, total: int, text: str = "") -> None:
+        self.emit({"type": "progress", "done": done, "total": total, "text": text})
+
+    def stopped(self) -> bool:
+        return self.stop_event.is_set()
+
+    @property
+    def page_mode(self) -> bool:
+        return bool(self.start_page or self.end_page)
+
+    def _total_hint(self) -> int:
+        if self.page_mode:
+            first = self.start_page or 1
+            last = self.end_page or first
+            return max(1, (last - first + 1) * max(1, self.page_size))
+        return max(1, self.end_rank - self.start_rank + 1)
+
+    def _wait_if_paused(self) -> None:
+        while self.pause_event.is_set() and not self.stop_event.is_set():
+            time.sleep(0.2)
+
+    def _log_pref_sources(self) -> None:
+        """本次未显式指定、由长期记忆偏好兜底的参数，启动时标注出来。"""
+        src: List[str] = []
+        if not str(self.cfg.get("country") or "").strip() and self.country:
+            src.append(f"地区={self.country}")
+        if not str(self.cfg.get("category") or "").strip() and self.category and self.category != "全部":
+            src.append(f"类目={self.category}")
+        if not str(self.cfg.get("rank_type") or "").strip() and self.rank_type:
+            src.append(f"榜单={self.rank_type}")
+        if src:
+            self.log("以下参数来自长期记忆偏好：" + "、".join(src), "info")
+        if self.min_commission > 0:
+            self.log(f"佣金/利润下限：{self.min_commission:.1f}%（佣金已知且低于该值的商品将被跳过；佣金缺失不剔除）。", "info")
+        if self.profit_enabled and self.min_margin > 0:
+            self.log(f"估算净利率下限：{self.min_margin * 100:.1f}%（成本率假设估算，非真实采购价；"
+                     "售价缺失的商品回落佣金口径，不按净利率剔除）。", "info")
+        elif not self.profit_enabled:
+            self.log("估算净利率过滤未启用：批量筛选仍按佣金代理口径；可在 config.json 的 profit 段开启。", "info")
+
+    # ---------- 主流程 ----------
+    def run(self) -> None:
+        total = self._total_hint()
+        self.log(f"流水线启动：{self.meta.get('name')} / {self.rank_type} / {self.country} / {self.category}")
+        self._log_pref_sources()
+        if self.page_mode:
+            self.log(f"按页跑：第 {self.start_page or 1}–{self.end_page or self.start_page or 1} 页；"
+                     "按页面实际行数换算名次，不先翻前面的页。")
+        else:
+            self.log(f"名次 {self.start_rank}–{self.end_rank}，共 {total} 条；严格逐条，不并发、不跳过。")
+        self.progress(0, total, "准备中")
+        api_done = False
+        if self.platform == "fastmoss" and self.use_api:
+            try:
+                self._run_api()
+                api_done = True
+            except Exception as exc:
+                self.log(f"额度模式不可用：{exc}；自动切到网页流水线。", "warn")
+                self.emit({"type": "quota_fallback", "reason": str(exc)})
+        try:
+            if not api_done:
+                self._run_browser()
+        except Exception as exc:
+            friendly = self.friendly_error(exc)
+            self.log(f"流水线中止：{friendly}", "error")
+            self.emit({"type": "error", "text": friendly})
+        finally:
+            self.close_store()
+            self._discard_temp_shot()
+            self.emit({"type": "done", "rows": self.rows, "count": len(self.rows),
+                       "new": self.new_count, "updated": self.update_count})
+
+    def _run_api(self) -> None:
+        key = fastmoss_api.load_key()
+        if not key:
+            raise RuntimeError("未配置 FastMoss API Key")
+        if self.rank_type not in (self.meta.get("api_rank_types") or ["销量榜", "新品榜"]):
+            raise RuntimeError(f"FastMoss API 只支持销量榜/新品榜，当前“{self.rank_type}”改走网页流水线")
+        region = self._country_code()
+        if region == "":
+            raise RuntimeError("FastMoss API 缺少明确国家 code，已中止；不会用 MY 兜底。")
+        category_id = ""
+        if self.category and self.category != "全部":
+            cats = fastmoss_api.fetch_categories(region, key=key).get("categories") or []
+            category_id = next((c["id"] for c in cats if str(c.get("name")) == self.category), "")
+            if not category_id:
+                # 不能静默丢掉类目过滤，否则会把别的类目商品混进来。
+                raise RuntimeError(f"API 类目树里没找到“{self.category}”，改走网页类目筛选")
+        pagesize = 100
+        start_page = (self.start_rank - 1) // pagesize + 1
+        end_page = (self.end_rank - 1) // pagesize + 1
+        ranked: List[tuple[int, Dict[str, Any]]] = []
+        for page in range(start_page, end_page + 1):
+            if self.stopped():
+                break
+            self._wait_if_paused()
+            self.log(f"API 拉取第 {page} 页（每页 {pagesize}）")
+            data = fastmoss_api.rank_products(
+                self.rank_type, region=region, category_id=category_id,
+                pagesize=pagesize, page=page,
+                date_start=str(self.cfg.get("date_start") or ""),
+                date_end=str(self.cfg.get("date_end") or ""),
+                key=key,
+            )
+            products = data.get("products") or []
+            # 关键：按“页偏移”编号，不能把多页拼成一个列表再从 1 重排。
+            # 空页/短页/限流时，后续页仍然保留真实名次，不会前移。
+            for idx, p in enumerate(products, 1):
+                rank = (page - 1) * pagesize + idx
+                if self.start_rank <= rank <= self.end_rank:
+                    ranked.append((rank, p))
+            self.progress(min(len(ranked), self.end_rank - self.start_rank + 1),
+                          self.end_rank - self.start_rank + 1, f"API 第 {page} 页")
+        # 先完整拉完再写库，避免 API 半途失败后网页重跑产生本次重复行。
+        if not ranked:
+            raise RuntimeError("FastMoss API 没返回商品（可能额度、类目或日期无数据）")
+        for rank, p in ranked:
+            if self.stopped():
+                break
+            self._wait_if_paused()
+            raw = {
+                "排名": rank, "平台": "FastMoss", "榜单": self.rank_type,
+                "国家/地区": self.country, "商品ID": p.get("商品ID"),
+                "标题": p.get("标题"), "店铺": p.get("店铺"), "类目": p.get("类目"),
+                "售价下限": p.get("售价数值"), "售价上限": p.get("售价数值"),
+                "币种": "MYR" if region == "MY" else "",
+                "近7天销量": p.get("近7天销量"), "近7天销售额": p.get("近7天销售额"),
+                "总销量": p.get("总销量"), "总销售额": p.get("总销售额"),
+                "佣金比例": p.get("佣金比例"), "关联达人": p.get("关联达人数"),
+                "商品链接": p.get("商品链接"), "TikTok链接": p.get("TikTok链接"),
+                "采集方式": "FastMoss API",
+                "运费": "", "商品卡占比": 0, "视频占比": 0, "直播占比": 0,
+                "7天数据来源": "API",
+                "销量口径": "API近7天",
+                "数据可信度": ("高" if (num(p.get("近7天销量")) > 0 and p.get("商品ID"))
+                              else ("中" if p.get("商品ID") else "低")),
+            }
+            self._add_row(raw)
+            time.sleep(0.05)
+        self.log(f"额度模式完成，{len(self.rows)} 条。", "ok")
+
+    # ---------- 页面巡检 / 榜单校验 ----------
+    def _ensure_vision(self) -> None:
+        """惰性补齐全局 llm/ocr 配置并构造句柄；任一不可用都静默降级，不影响主流程。"""
+        if self._vision_tried:
+            return
+        self._vision_tried = True
+        try:
+            if "llm" not in self.cfg or "ocr" not in self.cfg:
+                from .config import load_config
+                g = load_config()
+                self.cfg.setdefault("llm", g.get("llm"))
+                self.cfg.setdefault("ocr", g.get("ocr"))
+        except Exception:
+            pass
+        try:
+            from .vision import LLM
+            self._llm = LLM(self.cfg)
+            if not self._llm.ready:
+                self._llm = None
+        except Exception:
+            self._llm = None
+        try:
+            from .vision import OCR
+            self._ocr = OCR(self.cfg)
+            if not self._ocr.available:
+                self._ocr = None
+        except Exception:
+            self._ocr = None
+
+    def _ensure_brain(self) -> Optional[SelectionBrain]:
+        """惰性构造选品大脑；模型未配置/禁用 lite-pro/不可用都返回 None，主流程走规则。"""
+        if self._brain_tried:
+            return self._brain
+        self._brain_tried = True
+        try:
+            if "llm" not in self.cfg:
+                from .config import load_config
+                self.cfg.setdefault("llm", (load_config().get("llm")))
+            self._brain = SelectionBrain(self.cfg)
+            if not self._brain.available:
+                self.log(f"选品大脑未启用（{self._brain.last_status}），本次按规则解析；"
+                         "页面改版缺字段时不会自动语义补全。", "info")
+        except Exception as e:  # noqa: BLE001
+            self._brain = None
+            self.log(f"选品大脑初始化失败，已降级规则解析：{e}", "warn")
+        return self._brain
+
+    def _ensure_rules(self) -> Any:
+        """惰性加载自适应规则库，并缓存当前生效的表头别名。"""
+        if self._rules_tried:
+            return self._rules
+        self._rules_tried = True
+        try:
+            self._rules = get_rules()
+            self._aliases = self._rules.aliases(self.platform)
+        except Exception as e:  # noqa: BLE001
+            self._rules = None
+            self._aliases = {}
+            self.log(f"自适应规则库加载失败，按内置别名解析：{e}", "warn")
+        return self._rules
+
+    def _adapt_first_screen(self, table: Dict[str, Any]) -> None:
+        """首屏自愈：套用上轮别名；对比基线判断改版；命中率低时大脑反推映射并回跑采纳。"""
+        rules = self._ensure_rules()
+        heads = table.get("heads") or []
+        rows = table.get("rows") or []
+        if rules is None or not heads:
+            return
+        cmp = rules.compare_baseline(self.platform, heads)
+        if cmp.get("changed"):
+            self.log(f"页面表头与上次基线偏离 {float(cmp.get('ratio') or 0):.0%}，疑似改版："
+                     f"新增 {cmp.get('added')}，消失 {cmp.get('removed')}。", "warn")
+        sample = [list(r.get("cells") or []) for r in rows[:5]]
+        from .selection_adaptive import evaluate
+        base_eval = evaluate(self.platform, heads, sample, aliases=self._aliases)
+        brain = self._ensure_brain()
+        if brain is not None and sample and base_eval["rate"] < 0.5:
+            prop = brain.propose_head_mapping(heads, sample, self.platform)
+            if prop.get("mapping"):
+                rep = rules.propose(self.platform, prop["mapping"],
+                                    float(prop.get("confidence") or 0.6),
+                                    heads, sample, sample="; ".join(heads))
+                if rep.get("accepted"):
+                    self._aliases = rules.aliases(self.platform)
+                    rules.mark_healed(self.platform)
+                    self.log(f"自适应规则已更新：{rep.get('reason')}", "ok")
+                else:
+                    self.log(f"大脑表头建议未通过回跑校验：{rep.get('reason')}", "info")
+        if rows:
+            rules.record_success(self.platform, heads)
+
+    def _diagnose_empty(self, heads: List[str]) -> Dict[str, Any]:
+        """首屏读不到行时，让大脑判断是登录墙/空榜/验证码/改版；失败返回 unknown。"""
+        brain = self._ensure_brain()
+        try:
+            text = browser().text(limit=6000).get("text") or ""
+        except Exception:
+            text = ""
+        if brain is None:
+            return {"verdict": "unknown", "layout": "", "candidate_heads": heads,
+                    "suggestion": "大脑不可用，按规则结果为准", "confidence": 0.0}
+        try:
+            return brain.diagnose(text, self.platform, heads, 0)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"页面改版诊断失败：{e}", "warn")
+            return {"verdict": "unknown", "layout": "", "candidate_heads": heads,
+                    "suggestion": "", "confidence": 0.0}
+
+    def _vision_recheck(self, reason: str) -> None:
+        """DOM/文本读不到时的截图兜底：OCR 规则为主，VL 是/否二级确认。
+
+        看到榜单内容 → 记告警继续；命中登录墙/验证/空榜/权限 → 按人话中止；
+        都判不出 → 保守中止并提示人工看截图。兜底本身失败不掩盖原始原因。
+        """
+        self._ensure_vision()
+        rt = ROOT / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        shot = rt / "browser_shot.png"
+        img = None
+        try:
+            browser().screenshot(str(shot))
+            from PIL import Image
+            if shot.exists():
+                img = Image.open(shot).convert("RGB")
+        except Exception as e:
+            self.log(f"视觉兜底截图失败：{e}", "warn")
+
+        ocr_text = ""
+        if img is not None and self._ocr is not None:
+            try:
+                ocr_text = self._ocr.read_text(img)
+            except Exception as e:
+                self.log(f"OCR 复核失败：{e}", "warn")
+
+        def _blocked(text: str) -> str:
+            low = text.lower()
+            for kw, msg in _BLOCK_HINTS:
+                if kw in low:
+                    return msg
+            return ""
+
+        # 一级：本地 OCR 规则判断（离线、不依赖模型服务）。
+        if ocr_text.strip():
+            block = _blocked(ocr_text)
+            if block:
+                raise RuntimeError(block)
+            if any(h in ocr_text.lower() for h in _LIST_HINTS):
+                self.log("视觉兜底：DOM 未读到表头，但截图 OCR 识别到榜单内容，继续尝试采集。", "warn")
+                return
+            # OCR 有文字但既不像榜单也不像阻断：落到 VL 二级。
+
+        # 二级：本地 VL 是/否确认（OCR 不可用/为空/判不出时）。
+        if img is not None and self._llm is not None:
+            try:
+                ok = self._llm.ask_yes_no(
+                    img, "截图里是否显示一个可浏览的商品榜单表格，包含商品名、价格、销量或销售额等列？")
+                if ok:
+                    self.log("视觉兜底：模型确认截图里是商品榜单，DOM 结构可能已改版，继续尝试采集。", "warn")
+                    return
+                raise RuntimeError("视觉兜底：模型判断当前页面不是可浏览的商品榜单；请刷新页面或核对平台状态。")
+            except RuntimeError:
+                raise
+            except Exception as e:
+                self.log(f"VL 复核失败：{e}", "warn")
+
+        # 都判不出：保守中止，保留原始原因。
+        raise RuntimeError(f"{reason}；截图兜底也未能确认页面状态，请人工查看内置浏览器后重跑。")
+
+    def _inspect_page(self) -> None:
+        """开跑前先上前看页面：加载、表头、阻断提示。通过才放行采集。"""
+        b = browser()
+        res = _result(b.eval(_JS_PREFLIGHT)) or {}
+        if not res:
+            self._vision_recheck("读不到页面状态，可能浏览器卡住或页面被拦截")
+            return
+        ready = str(res.get("ready") or "")
+        text_len = int(res.get("textLen") or 0)
+        heads = res.get("heads") or []
+        blocked = res.get("blocked") or []
+        if ready != "complete" or text_len < 120:
+            self._vision_recheck("页面尚未加载完成或正文为空；请检查网络或平台是否卡住")
+            return
+        if not heads:
+            self._vision_recheck("没读到榜单表头，表格可能未渲染或页面已改版")
+            return
+        norm_heads = [self._norm_text(h) for h in heads]
+        spec = _REQUIRED_HEADS.get(self.platform, _REQUIRED_HEADS["fastmoss"])
+        missing = [m for m in spec["must"] if not any(m in h for h in norm_heads)]
+        if missing:
+            self.log(f"页面巡检：未找到预期表头 {missing}（当前：{heads}），可能是页面改版或未登录。", "warn")
+        if blocked:
+            self.log(f"页面巡检：检测到页面提示「{('、'.join(blocked))}」，可能是登录墙/空榜/验证弹窗。", "warn")
+        self.log(f"页面巡检通过：表头 {len(heads)} 列，当前 {res.get('rowCount')} 行；"
+                 f"{'、'.join(heads)}", "ok")
+
+    def _audit_table(self, heads: List[str], rows: List[Dict[str, Any]]) -> None:
+        """整页行列对齐 + 数值形态前置校验。样本多数异常才中止，个别存疑只标记。"""
+        if not heads or not rows:
+            return
+        norm_heads = [self._norm_text(h) for h in heads]
+        spec = _REQUIRED_HEADS.get(self.platform, _REQUIRED_HEADS["fastmoss"])
+        placeholder = {"", "-", "--", "—", "－", "n/a", "N/A", "null"}
+        num_idx = [i for i, h in enumerate(norm_heads)
+                   if "环比" not in h and any(k in h for k in spec["numeric"])]
+        sample = rows[:10]
+        issues = 0
+        for item in sample:
+            cells = item.get("cells") or []
+            if len(cells) < len(heads) - 1:
+                issues += 1
+                continue
+            for i in num_idx:
+                if i < len(cells):
+                    txt = str(cells[i] or "").strip()
+                    if txt in placeholder:
+                        continue
+                    if num(txt) == 0.0 and pct(txt) == 0.0:
+                        issues += 1
+        bad_ratio = issues / max(1, len(sample))
+        if bad_ratio >= 0.5:
+            raise RuntimeError(
+                f"榜单行列对齐/数值校验异常：{issues}/{len(sample)} 个样本行疑似串行或数值错乱，"
+                "已中止以避免采错数据；请刷新页面或核对平台是否改版。")
+        if issues:
+            self.log(f"榜单校验：{issues} 个样本行数值形态存疑，将在对应行标记可信度。", "warn")
+        else:
+            self.log("榜单校验：表头与行列对齐，销量/销售额等数值列形态正常。", "ok")
+
+    # ---------- 网页 ----------
+    def _run_browser(self) -> None:
+        b = browser()
+        url = self._page_url()
+        self.log(f"打开榜单：{url}")
+        st = b.open(url, wait=30)
+        win = (st or {}).get("window") or {}
+        if not (st or {}).get("ok"):
+            raise RuntimeError("内置浏览器打不开榜单页")
+        try:
+            wait_text = "商品类目" if self.platform == "zhenghe" else "商品分类"
+            b.wait_for(text=wait_text, timeout=20)
+            row_sel = ("table tbody tr, li a[href], [class*='card'] a[href], [class*='item'] a[href]"
+                       if self.platform == "feigua" else "table tbody tr")
+            b.wait_for(selector=row_sel, timeout=20)
+        except Exception:
+            pass
+        time.sleep(1.2)
+        self._inspect_page()
+        if win.get("guest") and self.platform == "fastmoss":
+            self.list_only = True
+            self.log("FastMoss 当前未登录：只采榜单行（标题/价格/销量/佣金），详情和主图跳过；"
+                     "登录后重跑可补全。不会因为未登录整条流水线中止。", "warn")
+        if self.platform == "zhenghe" and self._zhenghe_needs_login():
+            self.list_only = True
+            self.log("郑和当前未登录。榜单行仍可采，详情页会跳过；登录后重跑即可拿全字段。", "warn")
+        if self.platform == "feigua" and self._feigua_needs_login():
+            self.list_only = True
+            self.log("飞瓜数据当前未登录。榜单行仍可采，详情页会跳过；登录后重跑即可拿全字段。", "warn")
+
+        self._apply_page_filters()
+        time.sleep(1.5)
+        first = self._read_table()
+        if not first.get("rows"):
+            diag = self._diagnose_empty(first.get("heads") or [])
+            hint = diag.get("suggestion") or ""
+            verdict = diag.get("verdict") or "unknown"
+            rules = self._ensure_rules()
+            if rules is not None:
+                rules.record_fail(self.platform, first.get("heads") or [], verdict, hint)
+            msg = "筛选后没有读到榜单行；请确认账号状态或页面是否为空"
+            if hint:
+                msg += f"。AI 页面诊断（{verdict}）：{hint}"
+            raise RuntimeError(msg)
+        self._adapt_first_screen(first)
+        self._audit_table(first.get("heads") or [], first["rows"])
+        self.page_size = max(1, len(first["rows"]))
+        self.log(f"榜单每页 {self.page_size} 行，开始按名次逐条进入详情。")
+        total = self._total_hint()
+        self.progress(0, total, "开始采集")
+
+        # 按页模式直接打开用户填的页；按名次模式按起点换算页码。
+        start_page = self.start_page or ((self.start_rank - 1) // self.page_size + 1)
+        max_page = self.end_page or ((self.end_rank - 1) // self.page_size + 1)
+        page = start_page
+        # 用页码而不是“已采条数”控制循环：起点 500 时只读第 50 页，不会继续翻空页。
+        while page <= max_page and not self.stopped():
+            if page > 1:
+                if not self._goto_page(page):
+                    self.log(f"翻到第 {page} 页失败，停止。", "error")
+                    break
+            table = self._read_table()
+            rows = table.get("rows") or []
+            heads = table.get("heads") or []
+            if not rows:
+                self.log(f"第 {page} 页没有数据，停止。", "warn")
+                break
+            self._audit_table(heads, rows)
+            base_rank = (page - 1) * self.page_size
+            for idx, item in enumerate(rows):
+                if self.stopped():
+                    break
+                rank = base_rank + idx + 1
+                if rank < self.start_rank:
+                    continue
+                if rank > self.end_rank:
+                    break
+                self._wait_if_paused()
+                detail = self._capture_one(idx, item, heads, rank)
+                self._add_row(detail)
+                self.processed += 1
+                self.emit({"type": "progress", "done": self.processed,
+                           "total": self._total_hint(),
+                           "text": f"第 {rank} 名"})
+                time.sleep(float(self.cfg.get("interval") or 0.9))
+            page += 1
+        self.log(f"网页流水线完成，{len(self.rows)} 条。", "ok")
+
+    def _page_url(self) -> str:
+        path = str(self.meta.get("rank_paths", {}).get(self.rank_type) or "")
+        if self.platform == "fastmoss":
+            code = self._country_code()
+            if not code:
+                raise RuntimeError("FastMoss 缺少明确国家 code，已中止；不会用 MY 兜底。")
+            sep = "&" if "?" in path else "?"
+            return f"{FASTMOSS_BASE}{path}{sep}region={code}"
+        if self.platform == "feigua":
+            sub_path = FEIGUA_SUB_RANK_PATHS.get(self.sub_rank or "")
+            if sub_path and self.sub_rank not in ("全部", ""):
+                return FEIGUA_BASE + sub_path
+            if path.startswith("http"):
+                return path
+            return FEIGUA_BASE + (path or "/home/Product")
+        return f"{ZHENGHE_BASE}{path or '/product/sales'}"
+
+    def _country_code(self) -> str:
+        for name, code in self.meta.get("countries", []):
+            if name == self.country:
+                return code
+        return ""
+
+    def _zhenghe_needs_login(self) -> bool:
+        try:
+            text = (browser().text(limit=4000).get("text") or "")
+        except Exception:
+            return False
+        return "注册 / 登录" in text or "注册/登录" in text
+
+    def _feigua_needs_login(self) -> bool:
+        try:
+            text = (browser().text(limit=4000).get("text") or "")
+        except Exception:
+            return False
+        return ("注册 / 登录" in text or "注册/登录" in text or "请先登录" in text
+                or "开通会员" in text)
+
+    def _apply_page_filters(self) -> None:
+        b = browser()
+        if self.platform == "zhenghe":
+            period = str(self.cfg.get("period") or "")
+            if period:
+                r = _result(b.eval(_js(_JS_RANK_PERIOD, value=period)))
+                self.log(f"榜单周期：{period} {'已切换' if r else '切换失败'}", "info" if r else "warn")
+                time.sleep(1.2)
+        cat_title = "商品类目" if self.platform == "zhenghe" else "商品分类"
+        if self.platform == "feigua":
+            self.log("国内抖音榜单，不做国家/地区筛选。")
+            # 飞瓜榜单/成交渠道的真实深链需会员态复测回填；未配置直达路径时明确告知，
+            # 避免用户以为所选榜单/渠道已经生效。
+            rank_path = str(self.meta.get("rank_paths", {}).get(self.rank_type) or "")
+            if not rank_path:
+                self.log(f"所选榜单「{self.rank_type}」尚未配置直达链接，已进入商品库首页；"
+                         "请在内置浏览器页面内点选对应榜单后再采。", "warn")
+        elif self.country and self.country not in ("全球", "全部"):
+            self._apply_filter("国家/地区", self.country)
+        else:
+            self.log("国家/地区：全球/全部，不点筛选，直接采全量。")
+        if self.category and self.category not in ("全部", "全站"):
+            try:
+                self._apply_filter(cat_title, self.category)
+                self.applied_category = self.category
+            except RuntimeError as exc:
+                # 细分是人工猜的词，页面没有该标签时不能硬中止，也不能假装筛成功。
+                # 退回一级类目，并在每行“筛选口径”和日志里写清楚。
+                if self.category1 and self.category1 not in ("全部", self.category):
+                    self.log(f"细分类目“{self.category}”页面不支持，退回一级“{self.category1}”：{exc}", "warn")
+                    self._apply_filter(cat_title, self.category1)
+                    self.applied_category = self.category1
+                    self.filter_fallback = True
+                else:
+                    raise
+        else:
+            self.log(f"{cat_title}：全部，不点筛选。")
+
+        if self.platform == "feigua" and self.sub_rank and self.sub_rank not in ("全部", ""):
+            self.log(f"飞瓜成交渠道：{self.sub_rank}（渠道路由待会员态复测，当前按全量渠道采集）。", "warn")
+
+        if self.platform == "fastmoss":
+            shop_type = str(self.cfg.get("shop_type") or "全部")
+            if shop_type and shop_type != "全部":
+                self._apply_filter("店铺类型", shop_type)
+            # 上架时间写完后必须读回校验；失败就中止，不能让用户以为已经按日期过滤。
+            for which, key, label in (("start", "date_start", "开始"), ("end", "date_end", "结束")):
+                val = str(self.cfg.get(key) or "")
+                if not val:
+                    continue
+                r = _result(b.eval(_js(_JS_SET_DATE, which=which, value=val)))
+                time.sleep(0.8)
+                readback = str(_result(b.eval(_js(_JS_GET_DATE, which=which))) or "")
+                norm_val = val.replace("/", "-").replace(".", "-").strip()
+                norm_read = readback.replace("/", "-").replace(".", "-").strip()
+                if not r or norm_val not in norm_read:
+                    raise RuntimeError(
+                        f"上架时间{label}写入后读回不一致：目标“{val}”，页面“{readback or '空'}”；"
+                        "为避免误采全量数据，已中止。"
+                    )
+                self.log(f"上架时间{label}：{val} 已写入并读回校验")
+            time.sleep(1.0)
+
+    @staticmethod
+    def _norm_text(s: str) -> str:
+        return re.sub(r"[\s\u00a0:：]+", "", str(s or ""))
+
+    def _discard_temp_shot(self) -> None:
+        """视觉兜底若临时截过图，看完即删，不在 runtime 留档。"""
+        rt = ROOT / "runtime"
+        for name in ("browser_shot.png", "browser_shot.jpg"):
+            try:
+                p = rt / name
+                if p.exists():
+                    p.unlink()
+            except Exception:
+                pass
+
+    def _apply_generic(self, title: str, value: str) -> bool:
+        """结构无关的通用筛选：枚举全页可见可点元素，按文本语义匹配；
+        找不到/读回不一致返回 False，交上层走既有结构路径兜底。"""
+        b = browser()
+        aliases = _SIDE_ALIASES.get(title, [])
+        titles = [title, *aliases]
+        want = self._norm_text(value)
+        if not want:
+            return False
+
+        def read_current() -> str:
+            r = _result(b.eval(_js(_JS_READ_VALUE, titles=titles))) or {}
+            cur = self._norm_text(str(r.get("current") or ""))
+            checked = [self._norm_text(x) for x in (r.get("checked") or [])]
+            return cur + "|" + "|".join(checked)
+
+        def click_by_text(kw: str, mode: str) -> bool:
+            r = _result(b.eval(_js(_JS_CLICK_TEXT, want=kw, mode=mode)))
+            return isinstance(r, dict) and bool(r.get("ok"))
+
+        # 已是目标值则短路。
+        if want in read_current():
+            self.log(f"{title} → {value} 已生效（页面当前即为目标）")
+            return True
+
+        # 展开标题按钮：标题优先，别名逐个补试。
+        opened = False
+        for _ in range(2):
+            if click_by_text(title, "contains"):
+                opened = True
+                break
+            if any(click_by_text(al, "contains") for al in aliases):
+                opened = True
+                break
+            time.sleep(0.8)
+        if not opened:
+            return False
+
+        time.sleep(1.0)
+
+        def pick_value() -> bool:
+            for mode in ("exact", "contains"):
+                for _ in range(2):
+                    if click_by_text(value, mode):
+                        return True
+                    time.sleep(0.8)
+            return False
+
+        if not pick_value():
+            return False
+
+        time.sleep(1.2)
+        # 读回校验；不一致再重试一轮展开+选择。
+        if want not in read_current():
+            self.log(f"{title} 读回不一致，重试一轮通用匹配。", "warn")
+            click_by_text(title, "contains")
+            time.sleep(1.0)
+            pick_value()
+            time.sleep(1.2)
+            if want not in read_current():
+                return False
+        self.log(f"{title} → {value} 已生效（通用语义匹配）")
+        return True
+
+    def _apply_filter(self, title: str, value: str) -> None:
+        b = browser()
+        if not value or value in ("全部", "全球", "全站"):
+            self.log(f"{title}：{value or '空'}，按全量处理，不点击。")
+            return
+        # 首选：结构无关的通用语义匹配（前端改版自适应，不依赖固定选择器）。
+        try:
+            if self._apply_generic(title, value):
+                return
+        except Exception as exc:
+            self.log(f"通用筛选“{title}”未生效，回退既有结构路径：{exc}", "warn")
+        # 回退1：FastMoss 侧栏折叠按钮 + 浮层列表旧路径。
+        if self.platform == "fastmoss" and title in _SIDE_ALIASES:
+            try:
+                self._apply_side_filter(title, value)
+                return
+            except RuntimeError as exc:
+                self.log(f"侧栏筛选“{title}”未生效，回退行内筛选：{exc}", "warn")
+        res: Any = {}
+        for attempt in range(3):
+            res = _result(b.eval(_js(_JS_FILTER, title=title, value=value)))
+            if isinstance(res, dict) and res.get("ok"):
+                break
+            time.sleep(1.0)
+        if not (isinstance(res, dict) and res.get("ok")) and title in ("商品分类", "商品类目"):
+            # FastMoss 类目折叠时先展开
+            if isinstance(res, dict) and res.get("err") in ("no-value", "no-row"):
+                for label in ("展开", "更多", "全部类目"):
+                    try:
+                        b.click(text=label)
+                        time.sleep(0.8)
+                        res = _result(b.eval(_js(_JS_FILTER, title=title, value=value)))
+                        if isinstance(res, dict) and res.get("ok"):
+                            break
+                    except Exception:
+                        continue
+        if isinstance(res, dict) and res.get("ok"):
+            time.sleep(1.2)
+            sel = _result(b.eval(_js(_JS_SELECTED, title=title))) or ""
+            sel = str(sel)
+            target = re.sub(r"[\s\u00a0:：]+", "", str(value))
+            if target not in re.sub(r"[\s\u00a0:：]+", "", sel):
+                raise RuntimeError(
+                    f"{title} 筛选未生效：目标“{value}”，页面选中态“{sel or '未知'}”；"
+                    "为避免把错误国家/类目数据写进结果，已中止。"
+                )
+            self.log(f"{title} → {value} 已生效")
+        else:
+            err = res.get("err") if isinstance(res, dict) else "未知"
+            raise RuntimeError(
+                f"{title} 切换“{value}”失败：{err}；为避免静默错数据，已中止。"
+            )
+
+    def _apply_side_filter(self, title: str, value: str) -> None:
+        """FastMoss 侧栏折叠按钮 + fixed 浮层的筛选路径。"""
+        b = browser()
+        aliases = _SIDE_ALIASES.get(title, [])
+        opened = False
+        res: Any = {}
+        for _ in range(3):
+            res = _result(b.eval(_js(_JS_SIDE_OPEN, title=title, value=value, aliases=aliases)))
+            if isinstance(res, dict) and res.get("ok"):
+                if res.get("already"):
+                    self.log(f"{title} → {value} 已生效（页面当前即为目标）")
+                    return
+                opened = True
+                break
+            time.sleep(1.0)
+        if not opened:
+            err = res.get("err") if isinstance(res, dict) else "未知"
+            raise RuntimeError(f"{title} 展开筛选失败：{err}")
+        time.sleep(1.2)
+        picked = False
+        for _ in range(3):
+            res = _result(b.eval(_js(_JS_SIDE_PICK, value=value)))
+            if isinstance(res, dict) and res.get("ok"):
+                picked = True
+                break
+            time.sleep(1.0)
+        if not picked:
+            err = res.get("err") if isinstance(res, dict) else "未知"
+            raise RuntimeError(f"{title} 浮层里没找到“{value}”：{err}")
+        time.sleep(1.2)
+        cur = str(_result(b.eval(_js(_JS_SIDE_CURRENT, title=title, aliases=aliases))) or "")
+        target = re.sub(r"[\s\u00a0:：]+", "", str(value))
+        if target not in re.sub(r"[\s\u00a0:：]+", "", cur):
+            raise RuntimeError(
+                f"{title} 筛选未生效：目标“{value}”，页面选中态“{cur or '未知'}”；"
+                "为避免把错误国家/类目数据写进结果，已中止。"
+            )
+        self.log(f"{title} → {value} 已生效")
+
+    def _read_table(self) -> Dict[str, Any]:
+        if self.platform == "feigua":
+            js = _JS_ROWS_FEIGUA
+        elif self.platform == "fastmoss":
+            js = _JS_ROWS_FASTMOSS
+        else:
+            js = _JS_ROWS_ZHENGHE
+        for _ in range(3):
+            res = _result(browser().eval(js))
+            if isinstance(res, dict) and res.get("rows"):
+                return res
+            time.sleep(1.2)
+        return res if isinstance(res, dict) else {}
+
+    def _goto_page(self, page: int) -> bool:
+        b = browser()
+        if self.platform == "fastmoss":
+            for attempt in range(3):
+                res = _result(b.eval(_js(_JS_GOTO_FASTMOSS, page=page)))
+                time.sleep(2.2)
+                if not (isinstance(res, dict) and res.get("ok")):
+                    continue
+                state = _result(b.eval(_JS_PAGE_STATE)) or {}
+                actual = int(state.get("page") or 0) if isinstance(state, dict) else 0
+                if actual == page:
+                    return True
+                if actual == 0:
+                    self.log(f"翻页校验读不到当前页码（目标第 {page} 页），不能当成功，重试。", "error")
+                else:
+                    self.log(f"翻页校验失败：目标第 {page} 页，实际第 {actual} 页，重试。", "warn")
+                time.sleep(0.8)
+            return False
+
+        # 飞瓜：分页结构与郑和不一定相同，用兼容型页码探测；读不到页码时不假装翻页成功。
+        if self.platform == "feigua":
+            state = _result(b.eval(_JS_PAGE_STATE_FEIGUA)) or {}
+            current = int(state.get("page") or 0) if isinstance(state, dict) else 0
+            if current == 0:
+                self.log("飞瓜分页结构未适配：读不到当前页码，本次只采第一页；"
+                         "需要更多页请在内置浏览器手动翻页后重跑。", "error")
+                return False
+            attempts = 0
+            while current < page and attempts < page + 2:
+                res = _result(b.eval(_JS_NEXT_PAGE))
+                time.sleep(2.0)
+                if not (isinstance(res, dict) and res.get("ok")):
+                    self.log("飞瓜没有可点的“下一页”，已到最后一页。", "warn")
+                    return False
+                state = _result(b.eval(_JS_PAGE_STATE_FEIGUA)) or {}
+                nxt = int(state.get("page") or 0) if isinstance(state, dict) else 0
+                if nxt == 0 or nxt <= current:
+                    self.log(f"飞瓜翻页没有前进：当前第 {current} 页，目标第 {page} 页。", "error")
+                    return False
+                current = nxt
+                attempts += 1
+            return current == page
+
+        # 郑和没有“跳到第 N 页”，按当前页码逐页点下一页；读不到页码就失败，
+        # 不再用“点两次下一页”假装成功。
+        state = _result(b.eval(_JS_PAGE_STATE)) or {}
+        current = int(state.get("page") or 0) if isinstance(state, dict) else 0
+        if current == 0:
+            self.log("郑和分页状态读不到当前页码，已中止，避免重复/错位。", "error")
+            return False
+        attempts = 0
+        while current < page and attempts < page + 2:
+            res = _result(b.eval(_JS_NEXT_PAGE))
+            time.sleep(2.0)
+            if not (isinstance(res, dict) and res.get("ok")):
+                return False
+            state = _result(b.eval(_JS_PAGE_STATE)) or {}
+            nxt = int(state.get("page") or 0) if isinstance(state, dict) else 0
+            if nxt == 0 or nxt <= current:
+                self.log(f"郑和翻页没有前进：当前第 {current} 页，目标第 {page} 页。", "error")
+                return False
+            current = nxt
+            attempts += 1
+        return current == page
+
+    def _capture_one(self, idx: int, item: Dict[str, Any], heads: List[str], rank: int) -> Dict[str, Any]:
+        self._ensure_rules()
+        fallback = list_row(heads, item.get("cells") or [], self.platform, rank=rank,
+                            rank_type=self.rank_type, country=self.country,
+                            url=item.get("href") or "", extra_aliases=self._aliases)
+        fallback["筛选口径"] = self.applied_category + ("（细分未生效，已退回一级）" if self.filter_fallback else "")
+        if item.get("img"):
+            fallback["主图"] = self._download_image(rank, "", item["img"]) or item["img"]
+        # 大脑：规则快路径之后，对仍缺失的榜单字段做语义补缺；失败保留规则结果。
+        brain = self._ensure_brain()
+        if brain is not None:
+            try:
+                brain.fill_list_row(fallback, heads, item.get("cells") or [], self.platform, rank=rank)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"第 {rank} 名榜单行 AI 补缺失败，保留规则结果：{e}", "warn")
+        fallback_source = ("榜单行"
+                           if (num(fallback.get("近7天销量")) or
+                               num(fallback.get("近7天销售额")))
+                           else "")
+        detail: Optional[Dict[str, Any]] = None
+        if self.platform == "fastmoss":
+            href = item.get("href") or ""
+            if href and not self.list_only:
+                for attempt in range(2):
+                    detail = self._fastmoss_detail(
+                        urljoin(FASTMOSS_BASE, href), rank, fallback.get("标题") or "")
+                    if detail or self.stopped():
+                        break
+                    self.log(f"第 {rank} 名详情失败，2 秒后重试一次。", "warn")
+                    time.sleep(2.0)
+            elif href and self.list_only:
+                if not self.detail_warned:
+                    self.log("未登录模式：只采榜单行，详情/主图跳过；不把未知字段当 0。", "warn")
+                    self.detail_warned = True
+        elif self.platform == "feigua":
+            href = item.get("href") or ""
+            if href and not self.list_only:
+                detail = self._feigua_detail(
+                    urljoin(FEIGUA_BASE, href), rank, fallback.get("标题") or "")
+            elif href and self.list_only:
+                if not self.detail_warned:
+                    self.log("未登录模式：只采榜单行，飞瓜详情/主图跳过；不把未知字段当 0。", "warn")
+                    self.detail_warned = True
+        else:
+            if not self.detail_warned and not self.list_only:
+                detail = self._zhenghe_detail(idx, rank, fallback.get("标题") or "")
+            if detail is None:
+                if not self.detail_warned:
+                    self.log("郑和详情页打不开（多半是未登录）。后续名次只保留榜单行数据。", "warn")
+                    self.detail_warned = True
+
+        detail_text = ""
+        row = dict(fallback)
+        row["7天数据来源"] = fallback_source
+        row["数据可信度"] = ("高" if fallback_source and num(fallback.get("售价下限"))
+                             else ("中" if fallback_source else "低"))
+        row["GMV校验"] = ""
+        if detail:
+            detail_text = str(detail.pop("__detail_text", "") or "")
+            old_total = num(fallback.get("总销量"))
+            new_total = num(detail.get("总销量"))
+            old_gmv = num(fallback.get("总销售额"))
+            new_gmv = num(detail.get("总GMV")) or num(detail.get("总销售额"))
+            gmv_check = ""
+            if old_gmv and new_gmv:
+                ratio = max(old_gmv, new_gmv) / max(1.0, min(old_gmv, new_gmv))
+                if ratio > 1.2:
+                    gmv_check = (f"榜单总销售额与详情总GMV差异大"
+                                 f"（{old_gmv:.0f} vs {new_gmv:.0f}），保留榜单值")
+            if old_total and new_total:
+                ratio = max(old_total, new_total) / max(1.0, min(old_total, new_total))
+                if ratio > 1.2 and not gmv_check:
+                    gmv_check = f"榜单总销量与详情差异大（{old_total:.0f} vs {new_total:.0f}），请核对"
+            for k, v in detail.items():
+                if v in ("", 0, 0.0, None):
+                    continue
+                if k in ("数据可信度", "GMV校验", "7天数据来源"):
+                    continue
+                if k == "总销售额" and old_gmv:
+                    # 榜单行已有总销售额时，详情里的“总销售额”可能是别的周期口径，
+                    # 不覆盖榜单值；详情的总GMV单独保留在“总GMV”字段。
+                    continue
+                if k in ("近7天销量", "近7天销售额") and not detail.get("7天数据来源"):
+                    continue
+                row[k] = v
+            row["采集方式"] = "网页逐条详情"
+            if detail.get("7天数据来源") == "详情页":
+                row["7天数据来源"] = "详情页"
+            row["GMV校验"] = gmv_check
+            if gmv_check:
+                row["数据可信度"] = "中"
+            elif row.get("7天数据来源"):
+                row["数据可信度"] = "高" if num(row.get("售价下限")) else "中"
+            else:
+                row["数据可信度"] = "低"
+        # 大脑：详情正文语义补缺（只补规则仍为空的字段；数值必须来自原文）。
+        if detail_text:
+            brain = self._ensure_brain()
+            if brain is not None:
+                try:
+                    brain.fill_detail(row, detail_text, self.platform,
+                                      title=str(row.get("标题") or ""))
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"第 {rank} 名详情 AI 补缺失败，保留规则结果：{e}", "warn")
+        row = normalize_row(row, self.platform)
+        row = validate_row(row)
+        row.update(ai_judge(row))
+        if detail is None:
+            note = ("未登录，只采榜单行（详情/主图未取到）" if self.list_only
+                    else "详情未取到（未登录或页面拦截），仅榜单行数据")
+            risk = str(row.get("风险提示") or "")
+            if note not in risk:
+                row["风险提示"] = (risk + "；" if risk else "") + note
+        row["排名"] = rank
+        row["国家/地区"] = self.country
+        row["榜单"] = self.rank_type
+        return row
+
+    def _fastmoss_detail(self, url: str, rank: int, title: str) -> Optional[Dict[str, Any]]:
+        b = browser()
+        st = b.new_tab(url, activate=True)
+        tabs = (st or {}).get("tabs") or []
+        if not (st or {}).get("ok"):
+            self.log(f"第 {rank} 名详情标签打开失败", "warn")
+            return None
+        time.sleep(1.0)
+        try:
+            try:
+                b.wait_for(text="总GMV", timeout=14)
+            except Exception:
+                pass
+            try:
+                b.wait_for(text="佣金率", timeout=8)
+            except Exception:
+                pass
+            try:
+                b.wait_for(selector="img[src*='tt_product']", timeout=6)
+            except Exception:
+                pass
+            time.sleep(0.6)
+            text = b.text(limit=22000).get("text") or ""
+            if len(text) < 200 or not any(k in text for k in (
+                "商品详情", "商品信息", "总GMV", "数据总览", "佣金率")):
+                st2 = b.state()
+                if (st2.get("window") or {}).get("guest"):
+                    self.log("详情页要求登录，已跳过详情。", "warn")
+                return None
+            actual_url = (b.state().get("window") or {}).get("url") or url
+            row = parse_detail_text(text, "fastmoss", title=title, url=actual_url,
+                                    rank=rank, rank_type=self.rank_type, country=self.country)
+            row["__detail_text"] = text
+            if bool(self.cfg.get("collect_ads")):
+                try:
+                    hit = b.click(text="投流分析")
+                    time.sleep(1.5)
+                    ad_text = b.text(limit=12000).get("text") or ""
+                    ad = parse_ad_text(ad_text)
+                    for k, v in ad.items():
+                        if v not in ("", 0, 0.0, None):
+                            row[k] = v
+                    self.log(f"第 {rank} 名投流分析：{'已采到' if any(ad.values()) else '页面未返回数据'}",
+                             "info" if any(ad.values()) else "warn")
+                except Exception as ad_exc:
+                    self.log(f"第 {rank} 名投流分析跳过：{ad_exc}", "warn")
+            img = _result(b.eval(_JS_IMAGE)) or ""
+            if img:
+                row["主图"] = self._download_image(rank, row.get("商品ID") or "", img) or img
+            return row
+        except Exception as exc:
+            self.log(f"第 {rank} 名详情解析失败：{exc}", "warn")
+            return None
+        finally:
+            try:
+                b.close_tab()
+            except Exception:
+                pass
+
+    def _feigua_detail(self, url: str, rank: int, title: str) -> Optional[Dict[str, Any]]:
+        b = browser()
+        st = b.new_tab(url, activate=True)
+        if not (st or {}).get("ok"):
+            self.log(f"第 {rank} 名飞瓜详情标签打开失败", "warn")
+            return None
+        time.sleep(1.0)
+        try:
+            try:
+                b.wait_for(text="佣金", timeout=12)
+            except Exception:
+                pass
+            try:
+                b.wait_for(selector="img", timeout=6)
+            except Exception:
+                pass
+            time.sleep(0.6)
+            text = b.text(limit=22000).get("text") or ""
+            if len(text) < 200 or not any(k in text for k in
+                    ("佣金", "销量", "销售额", "店铺", "小店")):
+                return None
+            actual_url = (b.state().get("window") or {}).get("url") or url
+            row = parse_detail_text(text, "feigua", title=title, url=actual_url,
+                                    rank=rank, rank_type=self.rank_type, country=self.country)
+            row["__detail_text"] = text
+            img = _result(b.eval(_JS_IMAGE)) or ""
+            if img:
+                row["主图"] = self._download_image(rank, row.get("商品ID") or "", img) or img
+            return row
+        except Exception as exc:
+            self.log(f"第 {rank} 名飞瓜详情解析失败：{exc}", "warn")
+            return None
+        finally:
+            try:
+                b.close_tab()
+            except Exception:
+                pass
+
+    def _zhenghe_detail(self, idx: int, rank: int, title: str) -> Optional[Dict[str, Any]]:
+        b = browser()
+        before = b.state()
+        before_url = (before.get("window") or {}).get("url") or ""
+        tabs_before = len(before.get("tabs") or [])
+        opened_new = False
+        navigated = False
+        try:
+            res = _result(b.eval(_js(_JS_CLICK_ZHENGHE, index=idx)))
+            if not (isinstance(res, dict) and res.get("ok")):
+                return None
+            time.sleep(2.2)
+            after = b.state()
+            tabs = after.get("tabs") or []
+            after_url = (after.get("window") or {}).get("url") or before_url
+            if len(tabs) > tabs_before:
+                opened_new = True
+                time.sleep(1.0)
+                text = b.text(limit=18000).get("text") or ""
+                img = _result(b.eval(_JS_IMAGE)) or ""
+                row = parse_detail_text(text, "zhenghe", title=title, url=after_url,
+                                        rank=rank, rank_type=self.rank_type, country=self.country)
+                row["__detail_text"] = text
+                if img:
+                    row["主图"] = self._download_image(rank, row.get("商品ID") or "", img) or img
+                return row
+            if after_url and after_url != before_url:
+                navigated = True
+                time.sleep(0.8)
+                text = b.text(limit=18000).get("text") or ""
+                img = _result(b.eval(_JS_IMAGE)) or ""
+                row = parse_detail_text(text, "zhenghe", title=title, url=after_url,
+                                        rank=rank, rank_type=self.rank_type, country=self.country)
+                row["__detail_text"] = text
+                if img:
+                    row["主图"] = self._download_image(rank, row.get("商品ID") or "", img) or img
+                return row
+            return None
+        finally:
+            # 异常也要关闭新标签/返回榜单，避免漏标签、后续名次点错页。
+            if opened_new:
+                try:
+                    b.close_tab()
+                except Exception:
+                    pass
+            elif navigated:
+                try:
+                    b.back()
+                    time.sleep(1.5)
+                except Exception:
+                    pass
+
+    def _download_image(self, rank: int, product_id: str, url: str) -> str:
+        try:
+            if not url.lower().startswith("http"):
+                return ""
+            path = image_path(rank, product_id, url)
+            referer = FASTMOSS_BASE + "/" if self.platform == "fastmoss" else ZHENGHE_BASE + "/"
+            req = urllib.request.Request(url, headers={"User-Agent": IMAGE_UA, "Referer": referer})
+            max_bytes = 8 * 1024 * 1024
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                ctype = str(resp.headers.get("Content-Type") or "").lower()
+                if ctype and not ctype.startswith("image/"):
+                    return ""
+                length = str(resp.headers.get("Content-Length") or "")
+                if length.isdigit() and int(length) > max_bytes:
+                    self.log(f"第 {rank} 名主图超过 8MB，已跳过。", "warn")
+                    return ""
+                data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes or len(data) < 1000:
+                return ""
+            path.write_bytes(data)
+            return str(path)
+        except Exception:
+            return ""
+
+    def close_store(self) -> None:
+        if self.store:
+            try:
+                self.store.close()
+            except Exception:
+                pass
+            self.store = None
+
+    def _add_row(self, row: Dict[str, Any]) -> None:
+        if not row.get("标题") or not str(row.get("标题")).strip():
+            row["标题"] = "（标题未识别）"
+        row = normalize_row(row, self.platform)
+        if "AI分" not in row or not row.get("AI分"):
+            row.update(ai_judge(row))
+        # 用本次成本假设重算估算利润，覆盖 ai_judge 的默认假设结果。
+        est = estimate_profit(row, self.profit_cfg)
+        row.update(est)
+        # 估算净利率过滤：仅对可估算（有售价）的行剔除；售价缺失回落佣金口径，不冒充。
+        if self.profit_enabled and self.min_margin > 0:
+            if est.get("可估算"):
+                margin = num(est.get("估算净利率"))
+                if margin < self.min_margin:
+                    self.rejected_by_threshold += 1
+                    self.log(f"第 {row.get('排名', '?')} 名估算净利率 {margin * 100:.1f}% 低于下限 "
+                             f"{self.min_margin * 100:.1f}%，已按估算口径跳过。", "warn")
+                    return
+            else:
+                self.log(f"第 {row.get('排名', '?')} 名售价缺失，无法估算净利率，"
+                         "回落佣金口径，暂不按净利率剔除。", "warn")
+        # 佣金（利润代理口径）阈值过滤：仅对佣金已知的行剔除；佣金缺失不冒充、不剔除。
+        if self.min_commission > 0:
+            commission = num(row.get("佣金比例"))
+            if commission > 0 and commission < self.min_commission:
+                self.rejected_by_threshold += 1
+                self.log(f"第 {row.get('排名', '?')} 名佣金 {commission:.1f}% 低于下限 "
+                         f"{self.min_commission:.1f}%，已按阈值跳过。", "warn")
+                return
+            if commission <= 0:
+                self.log(f"第 {row.get('排名', '?')} 名佣金未返回，暂不按阈值剔除（待补详情）。", "warn")
+        row["排名"] = int(num(row.get("排名")) or (len(self.rows) + 1))
+        key = selection_store.product_key(self.platform, row)
+        if key in self._seen:
+            self.log(f"第 {row['排名']} 名与本次已采商品重复（{key}），已跳过重复行。", "warn")
+            return
+        self._seen.add(key)
+        # 持续更新库：同一商品只保留一行最新数据，同时追加一条历史观测。
+        # 这里不去重、不丢弃，今天的 10 单会被明天的 20 单更新。
+        try:
+            if self.store is None:
+                self.store = selection_store.SelectionStore(self.platform, self.run_id)
+            enriched = self.store.upsert(row)
+            # 合并旧值后必须重新算 AI：否则导出的销量是旧+新合并值，AI 分却按合并前算。
+            enriched = normalize_row(enriched, self.platform)
+            enriched = validate_row(enriched)
+            enriched.update(ai_judge(enriched))
+            # ai_judge 用默认假设算过一次估算，这里再按本次成本假设覆盖，
+            # 保证过滤口径与落库/展示口径一致。
+            enriched.update(estimate_profit(enriched, self.profit_cfg))
+            if enriched.get("更新状态") == "新增":
+                self.new_count += 1
+            else:
+                self.update_count += 1
+            row = enriched
+        except Exception as exc:
+            if not self.store_error:
+                self.store_error = True
+                self.log(f"持续更新库写入失败，本次仍会导出：{exc}", "warn")
+        self.rows.append(row)
+        self.produced = max(self.produced, int(num(row.get("排名"))))
+        self.emit({"type": "row", "row": row})
+        self.log(f"第 {row['排名']} 名完成：{row.get('更新状态', '')} · AI {row.get('AI分')} 分 · {row.get('AI标签')}")

@@ -1,0 +1,401 @@
+# -*- coding: utf-8 -*-
+"""配置加载：config.json（与程序同目录），缺失字段用默认值补齐。
+
+v2.0 新增：
+- active_profile + model_profiles：A/B/cloud 三套端点，运行时可切换；
+- endpoints：ground / vision / chat 可以指向不同模型服务；
+- gateway：本地 JSON 网关，给 SDK / 外部 RPA 调用。
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+from typing import Any, Dict
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _ep(base_url: str, model: str, api_key: str = "local", timeout: int = 180) -> Dict[str, Any]:
+    return {
+        "base_url": base_url,
+        "api_key": api_key,
+        "model": model,
+        "timeout": timeout,
+    }
+
+
+DEFAULT_PROFILES: Dict[str, Any] = {
+    "A": {
+        "label": "A · CPU 低配档",
+        "description": "UI-TARS-2B GGUF 负责定位，Qwen2.5-VL-3B GGUF 负责读屏/判断，RapidOCR 兜底；不需要 NVIDIA。",
+        "base_url": "http://127.0.0.1:8081/v1",
+        "api_key": "local",
+        "model": "qwen2.5-vl-3b",
+        "timeout": 180,
+        "require_api_key": False,
+        "max_image_width": 1280,
+        "models": {"ground": "ui-tars-2b", "vision": "qwen2.5-vl-3b", "chat": "qwen2.5-vl-3b"},
+        "endpoints": {
+            "ground": _ep("http://127.0.0.1:8080/v1", "ui-tars-2b"),
+            "vision": _ep("http://127.0.0.1:8081/v1", "qwen2.5-vl-3b"),
+            "chat": _ep("http://127.0.0.1:8081/v1", "qwen2.5-vl-3b"),
+        },
+        "note": "首次使用前把两个 GGUF 放到 models/，运行 scripts/start_model_a.ps1；没有模型时可用 mock 端点跑通链路。",
+    },
+    "B": {
+        "label": "B · NVIDIA 12GB 单 7B",
+        "description": "Ollama 单 7B 负责定位/读屏/判断；适合 3060 12G / 4070 / 5060 12G。",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key": "local",
+        "model": "qwen2.5vl:7b",
+        "timeout": 300,
+        "require_api_key": False,
+        "max_image_width": 1600,
+        "models": {"ground": "qwen2.5vl:7b", "vision": "qwen2.5vl:7b", "chat": "qwen2.5vl:7b"},
+        "endpoints": {
+            "ground": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+            "vision": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+            "chat": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+        },
+        "note": "首次选这个档位会自动下载 qwen2.5vl:7b（约4.7GB）；N 卡走 CUDA。",
+    },
+    "B8": {
+        "label": "B8 · 入门 8GB 单 3B",
+        "description": "Qwen2.5-VL-3B（Ollama）单模型，同时负责定位/读屏/判断；8GB 显存够用。",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key": "local",
+        "model": "qwen2.5vl:3b",
+        "timeout": 300,
+        "require_api_key": False,
+        "max_image_width": 1280,
+        "models": {"ground": "qwen2.5vl:3b", "vision": "qwen2.5vl:3b", "chat": "qwen2.5vl:3b"},
+        "endpoints": {
+            "ground": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:3b", timeout=300),
+            "vision": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:3b", timeout=300),
+            "chat": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:3b", timeout=300),
+        },
+        "note": "包内已带 3B；N 卡 8GB 走 CUDA，无 N 卡走 CPU / Vulkan。",
+    },
+    "B16": {
+        "label": "B16 · 16GB 双模型",
+        "description": "Ollama 7B 读屏/判断 + 3B 定位；适合 5060 Ti 16GB / 4070 Ti Super。",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key": "local",
+        "model": "qwen2.5vl:7b",
+        "timeout": 300,
+        "require_api_key": False,
+        "max_image_width": 1600,
+        "models": {"ground": "qwen2.5vl:3b", "vision": "qwen2.5vl:7b", "chat": "qwen2.5vl:7b"},
+        "endpoints": {
+            "ground": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:3b", timeout=300),
+            "vision": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+            "chat": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+        },
+        "note": "3B 随包已带，首次选这个档位会补下 7B（约4.7GB）。",
+    },
+    "B24": {
+        "label": "B24 · 24GB+ 单 7B 高分辨率",
+        "description": "Ollama 7B 常驻，高分辨率读屏；适合 3090 / 4090 / 5090。",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key": "local",
+        "model": "qwen2.5vl:7b",
+        "timeout": 300,
+        "require_api_key": False,
+        "max_image_width": 1800,
+        "models": {"ground": "qwen2.5vl:7b", "vision": "qwen2.5vl:7b", "chat": "qwen2.5vl:7b"},
+        "endpoints": {
+            "ground": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+            "vision": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+            "chat": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+        },
+        "note": "首次选这个档位会自动下载 qwen2.5vl:7b（约4.7GB）；24GB 显存更宽裕。",
+    },
+    "cloud": {
+        "label": "cloud · 云端 OpenAI 兼容",
+        "description": "火山方舟 / 豆包视觉或任意 OpenAI 兼容多模态接口。",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "api_key": "",
+        "model": "doubao-seed-1-6-vision-250815",
+        "timeout": 90,
+        "require_api_key": True,
+        "max_image_width": 1280,
+        "models": {"ground": "doubao-seed-1-6-vision-250815", "vision": "doubao-seed-1-6-vision-250815", "chat": "doubao-seed-1-6-vision-250815"},
+        "endpoints": {
+            "ground": _ep("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-1-6-vision-250815", "", 90),
+            "vision": _ep("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-1-6-vision-250815", "", 90),
+            "chat": _ep("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-1-6-vision-250815", "", 90),
+            "complex": _ep("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-1-6-vision-250815", "", 90),
+        },
+        "note": "需要 API Key；复杂任务（提取/汇总/重规划兜底）走 complex 云端端点，未填 Key 时自动回落本地。",
+    },
+}
+
+DEFAULTS: Dict[str, Any] = {
+    "active_profile": "A",
+    "model_profiles": DEFAULT_PROFILES,
+    "llm": {
+        "provider": "local",
+        "base_url": "http://127.0.0.1:8081/v1",
+        "api_key": "local",
+        "model": "qwen2.5-vl-3b",
+        "temperature": 0.2,
+        "max_tokens": 1200,
+        "confidence_threshold": 0.55,
+        "timeout": 180,
+        "require_api_key": False,
+        # 复杂/云端兜底端点：提取、汇总、长文本、重规划兜底走这里；留空则回落默认端点。
+        "complex": {"base_url": "", "api_key": "", "model": "", "timeout": 90},
+        # 便携密钥模式：True 时敏感 Key 明文落盘，config.json 拷到其它电脑可直接连接；
+        # False（默认）用 Windows DPAPI 加密，绑定本机当前用户。
+        "secret_portable": False,
+    },
+    # 选品大脑：规则快路径之后，本地模型按语义补缺字段 / 诊断改版页面。
+    # enabled=False 关闭大脑，纯规则解析；max_rows 限制单轮送大脑的条数，避免大批量烧模型。
+    "selection_brain": {
+        "enabled": True,
+        "missing_only": True,
+        "max_rows": 20,
+        "min_missing": 2,
+    },
+    "ocr": {
+        "enabled": True,
+        "engine": "auto",
+        "lang": "chi_sim+eng",
+        "psm": 11,
+        "tesseract_cmd": "",
+        "rapidocr": {"enabled": True, "max_side": 1600},
+    },
+    "runtime": {
+        "action_delay": 0.35,
+        "max_agent_steps": 12,
+        "dry_run": False,
+        "screenshot_max_width": 1280,
+        "verify_after_action": True,
+        "preflight_health": True,
+        "low_spec": "auto",
+        "ui_poll_ms": 120,
+        "ocr_max_side": 1280,
+        "type_interval": 0.02,
+        "step_retries": 1,
+        "retry_delay": 1.0,
+        "retry_backoff": 2.0,
+        "retry_max_delay": 30.0,
+        "retry_jitter": 0.25,
+        "cooldown_enabled": True,
+        "cooldown_strikes": 3,
+        "cooldown_base": 10.0,
+        "cooldown_factor": 2.0,
+        "cooldown_max": 120.0,
+    },
+    "autopilot": {
+        "enabled": False,
+        "target": "host",
+        "window_title": "",
+        "max_steps": 20,
+        "max_seconds": 600,
+        "allow_sensitive": False,
+        "stop_hotkey": "esc_or_ctrl_alt_q",
+        "confirm_each_task": True,
+        "sandbox": {
+            "enabled": False,
+            "shared_folder": "runtime/shared",
+            "memory_mb": 4096,
+            "networking": False,
+            "wait_title": "Windows Sandbox",
+        },
+        "hyperv": {"vm_name": "", "wait_title": ""},
+    },
+    "minimind": {
+        "enabled": False,
+        "prefer": False,
+        "endpoint": "http://127.0.0.1:11434/v1",
+        "model": "minimind-cua",
+        "timeout": 30,
+        "note": "64M MiniMind 动作小脑；明确意图由确定性规则先判定，模糊动作才交给小脑；enabled=true 时作为视觉模型失败后的兜底。",
+    },
+    "gateway": {
+        "enabled": True,
+        "host": "127.0.0.1",
+        "port": 8766,
+        "auto_start": True,
+        "allow_desktop_actions": False,
+        "token_file": "runtime/gateway_token.txt",
+        "max_body_mb": 12,
+    },
+    "opencore": {"host": "127.0.0.1", "port": 8765, "auto_worker": False},
+    # 内置浏览器（WebView2）：代理 / 账号隔离 / 自定义 UA。
+    # 本批先落配置位与参数派生；宿主命令行接通、上传/下载事件挂接在下一批实机验证。
+    "browser": {
+        "proxy": "",        # 代理服务器 host:port，空=直连；例 127.0.0.1:7890
+        "profile": "",      # 账号/profile 名，映射独立 storage 子目录；空=默认 browser_data
+        "user_agent": "",   # 自定义 UA，空=WebView2 默认
+        "call_timeout": 20, # IPC 指令默认超时(秒)，区间 5..120；各操作显式超时不受此限
+    },
+    # 批量选品利润口径：榜单拿不到 1688 真实采购价，这里是“成本率假设”估算口径，
+    # 不是真实净利率；缺售价/成本参数时回落佣金代理口径，不冒充真实利润。
+    # enabled=false（默认）时不按估算净利率过滤，行为与旧版一致。
+    "profit": {
+        "enabled": False,          # 是否在批量选品启用估算净利率过滤
+        "min_margin": 0.18,        # 估算净利率下限（小数，0.18=18%）；低于则跳过
+        # —— 成本假设（占售价比例或固定 MYR/单，均可按实际品类改）——
+        "goods_cost_ratio": 0.30,  # 采购+包装+头程+认证 折 MYR 后占售价比
+        "duty_rate": 0.0,          # 关税/进口税率（按商品+头程）
+        "platform_rate": 0.06,     # 平台佣金率（商品未返回佣金时的兜底）
+        "payment_rate": 0.02,      # 支付手续费率
+        "creator_rate": 0.10,      # 达人佣金率（商品自带佣金优先，缺省用此值）
+        "tax_rate": 0.0,           # 销售税率
+        "last_cost_myr": 6.5,      # 正向尾程配送 MYR/单
+        "wh_cost_myr": 1.5,        # 仓储/操作 MYR/单
+        "other_cost_myr": 0.5,     # 其他变动成本 MYR/单
+        "ad_cost_myr": 8.0,        # 广告费/单 MYR
+        "return_rate": 0.08,       # 退货率
+        "cod_rate": 0.05,          # COD 拒收率
+        "resale_ratio": 0.50,      # 退货可二次销售比例
+        "cod_resale_ratio": 0.80,  # 拒收退回可二次销售比例
+        "retfee_myr": 3.0,         # 退货处理费 MYR/次
+        "codfee_myr": 6.5,         # COD 拒收处理费 MYR/次
+    },
+    # 在线仓库知识库：知识文档放 GitHub/Gitee 静态仓库，运行时抓 raw 文本按关键词召回。
+    # enabled=false 或 owner/repo/files 为空时不联网，静默回落本地记忆。
+    "knowledge": {
+        "enabled": False,
+        "platform": "gitee",  # gitee | github
+        "owner": "",
+        "repo": "",
+        "branch": "main",
+        "files": [],
+        "token": "",
+        "top_k": 3,
+        "timeout": 12,
+        "max_chars": 4000,
+    },
+    "execution": {
+        "mode": "local",
+        "fallback_local": True,
+        "confirm_high_risk": True,
+        "idempotency": True,
+        "windows": {"enabled": False, "url": "", "token": "", "timeout": 1800,
+                    "poll_interval": 1.0, "require_signature": True,
+                    "tls_verify": True, "tls_ca": ""},
+        "github": {"enabled": False, "repo": "", "workflow": "xiaoying-task.yml",
+                   "ref": "main", "token": "", "timeout": 1800, "artifact": "xiaoying-result"},
+        "concurrency": {"single_windows_task": True,
+                        "lock_dir": "runtime/execution_locks", "stale_seconds": 7200},
+    },
+    "model_selection": {
+        "auto": True,
+        "locked": False,
+        "last_profile": "",
+        "last_reason": "",
+        "hardware": {},
+    },
+    # 爬虫产物（截图/商品图、文字日志、采集快照与历史记录）按保留天数自动清理；
+    # 商品库、跟品清单、回填结果、模型、配置一律不碰。keep_days 取值 7 / 15 / 30。
+    "cache": {
+        "keep_days": 15,
+    },
+}
+
+
+def _merge(base: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
+    out = copy.deepcopy(base)
+    for k, v in (extra or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _pick_profile(cfg: Dict[str, Any], name: str | None = None) -> tuple[str, Dict[str, Any]]:
+    profiles = cfg.get("model_profiles") or {}
+    name = str(name or cfg.get("active_profile") or "A")
+    if name not in profiles:
+        name = "A" if "A" in profiles else next(iter(profiles))
+    return name, copy.deepcopy(profiles[name])
+
+
+def apply_active_profile(cfg: Dict[str, Any], name: str | None = None) -> Dict[str, Any]:
+    """把选中档位 materialize 到 cfg['llm']，并保留温度/重试等运行参数。"""
+    name, prof = _pick_profile(cfg, name)
+    old = copy.deepcopy(cfg.get("llm") or {})
+    keep = {k: old[k] for k in ("temperature", "max_tokens", "confidence_threshold",
+                                "secret_portable") if k in old}
+    cx_prof = prof.get("complex") or {}
+    endpoint_defaults = {
+        "ground": _ep(prof.get("base_url", ""), prof.get("models", {}).get("ground", prof.get("model", "")),
+                      prof.get("api_key", ""), int(prof.get("timeout", 180))),
+        "vision": _ep(prof.get("base_url", ""), prof.get("models", {}).get("vision", prof.get("model", "")),
+                      prof.get("api_key", ""), int(prof.get("timeout", 180))),
+        "chat": _ep(prof.get("base_url", ""), prof.get("models", {}).get("chat", prof.get("model", "")),
+                    prof.get("api_key", ""), int(prof.get("timeout", 180))),
+        "complex": _ep(cx_prof.get("base_url", ""), cx_prof.get("model", ""),
+                       cx_prof.get("api_key", prof.get("api_key", "")),
+                       int(cx_prof.get("timeout", prof.get("timeout", 180)))),
+    }
+    endpoints = _merge(endpoint_defaults, prof.get("endpoints") or {})
+    llm = {
+        "provider": "local" if name in ("A", "B", "B8", "B16", "B24") else "cloud",
+        "base_url": prof.get("base_url", ""),
+        "api_key": prof.get("api_key", ""),
+        "model": prof.get("model", ""),
+        "timeout": int(prof.get("timeout", 180)),
+        "require_api_key": bool(prof.get("require_api_key", False)),
+        "max_image_width": int(prof.get("max_image_width", 1280)),
+        "models": copy.deepcopy(prof.get("models") or {}),
+        "endpoints": endpoints,
+        "complex": endpoints.get("complex", {}),
+        "_profile": name,
+        "_profile_label": prof.get("label", name),
+    }
+    llm.update(keep)
+    cfg["llm"] = llm
+    cfg["active_profile"] = name
+    return cfg
+
+
+def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
+    p = Path(path) if path else ROOT / "config.json"
+    cfg = copy.deepcopy(DEFAULTS)
+    if p.exists():
+        try:
+            from . import secret_vault
+            n, state = secret_vault.migrate_file(p)
+            if n:
+                print(f"[config] 已将 {n} 个明文密钥加密写入 {p.name}（DPAPI）")
+            raw = json.loads(p.read_text(encoding="utf-8-sig"))
+            cfg = _merge(cfg, raw)
+            cfg = secret_vault.unseal_config(cfg)
+            cfg["_secrets"] = {"migrated": n, "state": state}
+        except Exception as e:  # 配置损坏时不影响启动
+            print(f"[config] 读取失败 {p}: {e}")
+            cfg["_secrets"] = {"migrated": 0, "state": "error", "error": str(e)}
+    cfg["_path"] = str(p)
+    # v3.10.3：旧配置里的 D 盘共享目录迁移到安装目录，换电脑不再依赖 D 盘。
+    try:
+        sand = (cfg.get("autopilot") or {}).get("sandbox") or {}
+        if str(sand.get("shared_folder") or "").lower().startswith("d:\\xiaoyingai"):
+            sand["shared_folder"] = "runtime/shared"
+    except Exception:
+        pass
+    apply_active_profile(cfg)
+    try:
+        from . import perf
+        cfg["_perf"] = perf.apply(cfg)
+    except Exception as e:
+        cfg["_perf"] = {"error": str(e)}
+    return cfg
+
+
+def save_config(cfg: Dict[str, Any]) -> None:
+    p = Path(cfg.get("_path") or ROOT / "config.json")
+    clean = {k: v for k, v in cfg.items() if not k.startswith("_")}
+    from . import secret_vault
+    portable = bool(((clean.get("llm") or {}).get("secret_portable")))
+    sealed = secret_vault.seal_config(clean, portable=portable)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(sealed, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, p)

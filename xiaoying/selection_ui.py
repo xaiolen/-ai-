@@ -1,0 +1,5068 @@
+﻿# -*- coding: utf-8 -*-
+"""小莹工作台：一个主页 + 一个半自动选品页。
+
+不是两个全屏指挥台：
+- 主页两个入口：小莹 RPA 工具 / 小莹半自动选品；
+- 选品页同一窗口内三个平台按钮：FastMoss / 郑和数据 / 飞瓜数据；
+- 点平台按钮只切换该平台的榜单、国家、一级类目，不另开窗口。
+"""
+from __future__ import annotations
+
+import math
+import os
+import json
+import queue
+import re
+import subprocess
+import threading
+import time
+import tkinter as tk
+from tkinter import font as tkfont, messagebox, simpledialog, ttk, filedialog
+from typing import Any, Dict, List, Optional
+
+try:
+    from PIL import Image, ImageTk, ImageOps
+except Exception:  # 极少数精简运行库缺少 Pillow 时，主页退回纯 Canvas 渐变
+    Image = None
+    ImageTk = None
+    ImageOps = None
+
+from . import fastmoss_api, selection_data, selection_store, selection_calibration, theme, __version__
+from . import app_log
+from .browser import browser
+from .config import load_config
+from .cosmic_ui import CosmicFlow, LIGHT_THEME
+from .profit_ui import ProfitPage
+from .traffic_ui import TrafficPage
+from .selection_pipeline import SelectionPipeline
+
+
+C = theme.C
+FAM = theme.pick_family()
+_FONTS: Dict[tuple, Any] = {}
+
+
+def _alive(widget) -> bool:
+    """控件是否仍存在且已映射；销毁/路径失效时返回 False，不抛 TclError。"""
+    try:
+        if widget is None or not widget.winfo_exists():
+            return False
+        return bool(widget.winfo_ismapped())
+    except Exception:
+        return False
+
+
+def _font(size: int, weight: str = "normal"):
+    """复用 Tk Font 对象；直接传 (family, size) 元组会反复解析字体，首屏很慢。"""
+    key = (int(size), str(weight))
+    f = _FONTS.get(key)
+    if f is None:
+        try:
+            f = tkfont.Font(family=FAM, size=int(size), weight=str(weight))
+        except Exception:
+            return (FAM, int(size), str(weight))
+        _FONTS[key] = f
+    return f
+
+
+def _mix_hex(c1: str, c2: str, t: float) -> str:
+    """在两个十六进制颜色之间取中间值，用于 Canvas 渐变。"""
+    t = max(0.0, min(1.0, t))
+    a = tuple(int(c1[i:i + 2], 16) for i in (1, 3, 5))
+    b = tuple(int(c2[i:i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{int(a[i] + (b[i] - a[i]) * t):02x}" for i in range(3))
+
+
+class TechHeader(tk.Canvas):
+    """流动星云标题栏：星点漂移 + 暗玻璃面纱 + 标题。"""
+
+    def __init__(self, master: tk.Misc, height: int = 104, title: str = "", subtitle: str = "") -> None:
+        super().__init__(master, height=height, bg=C["bg"], highlightthickness=0)
+        self._title = title
+        self._subtitle = subtitle
+        self._flow = CosmicFlow(self, top="#05020F", bottom="#211044",
+                                stars=34, glows=2, tag="header_flow", fps=20)
+        self.bind("<Configure>", lambda _e: self._draw())
+
+    def _draw(self) -> None:
+        self.delete("header_ui")
+        w = max(self.winfo_width(), 800)
+        h = max(self.winfo_height(), 1)
+        # 半透明暗玻璃：用 stipple 让下面的流动星云透出来（浅色模式跳过）
+        if not LIGHT_THEME:
+            self.create_rectangle(0, 0, w, h, fill="#0A0E1A", outline="",
+                                  stipple="gray50", tags="header_ui")
+        title_y = h / 2
+        self.create_text(34, title_y, anchor="w", text=self._title, fill=C["text"],
+                         font=_font(24, "bold"), tags="header_ui")
+        self.create_line(0, h - 1, w, h - 1, fill=C["line"], tags="header_ui")
+
+
+def _round_points(x1: float, y1: float, x2: float, y2: float, r: float) -> List[float]:
+    r = max(1.0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    return [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+    ]
+
+
+def _round_rect(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float,
+                r: float, **kwargs) -> int:
+    return canvas.create_polygon(_round_points(x1, y1, x2, y2, r),
+                                 smooth=True, splinesteps=36, **kwargs)
+
+
+class RoundChip(tk.Canvas):
+    """圆角筛选标签，保留 Button 的 configure(state/bg/fg) 用法。"""
+
+    def __init__(self, master: tk.Misc, text: str, command, selected: bool = False) -> None:
+        self._text = text
+        self._command = command
+        self._selected = selected
+        self._fill = C["accent2"] if selected else C["panel2"]
+        self._fg = "#FFFFFF" if selected else C["sub"]
+        self._state = "normal"
+        self._hover = False
+        self._cw = max(48, min(160, 13 * len(text) + 24))
+        super().__init__(master, width=self._cw, height=30, bd=0,
+                         bg=master.cget("bg"), highlightthickness=0, cursor="hand2")
+        self.bind("<Button-1>", self._click)
+        self.bind("<Enter>", self._enter)
+        self.bind("<Leave>", self._leave)
+        self._paint()
+
+    def _paint(self) -> None:
+        self.delete("all")
+        fill = self._fill
+        fg = self._fg
+        if self._state == "disabled":
+            fill, fg = C["panel2"], C["sub"]
+        elif self._hover and self._state != "disabled":
+            fill, fg = (C["accent"], "#FFFFFF") if self._selected else (C["hover"], C["text"])
+        outline = "" if self._selected else C["line"]
+        _round_rect(self, 1, 1, self._cw - 2, 28, 14, fill=fill,
+                    outline=outline, width=1)
+        self.create_text(self._cw / 2, 15, text=self._text, fill=fg,
+                         font=_font(9, "bold" if self._selected else "normal"))
+
+    def configure(self, cnf=None, **kw):
+        if cnf:
+            kw.update(cnf)
+        for key in ("bg", "fg", "state"):
+            if key in kw:
+                val = kw.pop(key)
+                if key == "bg":
+                    self._fill = val
+                    self._selected = val in ("#0B1220", "#007AFF", "#007aff",
+                                             C["accent"], C["accent2"])
+                elif key == "fg":
+                    self._fg = val
+                else:
+                    self._state = val
+        super().configure(**kw)
+        self._paint()
+
+    def _click(self, _event=None) -> None:
+        if self._state != "disabled":
+            try:
+                self._command()
+            except Exception:
+                pass
+
+    def _enter(self, _event=None) -> None:
+        self._hover = True
+        self._paint()
+
+    def _leave(self, _event=None) -> None:
+        self._hover = False
+        self._paint()
+
+
+def _chip(master: tk.Misc, text: str, command, selected: bool = False,
+          width: int = 0) -> RoundChip:
+    return RoundChip(master, text, command, selected=selected)
+
+
+def _library_metrics() -> Dict[str, int]:
+    """工作台 KPI 只读本地商品库，取不到就返回 0，不编造数字。"""
+    total = today = review = abnormal = 0
+    try:
+        rows = (selection_store.latest_rows("fastmoss")
+                + selection_store.latest_rows("zhenghe")
+                + selection_store.latest_rows("feigua"))
+    except Exception:
+        rows = []
+    today_key = time.strftime("%Y-%m-%d")
+    for row in rows:
+        total += 1
+        seen = str(row.get("首次采集时间") or "")
+        if today_key in seen:
+            today += 1
+        risk = str(row.get("风险提示") or "")
+        trust = str(row.get("数据可信度") or "")
+        missing = str(row.get("缺失字段") or "").strip()
+        if "待核" in risk or "待核" in trust or missing:
+            review += 1
+        if any(word in risk + trust + str(row.get("数据校验") or "")
+               for word in ("异常", "超限", "校验失败")):
+            abnormal += 1
+    return {"total": total, "today": today, "review": review, "abnormal": abnormal}
+
+
+def _section(master: tk.Misc, label: str, items: List[str], var: tk.StringVar,
+             on_pick, columns: int, key: str) -> Dict[str, tk.Button]:
+    row = tk.Frame(master, bg=C["panel"])
+    row.pack(fill="x", pady=(2, 4))
+    tk.Label(row, text=label, bg=C["panel"], fg=C["sub"], width=8,
+             anchor="w", font=_font(10)).pack(side="left", anchor="n", pady=7)
+    wrap = tk.Frame(row, bg=C["panel"])
+    wrap.pack(side="left", fill="x", expand=True)
+    btns: Dict[str, tk.Button] = {}
+    for i, item in enumerate(items):
+        b = _chip(wrap, item, lambda v=item: on_pick(v), item == var.get())
+        b.grid(row=i // columns, column=i % columns, sticky="w", padx=3, pady=2)
+        btns[item] = b
+    return btns
+
+
+class Workbench(tk.Toplevel):
+    def __init__(self, app: tk.Misc) -> None:
+        super().__init__(app)
+        self.withdraw()
+        self.app = app
+        self.title(f"小莹工作台 · 半自动选品 v{__version__}")
+        # 先在隐藏状态把首页画完，再一次性显示，避免窗口刚映射时每条 Canvas 文字都触发重绘
+        self.withdraw()
+        self.configure(bg=C["bg"])
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(1360, max(980, sw - 100)), min(960, max(680, sh - 120))
+        # 记住上一次的位置/大小；从流程自动化回来时原地出现，不再“跳一下”。
+        saved = str(getattr(app, "_workbench_geometry", "") or "")
+        self._target_geometry = saved if re.match(r"^\d+x\d+\+-?\d+\+-?\d+$", saved) else f"{w}x{h}+40+50"
+        self.geometry(self._target_geometry)
+        # 最小窗口尺寸约束：宽不低于 1040、高不低于 680，防止拖太窄把表格/按钮压成竖条；
+        # 窗口缩放只改容器占比，内部文字与列宽保持不被压缩。
+        self.minsize(1040, 680)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+        self.current_platform = "fastmoss"
+        self.rank_var = tk.StringVar(value="销量榜")
+        self.period_var = tk.StringVar(value="日榜")
+        self.country_var = tk.StringVar(value="马来西亚")
+        self.category_var = tk.StringVar(value="全部")
+        self.subcategory_var = tk.StringVar(value="全部")
+        self.subsubcategory_var = tk.StringVar(value="全部")
+        self.shop_type_var = tk.StringVar(value="全部")
+        self.sub_rank_var = tk.StringVar(value="全部")
+        self.start_var = tk.StringVar(value="1")
+        self.end_var = tk.StringVar(value="20")
+        self.page_start_var = tk.StringVar(value="1")
+        self.page_end_var = tk.StringVar(value="1")
+        self.page_mode_var = tk.BooleanVar(value=False)
+        self.mode_var = tk.StringVar(value="web")
+        self.collect_ads_var = tk.BooleanVar(value=False)
+        self.status_var = tk.StringVar(value="就绪")
+        self.unified_var = tk.StringVar(value="FastMoss · 仅网页")
+        self.auth_var = tk.StringVar(value="登录：检测中")
+        self.estimate_var = tk.StringVar(value="预计：20 条")
+        self.calib_var = tk.StringVar(value="结果 0 条 · 未校准")
+        self._active_run_id = ""
+        self._run_error = False
+        self._run_done = 0
+        self._run_total = 0
+        self.progress_var = tk.StringVar(value="0 / 0")
+        self.date_start_var = tk.StringVar(value="")
+        self.date_end_var = tk.StringVar(value="")
+
+        self.events: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+        self._filters_locked = False
+        self.stop_event = threading.Event()
+        self.pause_event = threading.Event()
+        self.worker: Optional[threading.Thread] = None
+        self.rows: List[Dict[str, Any]] = []
+        self.export_info: Dict[str, str] = {}
+        self.run_meta: Dict[str, Any] = {}
+        self.last_new = 0
+        self.last_updated = 0
+        self.rank_btns: Dict[str, tk.Button] = {}
+        self.period_btns: Dict[str, tk.Button] = {}
+        self.country_btns: Dict[str, tk.Button] = {}
+        self.category_btns: Dict[str, tk.Button] = {}
+        self._selection_built = False
+        self._row_data: Dict[str, Dict[str, Any]] = {}
+        self._kb_index = -1
+        self._all_rows: List[Dict[str, Any]] = []
+        self._last_event_ts = time.monotonic()
+        self._watchdog_fired = False
+        # 首页重绘/指标读取都做节流，避免拖窗口或切页时每一帧都扫库重画
+        self._home_draw_job = None
+        self._home_size: Optional[tuple] = None
+        self._home_dirty = True
+        self._metrics_cache: Optional[Dict[str, int]] = None
+        self._metrics_ts = 0.0
+        self._fm_cache: Optional[bool] = None
+        self._fm_ts = 0.0
+        self._search_job = None
+        self._tree_last_see = 0.0
+        self._tree_last_status = 0.0
+        self._thumb_generation = 0
+        self._thumb_pool = None
+        self._log_see_job = None
+
+        self._build_home()
+        self.bind("<Control-b>", lambda _e: self._open_browser())
+        self.bind("<Control-Key-1>", lambda _e: self._back_home())
+        self.bind("<Control-Key-2>", lambda _e: self._to_rpa())
+        self.bind("<Control-Key-3>", lambda _e: self.show_selection())
+        self.bind("<Control-Key-4>", lambda _e: self.show_profit())
+        self.bind("<Control-f>", self._focus_search)
+        self.bind("<Control-Return>", self._shortcut_start)
+        self.bind("<Control-p>", self._shortcut_pause)
+        self.bind("<Control-Shift-S>", self._shortcut_stop)
+        # 快捷键直达商品库 / 流量分析
+        self.bind("<Control-Key-5>", lambda _e: self.show_products())
+        self.bind("<Control-Key-6>", lambda _e: self.show_traffic())
+        self.bind("<Escape>", self._on_escape)
+        # 禁止 Ctrl + 滚轮缩放界面（Tk 在部分机器上会把内容整体压扁/放大）
+        self.bind("<Control-MouseWheel>", lambda _e: "break")
+        self.bind_all("<Control-MouseWheel>", lambda _e: "break", add="+")
+        self.update_idletasks()
+        # 隐藏态先画第一帧，显示时 Tk 直接贴图，不再逐条文字慢绘
+        try:
+            self._home_dirty = True
+            self._draw_home_now()
+        except Exception:
+            pass
+        self.update_idletasks()
+        self.deiconify()
+        # Windows 有时会按“层叠窗口”改写隐藏期间设置的坐标，显示后再钉一次
+        self.geometry(self._target_geometry)
+        self.lift()
+
+    # ------------------------------------------------------------ 主页
+    def _open_browser(self) -> None:
+        try:
+            self.app.act_browser()
+        except Exception as exc:
+            messagebox.showerror("浏览器", f"打开失败：{exc}", parent=self)
+
+    def _open_direct(self) -> None:
+        self._open_chat()
+
+    def _open_chat(self) -> None:
+        try:
+            self.app.open_float_chat()
+        except Exception as exc:
+            messagebox.showerror("小莹对话框", f"打开失败：{exc}", parent=self)
+
+    def _open_settings(self) -> None:
+        try:
+            self.app.act_settings()
+        except Exception as exc:
+            messagebox.showerror("设置", f"打开失败：{exc}", parent=self)
+
+    def _browser_pill(self, master: tk.Misc) -> tk.Button:
+        return tk.Button(
+            master, text="◉  浏览器  Ctrl+B", command=self._open_browser,
+            bd=0, relief="flat", bg=C["accent2"], fg="#ffffff",
+            activebackground=C["accent"], activeforeground="#ffffff",
+            font=_font(10, "bold"), padx=14, pady=7, cursor="hand2",
+        )
+
+    def _build_home(self) -> None:
+        self._stop_home_flow()
+        old = getattr(self, "home", None)
+        if old is not None:
+            try:
+                old.destroy()
+            except Exception:
+                pass
+        self._home_hits: List[tuple] = []
+        self._home_cursor = None
+        self._home_draw_job = None
+        self._home_size = None
+        self._home_dirty = True
+        self._home_bg_photo = None
+        self._home_bg_key = None
+        self._metrics_cache = None
+        self._metrics_ts = 0.0
+        self._fm_cache = None
+        self._fm_ts = 0.0
+        self.home = tk.Canvas(self, bg=C["bg"], highlightthickness=0, bd=0,
+                              takefocus=1)
+        self.home.pack(fill="both", expand=True)
+        self.home.bind("<Configure>", self._draw_home)
+        self.home.bind("<Button-1>", self._home_click)
+        self.home.bind("<Motion>", self._home_motion)
+        self.home.bind("<Leave>", lambda _e: self.home.configure(cursor=""))
+        self.home.bind("<Tab>", self._kb_next)
+        self.home.bind("<Shift-Tab>", self._kb_prev)
+        self.home.bind("<Return>", self._kb_activate)
+        self.home.bind("<KP_Enter>", self._kb_activate)
+        self.home.bind("<space>", self._kb_activate)
+
+    # ------------------------------------------------------------ 工作台绘制
+    def _draw_home(self, _event=None) -> None:
+        """合并连续 Configure：只在尺寸稳定后重画一次，拖动窗口不再逐帧卡。"""
+        if not getattr(self, "home", None) or not self.home.winfo_exists():
+            return
+        w = self.home.winfo_width()
+        h = self.home.winfo_height()
+        if w < 80 or h < 80:
+            return
+        if not self._home_dirty and self._home_size == (w, h):
+            return
+        if self._home_draw_job:
+            try:
+                self.after_cancel(self._home_draw_job)
+            except Exception:
+                pass
+        # 60ms 内的连续缩放只保留最后一次，避免每个像素都跑一遍全量 Canvas
+        self._home_draw_job = self.after(60, self._draw_home_now)
+
+    def _draw_home_now(self) -> None:
+        self._home_draw_job = None
+        if not getattr(self, "home", None) or not self.home.winfo_exists():
+            return
+        w = self.home.winfo_width()
+        h = self.home.winfo_height()
+        if w < 80 or h < 80:
+            self.home.after_idle(self._draw_home)
+            return
+        if not self._home_dirty and self._home_size == (w, h):
+            return
+        cv = self.home
+        self._stop_home_flow()
+        cv.delete("all")
+        self._home_hits = []
+
+        # 深紫宇宙首页：一张全幅星云/行星背景 + 暗玻璃面板，保留原来的业务入口。
+        try:
+            if self._draw_cosmic_home(w, h):
+                self._home_size = (w, h)
+                self._home_dirty = False
+                return
+        except Exception:
+            pass
+
+        # 参考图里的核心语言：柔和渐变底、轻玻璃、圆角、深色主按钮
+        self._vgrad(0, 0, w, h, "#F8FAFF", "#EEF4F8")
+        cv.create_oval(w - 430, -170, w + 150, 420, fill="#EAF3FF", outline="")
+        cv.create_oval(-220, h - 380, 300, h + 130, fill="#EDF8F3", outline="")
+        cv.create_oval(w * 0.52, -220, w * 0.92, 180, fill="#F3F1FF", outline="")
+
+        m = self._metrics()
+        fm_ok = self._fastmoss_ok()
+        now = time.localtime()
+        date_text = time.strftime("%Y.%m.%d", now) + " · 星期" + "一二三四五六日"[now.tm_wday]
+        hour = now.tm_hour
+        greeting = "早上好" if 6 <= hour < 12 else ("下午好" if 12 <= hour < 18 else "晚上好")
+
+        side_x, side_y, side_w = 24, 24, 196
+        side_h = h - 48
+        content_x = side_x + side_w + 26
+        content_right = w - 24
+        content_w = max(400, content_right - content_x)
+        kpi_y = 124
+        kpi_h = max(154, min(178, int(h * 0.20)))
+        action_h = max(154, min(192, int(h * 0.20)))
+
+        self._draw_sidebar(side_x, side_y, side_w, side_h, fm_ok)
+        self._draw_topbar(content_x, content_right, content_w, greeting, date_text, fm_ok)
+
+        gap = 12
+        hero_w = int(content_w * 0.36)
+        small_w = (content_w - hero_w - gap * 3) / 3
+        self._draw_kpi_hero(content_x, kpi_y, hero_w, kpi_h, m)
+        x = content_x + hero_w + gap
+        self._draw_metric_card(x, kpi_y, small_w, kpi_h, "今日新增", m["today"],
+                               "今天首次入库" if m["today"] else "今天还没有新商品", C["ok"])
+        x += small_w + gap
+        self._draw_metric_card(x, kpi_y, small_w, kpi_h, "待核数据", m["review"],
+                               "风险提示 / 缺失字段" if m["review"] else "当前没有待核项", C["warn"])
+        x += small_w + gap
+        self._draw_metric_card(x, kpi_y, small_w, kpi_h, "异常提醒", m["abnormal"],
+                               "异常数字 / 校验失败" if m["abnormal"] else "当前没有异常", C["err"])
+
+        section_y = kpi_y + kpi_h + 24
+        self._txt(content_x, section_y, "今天先做", 12, C["text"], "bold")
+        self._txt(content_right, section_y + 1, "一个窗口 · 两个入口", 8, "#98A2B3", anchor="e")
+        cards_y = section_y + 26
+        sel_w = int(content_w * 0.58)
+        rpa_w = content_w - sel_w - gap
+        self._draw_selection_card(content_x, cards_y, sel_w, action_h)
+        self._draw_rpa_card(content_x + sel_w + gap, cards_y, rpa_w, action_h)
+
+        rules_y = cards_y + action_h + 16
+        rules_h = max(122, h - 24 - rules_y)
+        rules_w = int(content_w * 0.64)
+        self._draw_rules(content_x, rules_y, rules_w, rules_h)
+        self._draw_status_panel(content_x + rules_w + gap, rules_y,
+                                content_w - rules_w - gap, rules_h, m, fm_ok)
+        self._draw_kb_focus()
+        self._home_size = (w, h)
+        self._home_dirty = False
+
+    # ------------------------------------------------------------ 宇宙主页
+    def _stop_home_flow(self) -> None:
+        flow = getattr(self, "_home_flow", None)
+        if flow is not None:
+            try:
+                flow.stop(clear=True)
+            except Exception:
+                pass
+        self._home_flow = None
+
+    def _draw_cosmic_home(self, w: int, h: int) -> bool:
+        """深紫宇宙风的首页：流动星云背景 + 暗玻璃卡片，入口和指标全部保留。"""
+        # 浅色（纯白底）主题：跳过整套深紫星云首页，改走下方浅色兜底绘制分支。
+        from .cosmic_ui import LIGHT_THEME
+        if LIGHT_THEME:
+            return False
+        m = self._metrics()
+        fm_ok = self._fastmoss_ok()
+        now = time.localtime()
+        date_text = time.strftime("%Y.%m.%d", now) + " · 星期" + "一二三四五六日"[now.tm_wday]
+
+        # 先铺一层会漂移的星云，再压上行星背景；最后把星云抬到背景之上、
+        # 但仍在所有卡片之下，形成“背景在流动、内容仍然清楚”的层次。
+        self._home_flow = CosmicFlow(
+            self.home, base=False, stars=62, glows=3, tag="home_flow",
+            fps=20, auto_resize=False, lower=False, defer=False, seed=20261126)
+        self._draw_cosmic_background(w, h)
+        if getattr(self, "_home_bg_item", None):
+            self._home_flow.raise_above(self._home_bg_item)
+        self._draw_cosmic_sidebar(24, 24, 176, h - 48, fm_ok)
+        right = w - 24
+        content_x = 226
+        content_w = max(420, right - content_x)
+        self._draw_cosmic_topbar(content_x, right, content_w, date_text, fm_ok)
+
+        hero_top = 88
+        hero_h = max(178, min(286, int(h * 0.27)))
+        self._draw_cosmic_hero(content_x, hero_top, content_w, hero_h)
+
+        kpi_y = hero_top + hero_h + 4
+        kpi_h = max(98, min(126, int(h * 0.125)))
+        gap = 10
+        hero_w = int(content_w * 0.32)
+        small_w = (content_w - hero_w - gap * 3) / 3
+        self._draw_cosmic_total(content_x, kpi_y, hero_w, kpi_h, m)
+        x = content_x + hero_w + gap
+        self._draw_cosmic_metric(x, kpi_y, small_w, kpi_h, "今日新增", m["today"],
+                                 "今天首次入库", "#5EEAD4")
+        x += small_w + gap
+        self._draw_cosmic_metric(x, kpi_y, small_w, kpi_h, "待核数据", m["review"],
+                                 "风险 / 缺失字段", "#FBBF24")
+        x += small_w + gap
+        self._draw_cosmic_metric(x, kpi_y, small_w, kpi_h, "异常提醒", m["abnormal"],
+                                 "异常数字 / 校验失败", "#FB7185")
+
+        section_y = kpi_y + kpi_h + 14
+        self._txt(content_x, section_y, "今天先做", 10, "#F5F1FF", "bold")
+        self._txt(right, section_y + 1, "一个窗口 · 两个入口", 7, "#9A8AC8", anchor="e")
+        cards_y = section_y + 22
+        action_h = max(116, min(162, int(h * 0.165)))
+        sel_w = int(content_w * 0.58)
+        rpa_w = content_w - sel_w - gap
+        self._draw_cosmic_selection_card(content_x, cards_y, sel_w, action_h)
+        self._draw_cosmic_rpa_card(content_x + sel_w + gap, cards_y, rpa_w, action_h)
+
+        rules_y = cards_y + action_h + 14
+        rules_h = max(96, h - 24 - rules_y)
+        rules_w = int(content_w * 0.64)
+        self._draw_cosmic_rules(content_x, rules_y, rules_w, rules_h)
+        self._draw_cosmic_status(content_x + rules_w + gap, rules_y,
+                                 content_w - rules_w - gap, rules_h, m, fm_ok)
+        return True
+
+    def _draw_cosmic_background(self, w: int, h: int) -> None:
+        self._home_bg_item = None
+        key = (int(w), int(h))
+        if self._home_bg_photo is not None and self._home_bg_key == key:
+            self._home_bg_item = self.home.create_image(
+                0, 0, anchor="nw", image=self._home_bg_photo, tags="home_bg")
+            return
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                            "assets", "home_cosmic_bg.png")
+        try:
+            if Image is None or not os.path.exists(path):
+                raise RuntimeError("cosmic background missing")
+            im = Image.open(path).convert("RGB")
+            im = ImageOps.fit(im, (w, h), method=Image.LANCZOS)
+            # 压暗一档，保证白色字和 KPI 在星云上仍然清楚
+            overlay = Image.new("RGBA", (w, h), (4, 2, 16, 58))
+            im = Image.alpha_composite(im.convert("RGBA"), overlay).convert("RGB")
+            self._home_bg_photo = ImageTk.PhotoImage(im)
+            self._home_bg_key = key
+            self._home_bg_item = self.home.create_image(
+                0, 0, anchor="nw", image=self._home_bg_photo, tags="home_bg")
+        except Exception:
+            # 纯 Canvas 兜底：没有图片也不让首页变白
+            base = self._vgrad(0, 0, w, h, "#070313", "#180A35", tags="home_bg")
+            self._home_bg_item = base
+            oval = self.home.create_oval(w * 0.15, h * 0.52, w * 1.15, h * 1.25,
+                                         fill="#2B1458", outline="", tags="home_bg")
+            self._home_bg_item = oval
+            for i in range(54):
+                x = (i * 137 + 19) % max(1, w)
+                y = (i * 79 + 31) % max(1, h)
+                r = 1 if i % 5 else 2
+                self._home_bg_item = self.home.create_oval(
+                    x, y, x + r, y + r, fill="#8B7AC8", outline="", tags="home_bg")
+
+    def _cosmic_panel(self, x1: float, y1: float, x2: float, y2: float,
+                      r: int = 20, fill: str = "#0D0824",
+                      outline: str = "#34265F") -> None:
+        _round_rect(self.home, x1, y1, x2, y2, r, fill=fill, outline=outline, width=1)
+        # 顶部一条极细高光，模拟玻璃边缘
+        self.home.create_line(x1 + 18, y1 + 1, x2 - 18, y1 + 1,
+                              fill="#5B4690", width=1)
+
+    def _cosmic_chip(self, x: float, y: float, text: str, w: float = 62) -> None:
+        _round_rect(self.home, x, y, x + w, y + 22, 11,
+                    fill="#1B2338", outline="#2C3852", width=1)
+        self.home.create_text(x + w / 2, y + 11, text=text, fill="#B9A6F5",
+                              font=_font(7))
+
+    def _draw_cosmic_sidebar(self, x: float, y: float, w: float, h: float,
+                            fm_ok: bool) -> None:
+        self._cosmic_panel(x, y, x + w, y + h, 24, "#0B0720", "#33255C")
+        # logo
+        _round_rect(self.home, x + 18, y + 16, x + 58, y + 56, 13,
+                    fill="#3E5C9E", outline="#8FA6D9", width=1)
+        self.home.create_text(x + 38, y + 36, text="莹", fill="#FFFFFF",
+                              font=_font(16, "bold"))
+        self._txt(x + 70, y + 30, "小莹", 14, "#F5F1FF", "bold")
+        self._txt(x + 70, y + 48, "智能选品系统", 7, "#9A8AC8", "bold")
+        self.home.create_line(x + 18, y + 78, x + w - 18, y + 78,
+                              fill="#2A1E4D")
+        self._txt(x + 20, y + 98, "主菜单", 7, "#8F82BB", "bold")
+
+        nav = (
+            ("home", "工作台", self._noop),
+            ("chat", "悬浮对话", self._open_chat),
+            ("selection", "半自动选品", self.show_selection),
+            ("products", "商品库", self.show_products),
+            ("profit", "利润测算", self.show_profit),
+            ("traffic", "流量分析", self.show_traffic),
+            ("rpa", "积木流程", self._to_rpa),
+        )
+        item_y = y + 116
+        for kind, label, cmd in nav:
+            active = kind == "home"
+            if active:
+                _round_rect(self.home, x + 12, item_y, x + w - 12, item_y + 42, 12,
+                            fill="#3E5C9E", outline="#8FA6D9", width=1)
+            color = "#FFFFFF" if active else "#C7B9F2"
+            self._nav_icon(x + 26, item_y + 12, kind, color)
+            self.home.create_text(x + 50, item_y + 21, text=label, anchor="w",
+                                  fill=color, font=_font(10, "bold" if active else "normal"))
+            self._home_hits.append((x + 12, item_y, x + w - 12, item_y + 42, cmd))
+            item_y += 46
+
+        self._dot(x + 20, y + h - 112, 6, "#5EEAD4" if fm_ok else "#FBBF24")
+        self._txt(x + 34, y + h - 118,
+                  "FastMoss · API" if fm_ok else "FastMoss · 网页",
+                  8, "#B9A6F5", "bold")
+        bw = w - 36
+        self._pill(x + 18, y + h - 58, bw, 36, "打开浏览器   Ctrl+B",
+                   "#3E5C9E", "#FFFFFF", key=self._open_browser, size=8)
+
+    def _draw_cosmic_topbar(self, x: float, right: float, content_w: float,
+                            date_text: str, fm_ok: bool) -> None:
+        self._txt(x, 36, "XIAOYING AI  /  WORKSPACE", 7, "#9A8AC8", "bold")
+        self._txt(x, 62, "今天，先做最值钱的一步。", 15, "#F5F1FF", "bold")
+        self._txt(right - 90, 36, date_text, 8, "#9A8AC8", anchor="e")
+        # 设置固定在右上角
+        self._pill(right - 78, 14, 78, 28, "⚙ 设置", "#120D2B", "#C9BDF0",
+                   "#2C3852", key=self._open_settings, size=8)
+
+        browser_w = 154
+        px = right - browser_w
+        self._pill(px, 54, browser_w, 34, "浏览器   Ctrl+B",
+                   "#3E5C9E", "#FFFFFF", key=self._open_browser, size=9)
+        status_w = 136
+        px -= status_w + 10
+        _round_rect(self.home, px, 54, px + status_w, 88, 17,
+                    fill="#120D2B", outline="#2C3852", width=1)
+        self._dot(px + 14, 67, 6, "#5EEAD4" if fm_ok else "#FBBF24")
+        self.home.create_text(px + 26, 71, anchor="w",
+                              text="FastMoss · API" if fm_ok else "FastMoss · 网页",
+                              fill="#B9A6F5", font=_font(8, "bold"))
+
+    def _draw_cosmic_hero(self, x: float, y: float, w: float, h: float) -> None:
+        cx = x + w / 2
+        cy = y + h * 0.46
+        # 很淡的轨道/光晕，主要让品牌字从背景里浮起来
+        for rr, col in ((int(h * 0.48), "#1B0E3C"), (int(h * 0.35), "#2A155D")):
+            self.home.create_oval(cx - rr, cy - rr * 0.72, cx + rr, cy + rr * 0.72,
+                                  outline=col, width=1)
+        self.home.create_line(cx, y + 8, cx, y + 22, fill="#8FA6D9", width=2)
+        self._txt(cx, y + 28, "✦  精准 · 速度 · 智能", 8, "#C4B5FD",
+                  "bold", anchor="center")
+
+        brand_size = max(38, min(58, int(h * 0.22)))
+        brand_y = y + int(h * 0.37)
+        self.home.create_text(cx + 2, brand_y + 2, text="小莹", fill="#3B1D78",
+                              font=_font(brand_size, "bold"))
+        self.home.create_text(cx, brand_y, text="小莹", fill="#FFFFFF",
+                              font=_font(brand_size, "bold"))
+        self._txt(cx, brand_y + int(brand_size * 0.62), "X I A O Y I N G   A I",
+                  8, "#8FA6D9", "bold", anchor="center")
+
+        tag_y = y + int(h * 0.62)
+        self._txt(cx, tag_y, "不再猜，开始选。", max(13, min(18, int(h * 0.065))),
+                  "#F5F1FF", "bold", anchor="center")
+        self._txt(cx, tag_y + 20, "选品、利润测算、积木流程，一个工作台跑完。",
+                  9, "#C4B5FD", anchor="center")
+
+        cta_y = y + h - 42
+        bw, sw, bgap = 174, 140, 12
+        bx = cx - (bw + sw + bgap) / 2
+        self._pill(bx, cta_y, bw, 34, "进入半自动选品  →",
+                   "#3E5C9E", "#FFFFFF", outline="#8FA6D9",
+                   key=self.show_selection, size=9)
+        self._pill(bx + bw + bgap, cta_y, sw, 34, "积木流程",
+                   "#140D2F", "#C3D0E6", "#46337A", key=self._to_rpa, size=8)
+
+    def _draw_cosmic_total(self, x: float, y: float, w: float, h: float,
+                           m: Dict[str, int]) -> None:
+        self._cosmic_panel(x, y, x + w, y + h, 20, "#1A0D3D", "#51308C")
+        cx, cy = x + w - 46, y + h * 0.47
+        for rr, col in ((int(h * 0.43), "#3A1D70"), (int(h * 0.30), "#5B2E9B")):
+            self.home.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
+                                  outline=col, width=1)
+        self._dot(cx - 5, cy - 5, 10, "#C4B5FD")
+        self._txt(x + 20, y + 18, "商品库总量", 8, "#C3D0E6", "bold")
+        self.home.create_text(x + 20, y + 40, anchor="nw", text=f"{int(m['total']):,}",
+                              fill="#FFFFFF", font=_font(max(26, min(34, int(h * 0.27))), "bold"))
+        self._txt(x + 20, y + h - 22,
+                  "还没有数据，先跑一轮" if not m["total"] else "FastMoss / 郑和 / 飞瓜 · 持续更新",
+                  7, "#B9A6F5")
+        self._home_hits.append((x, y, x + w, y + h, self.show_selection))
+
+    def _draw_cosmic_metric(self, x: float, y: float, w: float, h: float,
+                            label: str, value: int, foot: str, color: str) -> None:
+        self._cosmic_panel(x, y, x + w, y + h, 20)
+        self._dot(x + 18, y + 20, 7, color if value else "#4B3C78")
+        self._txt(x + 32, y + 16, label, 8, "#B9A6F5", "bold")
+        self.home.create_text(x + 18, y + 40, anchor="nw", text=f"{int(value):,}",
+                              fill=color if value else "#8F82BB",
+                              font=_font(max(22, min(28, int(h * 0.23))), "bold"))
+        self._txt(x + 18, y + h - 20, foot, 7, "#8F82BB")
+
+    def _draw_cosmic_selection_card(self, x: float, y: float, w: float, h: float) -> None:
+        self._cosmic_panel(x, y, x + w, y + h, 20, "#23124E", "#56349A")
+        _round_rect(self.home, x + 18, y + 16, x + 56, y + 54, 12,
+                    fill="#3E5C9E", outline="#8FA6D9", width=1)
+        self.home.create_text(x + 37, y + 35, text="选", fill="#FFFFFF",
+                              font=_font(14, "bold"))
+        self._txt(x + 68, y + 26, "半自动选品", 16, "#FFFFFF", "bold")
+        if h >= 150:
+            self._cosmic_chip(x + 18, y + 88, "FastMoss", 70)
+            self._cosmic_chip(x + 94, y + 88, "郑和", 50)
+            self._cosmic_chip(x + 150, y + 88, "飞瓜", 56)
+            self._cosmic_chip(x + 212, y + 88, "智能评分", 68)
+        self._pill(x + 18, y + h - 40, 130, 32, "TikTok选品  →",
+                   "#3E5C9E", "#FFFFFF", outline="#8FA6D9",
+                   key=lambda: self.show_selection("fastmoss"), size=8)
+        self._pill(x + 156, y + h - 40, 130, 32, "抖音选品  →",
+                   "#7A4DB5", "#FFFFFF", outline="#A986D6",
+                   key=lambda: self.show_selection("feigua"), size=8)
+
+    def _draw_cosmic_rpa_card(self, x: float, y: float, w: float, h: float) -> None:
+        self._cosmic_panel(x, y, x + w, y + h, 20, "#0D0824", "#34265F")
+        _round_rect(self.home, x + 18, y + 16, x + 56, y + 54, 12,
+                    fill="#181031", outline="#6D4AA8", width=1)
+        self.home.create_text(x + 37, y + 35, text="流", fill="#C3D0E6",
+                              font=_font(14, "bold"))
+        self._txt(x + 68, y + 26, "积木流程", 15, "#FFFFFF", "bold")
+        self._pill(x + 18, y + h - 40, 130, 32, "进入自动化  →",
+                   "#140D2F", "#C3D0E6", outline="#46337A",
+                   key=self._to_rpa, size=8)
+
+    def _draw_cosmic_rules(self, x: float, y: float, w: float, h: float) -> None:
+        self._cosmic_panel(x, y, x + w, y + h, 20)
+        self._txt(x + 20, y + 18, "流水线规则", 10, "#F5F1FF", "bold")
+        self._txt(x + 112, y + 19, "自动执行 · 只读", 7, "#8F82BB")
+        self._txt(x + w - 20, y + 18, "风控优先", 7, "#8F82BB", anchor="e")
+        self.home.create_line(x + 20, y + 38, x + w - 20, y + 38,
+                              fill="#2A1E4D")
+        rules = (
+            "按榜单名次 1 → N 逐条进详情，不并发、不跳过。",
+            "同一商品持续更新销量、排名与 7 天数据，每次另存历史。",
+            "郑和与 FastMoss 的国家、一级类目完全分开。",
+            "没抓到的数字留空，不写 0；7 天数据缺失不估算。",
+        )
+        cols = 2 if w >= 430 else 1
+        rows = (len(rules) + cols - 1) // cols
+        col_w = (w - 52 - (cols - 1) * 10) / cols
+        row_h = max(16, min(34, (h - 54) / max(1, rows)))
+        for i, text in enumerate(rules):
+            col = i % cols
+            row = i // cols
+            ix = x + 20 + col * (col_w + 10)
+            iy = y + 46 + row * row_h
+            self._txt(ix, iy, f"0{i + 1}", 7, "#6D5C9E", "bold", anchor="nw")
+            self._txt(ix + 20, iy, text, 7, "#B9A6F5",
+                      width=int(col_w - 22), anchor="nw")
+        if h >= 190:
+            self.home.create_line(x + 20, y + h - 70, x + w - 20, y + h - 70,
+                                  fill="#2A1E4D")
+            self._txt(x + 20, y + h - 52, "缺失字段", 7, "#8F82BB", "bold")
+            self._txt(x + 20, y + h - 36, "留空不补 0", 7, "#C3D0E6")
+            self._txt(x + 20 + (w - 40) / 2, y + h - 52, "异常数字", 7, "#8F82BB", "bold")
+            self._txt(x + 20 + (w - 40) / 2, y + h - 36, "单独标待核", 7, "#C3D0E6")
+
+    def _draw_cosmic_status(self, x: float, y: float, w: float, h: float,
+                            m: Dict[str, int], fm_ok: bool) -> None:
+        self._cosmic_panel(x, y, x + w, y + h, 20)
+        self._txt(x + 20, y + 18, "运行状态", 10, "#F5F1FF", "bold")
+        self._dot(x + w - 44, y + 21, 5, "#5EEAD4")
+        self._txt(x + w - 20, y + 18, "实时", 7, "#8F82BB", anchor="e")
+        self.home.create_line(x + 20, y + 38, x + w - 20, y + 38,
+                              fill="#2A1E4D")
+        rows = (
+            ("商品库", f"{int(m['total']):,} 条" if m["total"] else "暂无数据",
+             "#5EEAD4" if m["total"] else "#4B3C78"),
+            ("FastMoss", "API 已配置" if fm_ok else "网页模式",
+             "#5EEAD4" if fm_ok else "#FBBF24"),
+            ("榜单平台", "FastMoss / 郑和 / 飞瓜", "#8FA6D9"),
+        )
+        row_h = max(22.0, (h - 58 - (54 if h >= 190 else 0)) / max(1, len(rows)))
+        for i, (label, value, color) in enumerate(rows):
+            iy = y + 46 + i * row_h
+            self._dot(x + 22, iy + 4, 6, color)
+            self._txt(x + 36, iy, label, 7, "#8F82BB")
+            self._txt(x + w - 20, iy, value, 8, "#F5F1FF", "bold", anchor="e")
+            if i < len(rows) - 1:
+                self.home.create_line(x + 20, iy + row_h - 7, x + w - 20,
+                                      iy + row_h - 7, fill="#2A1E4D")
+        if h >= 190:
+            self._pill(x + 20, y + h - 48, w - 40, 30, "打开选品页  →",
+                       "#140D2F", "#C3D0E6", outline="#46337A",
+                       key=self.show_selection, size=8)
+
+    def _metrics(self) -> Dict[str, int]:
+        """首页 KPI 30 秒内复用，避免每次拖动/重画都重新读库。"""
+        if self._metrics_cache is not None and time.monotonic() - self._metrics_ts < 30:
+            return self._metrics_cache
+        self._metrics_cache = _library_metrics()
+        self._metrics_ts = time.monotonic()
+        return self._metrics_cache
+
+    def _fastmoss_ok(self) -> bool:
+        if self._fm_cache is not None and time.monotonic() - self._fm_ts < 15:
+            return self._fm_cache
+        try:
+            self._fm_cache = bool(fastmoss_api.status().get("configured"))
+        except Exception:
+            self._fm_cache = False
+        self._fm_ts = time.monotonic()
+        return self._fm_cache
+
+    def _mark_home_dirty(self) -> None:
+        self._home_dirty = True
+        self._metrics_cache = None
+        self._metrics_ts = 0.0
+
+    def _vgrad(self, x1: int, y1: int, x2: int, y2: int, c1: str, c2: str,
+               tags: str = "") -> None:
+        span = max(1, y2 - y1)
+        # 4 像素一条色带，肉眼几乎无差，Canvas 调用量降到原来的 1/4
+        step = 4
+        for y in range(y1, y2, step):
+            self.home.create_line(x1, y, x2, y, width=min(step, y2 - y),
+                                  fill=_mix_hex(c1, c2, (y - y1) / span), tags=tags)
+
+    def _panel(self, x1: float, y1: float, x2: float, y2: float, r: int,
+               fill: str, outline: str = "", shadow: bool = True, tags: str = "") -> None:
+        if shadow:
+            _round_rect(self.home, x1 + 3, y1 + 5, x2 - 1, y2 + 1, r,
+                        fill="#E9EDF3", outline="", tags=tags)
+            _round_rect(self.home, x1 + 2, y1 + 2, x2 - 3, y2 - 2, r,
+                        fill="#F3F6FA", outline="", tags=tags)
+        _round_rect(self.home, x1, y1, x2 - 4, y2 - 5, r, fill=fill,
+                    outline=outline or C["line"], width=1, tags=tags)
+
+    def _gradient_card(self, x1: float, y1: float, x2: float, y2: float, r: int,
+                       c1: str, c2: str, border: str = "#D8E2F0") -> None:
+        _round_rect(self.home, x1 + 3, y1 + 5, x2 - 1, y2 + 1, r,
+                    fill="#DDE5EF", outline="")
+        step = 4
+        for y in range(int(y1), int(y2), step):
+            t = (y - y1) / max(1, y2 - y1)
+            col = _mix_hex(c1, c2, t)
+            if y < y1 + r:
+                dx = r - math.sqrt(max(0, r * r - (r - (y - y1)) ** 2))
+            elif y > y2 - r:
+                dx = r - math.sqrt(max(0, r * r - (r - (y2 - y)) ** 2))
+            else:
+                dx = 0
+            self.home.create_line(x1 + dx, y, x2 - dx - 4, y,
+                                  width=min(step, int(y2) - y), fill=col)
+        _round_rect(self.home, x1, y1, x2 - 4, y2 - 5, r, fill="",
+                    outline=border, width=1)
+
+    def _txt(self, x: float, y: float, text: str, size: int = 10,
+             color: str = C["text"], weight: str = "normal", anchor: str = "w",
+             width: int = 0) -> int:
+        kwargs: Dict[str, Any] = {}
+        if width:
+            kwargs["width"] = width
+        return self.home.create_text(x, y, text=text, anchor=anchor, fill=color,
+                                     font=_font(size, weight), justify="left",
+                                     **kwargs)
+
+    def _dot(self, x: float, y: float, r: int, color: str) -> None:
+        self.home.create_oval(x, y, x + r, y + r, fill=color, outline="")
+
+    def _pill(self, x: float, y: float, pw: float, ph: float, text: str,
+              fill: str, fg: str, outline: str = "", key=None,
+              size: int = 9) -> None:
+        _round_rect(self.home, x, y, x + pw, y + ph, ph / 2,
+                    fill=fill, outline=outline or fill, width=1)
+        self.home.create_text(x + pw / 2, y + ph / 2, text=text, fill=fg,
+                              font=_font(size, "bold"))
+        if key is not None:
+            self._home_hits.append((x, y, x + pw, y + ph, key))
+
+    def _chip(self, x: float, y: float, text: str, w: float = 62,
+              fill: str = "#FFFFFF", outline: str = "#E4E7EC") -> None:
+        _round_rect(self.home, x, y, x + w, y + 24, 12,
+                    fill=fill, outline=outline, width=1)
+        self.home.create_text(x + w / 2, y + 12, text=text, fill="#667085",
+                              font=_font(8))
+
+    def _draw_sidebar(self, x: float, y: float, w: float, h: float, fm_ok: bool) -> None:
+        self._panel(x, y, x + w, y + h, 24, "#FFFFFF", "#E6EAF0")
+        # 黑色圆角 logo，和参考图的深色主按钮呼应
+        _round_rect(self.home, x + 18, y + 16, x + 58, y + 56, 12,
+                    fill="#0B1220", outline="")
+        self.home.create_text(x + 38, y + 36, text="莹", fill="#FFFFFF",
+                              font=_font(16, "bold"))
+        self._txt(x + 70, y + 30, "小莹", 14, C["text"], "bold")
+        self._txt(x + 70, y + 48, "智能选品系统", 7, "#98A2B3", "bold")
+        self.home.create_line(x + 18, y + 78, x + w - 18, y + 78, fill="#EFF1F4")
+        self._txt(x + 20, y + 98, "主菜单", 7, "#98A2B3", "bold")
+
+        nav = (
+            ("home", "工作台", self._noop),
+            ("chat", "悬浮对话", self._open_chat),
+            ("selection", "半自动选品", self.show_selection),
+            ("products", "商品库", self.show_products),
+            ("profit", "利润测算", self.show_profit),
+            ("traffic", "流量分析", self.show_traffic),
+            ("rpa", "积木流程", self._to_rpa),
+        )
+        item_y = y + 116
+        for kind, label, cmd in nav:
+            active = kind == "home"
+            if active:
+                _round_rect(self.home, x + 12, item_y, x + w - 12, item_y + 42, 12,
+                            fill="#0B1220", outline="")
+            color = "#FFFFFF" if active else "#475467"
+            self._nav_icon(x + 26, item_y + 12, kind, color)
+            self.home.create_text(x + 50, item_y + 21, text=label, anchor="w",
+                                  fill=color, font=_font(10, "bold" if active else "normal"))
+            self._home_hits.append((x + 12, item_y, x + w - 12, item_y + 42, cmd))
+            item_y += 46
+
+        # FastMoss 状态
+        self._dot(x + 20, y + h - 112, 6, C["ok"] if fm_ok else C["accent"])
+        self._txt(x + 34, y + h - 118,
+                  "FastMoss · API" if fm_ok else "FastMoss · 网页",
+                  8, "#475467", "bold")
+
+        bw = w - 36
+        self._pill(x + 18, y + h - 58, bw, 36, "打开浏览器   Ctrl+B",
+                   "#0B1220", "#FFFFFF", key=self._open_browser, size=8)
+
+    def _draw_topbar(self, x: float, right: float, content_w: float,
+                     greeting: str, date_text: str, fm_ok: bool) -> None:
+        self._txt(x, 38, "小莹工作台", 8, "#98A2B3", "bold")
+        self._txt(x, 68, f"{greeting}，欢迎回来", 26, C["text"], "bold")
+        self._txt(x, 100, "选品、积木流程和浏览器都在一个窗口里。今天从哪一步开始？",
+                  9, C["sub"])
+        self._txt(right, 112, "Tab 选择 · Enter 打开", 7, "#98A2B3", anchor="e")
+        self._txt(right, 38, date_text, 8, "#98A2B3", anchor="e")
+        # 设置固定在主页右上角，不再藏进流程自动化页
+        self._pill(right - 74, 16, 74, 28, "⚙ 设置", "#FFFFFF", "#475467",
+                   "#E4E7EC", key=self._open_settings, size=8)
+
+        browser_w = 154
+        status_w = 138
+        px = right - browser_w
+        self._pill(px, 54, browser_w, 34, "浏览器   Ctrl+B",
+                   "#0B1220", "#FFFFFF", key=self._open_browser, size=9)
+        px -= status_w + 10
+        _round_rect(self.home, px, 54, px + status_w, 54 + 34, 17,
+                    fill="#FFFFFF", outline="#E4E7EC", width=1)
+        self._dot(px + 14, 66, 6, C["ok"] if fm_ok else C["accent"])
+        self.home.create_text(px + 26, 71, anchor="w",
+                              text="FastMoss · API" if fm_ok else "FastMoss · 网页",
+                              fill="#475467", font=_font(8, "bold"))
+
+    def _draw_kpi_hero(self, x: float, y: float, w: float, h: float, m: Dict[str, int]) -> None:
+        self._gradient_card(x, y, x + w, y + h, 22, "#EDF4FF", "#F9FBFF",
+                            border="#D9E5F8")
+        # 装饰圆环，不承载任何虚构数据
+        cx, cy = x + w - 44, y + h * 0.56
+        for rr, col in ((74, "#C7D8F5"), (54, "#D6E2F8"), (34, "#E4EDFB")):
+            self.home.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
+                                  outline=col, width=1)
+        self._dot(cx - 6, cy - 6, 12, C["accent"])
+        self._txt(x + 22, y + 24, "商品库总量", 9, C["sub"], "bold")
+        self.home.create_text(x + 22, y + 54, anchor="nw",
+                              text=f"{int(m['total']):,}", fill=C["text"],
+                              font=_font(40, "bold"))
+        self._txt(x + 22, y + h - 54,
+                  "还没有数据，先跑一轮" if not m["total"] else "FastMoss / 郑和 / 飞瓜 · 持续更新",
+                  8, C["sub"])
+        self._pill(x + 22, y + h - 43, 118, 30,
+                   "跑第一轮  →" if not m["total"] else "去选品  →",
+                   C["accent"], "#FFFFFF", key=self.show_selection, size=8)
+
+    def _draw_metric_card(self, x: float, y: float, w: float, h: float,
+                          label: str, value: int, foot: str, color: str) -> None:
+        self._panel(x, y, x + w, y + h, 20, "#FFFFFF", "#E7EBF0")
+        self._dot(x + 18, y + 20, 7, color if value else "#CBD5E1")
+        self._txt(x + 32, y + 16, label, 9, C["sub"], "bold")
+        self.home.create_text(x + 18, y + 46, anchor="nw", text=f"{int(value):,}",
+                              fill=color if value else "#98A2B3",
+                              font=_font(27, "bold"))
+        self._txt(x + 18, y + h - 26, foot, 8, "#98A2B3")
+
+    def _draw_selection_card(self, x: float, y: float, w: float, h: float) -> None:
+        self._gradient_card(x, y, x + w, y + h, 20, "#EDF4FF", "#F9FBFF",
+                            border="#D9E5F8")
+        _round_rect(self.home, x + 20, y + 18, x + 62, y + 60, 12,
+                    fill="#2563EB", outline="")
+        self.home.create_text(x + 41, y + 39, text="选", fill="#FFFFFF",
+                              font=_font(15, "bold"))
+        self._txt(x + 76, y + 31, "半自动选品", 18, C["text"], "bold")
+        if h >= 180:
+            self._chip(x + 20, y + 108, "FastMoss", 68, "#FFFFFF", "#D9E5F8")
+            self._chip(x + 96, y + 108, "郑和", 58, "#FFFFFF", "#D9E5F8")
+            self._chip(x + 162, y + 108, "飞瓜", 58, "#FFFFFF", "#D9E5F8")
+            self._chip(x + 228, y + 108, "智能评分", 66, "#FFFFFF", "#D9E5F8")
+        self._pill(x + 20, y + h - 44, 132, 34, "TikTok选品  →",
+                   "#0B1220", "#FFFFFF", key=lambda: self.show_selection("fastmoss"), size=9)
+        self._pill(x + 162, y + h - 44, 132, 34, "抖音选品  →",
+                   "#7A4DB5", "#FFFFFF", outline="#A986D6",
+                   key=lambda: self.show_selection("feigua"), size=9)
+
+    def _draw_rpa_card(self, x: float, y: float, w: float, h: float) -> None:
+        self._panel(x, y, x + w, y + h, 20, "#FFFFFF", "#E7EBF0")
+        _round_rect(self.home, x + 20, y + 18, x + 62, y + 60, 12,
+                    fill="#0B1220", outline="")
+        self.home.create_text(x + 41, y + 39, text="流", fill="#FFFFFF",
+                              font=_font(15, "bold"))
+        self._txt(x + 76, y + 31, "积木流程", 17, C["text"], "bold")
+        self._pill(x + 20, y + h - 44, 124, 34, "进入自动化  →",
+                   "#FFFFFF", "#0B1220", outline="#D0D5DD", key=self._to_rpa, size=8)
+
+    def _draw_rules(self, x: float, y: float, w: float, h: float) -> None:
+        self._panel(x, y, x + w, y + h, 20, "#FFFFFF", "#E7EBF0")
+        self._txt(x + 22, y + 18, "流水线规则", 11, C["text"], "bold")
+        self._txt(x + 112, y + 19, "自动执行 · 只读", 8, "#98A2B3")
+        self._txt(x + w - 22, y + 18, "风控优先", 8, "#98A2B3", anchor="e")
+        self.home.create_line(x + 22, y + 38, x + w - 22, y + 38, fill="#F0F2F5")
+
+        rules = (
+            "按榜单名次 1 → N 逐条进详情，不并发、不跳过。",
+            "同一商品持续更新销量、排名与 7 天数据，每次另存历史。",
+            "郑和与 FastMoss 的国家、一级类目完全分开。",
+            "没抓到的数字留空，不写 0；7 天数据缺失不估算。",
+        )
+        cols = 2 if w >= 560 else 1
+        rows = (len(rules) + cols - 1) // cols
+        col_w = (w - 56 - (cols - 1) * 12) / cols
+        row_h = max(22, min(44, (h - 70) / rows))
+        for i, text in enumerate(rules):
+            col = i % cols
+            row = i // cols
+            ix = x + 22 + col * (col_w + 12)
+            iy = y + 50 + row * row_h
+            self._txt(ix, iy - 1, f"0{i + 1}", 8, "#B6C2D1", "bold", anchor="nw")
+            self._txt(ix + 24, iy - 2, text, 8, "#475467", width=int(col_w - 28),
+                      anchor="nw")
+        if h >= 260:
+            self.home.create_line(x + 22, y + h - 94, x + w - 22, y + h - 94,
+                                  fill="#F2F4F7")
+            foot = (
+                ("缺失字段", "留空不补 0"),
+                ("异常数字", "单独标待核"),
+            )
+            fw = (w - 44) / 2
+            for i, (label, value) in enumerate(foot):
+                fx = x + 22 + i * fw
+                self._txt(fx, y + h - 76, label, 7, "#98A2B3", "bold")
+                self._txt(fx, y + h - 59, value, 8, "#475467")
+        if h >= 220:
+            self._txt(x + 22, y + h - 20, "数据缺失留空，不估算；异常字段单独标出。",
+                      7, "#B6C2D1")
+
+    def _draw_status_panel(self, x: float, y: float, w: float, h: float,
+                           m: Dict[str, int], fm_ok: bool) -> None:
+        self._panel(x, y, x + w, y + h, 20, "#FFFFFF", "#E7EBF0")
+        self._txt(x + 20, y + 18, "运行状态", 11, C["text"], "bold")
+        self._txt(x + w - 20, y + 19, "实时", 8, "#98A2B3", anchor="e")
+        self.home.create_line(x + 20, y + 38, x + w - 20, y + 38, fill="#F0F2F5")
+        rows = (
+            ("商品库", f"{int(m['total']):,} 条" if m["total"] else "暂无数据",
+             C["accent"] if m["total"] else "#CBD5E1"),
+            ("FastMoss", "API 已配置" if fm_ok else "网页模式",
+             C["ok"] if fm_ok else C["accent"]),
+            ("榜单平台", "FastMoss / 郑和 / 飞瓜", C["accent"]),
+        )
+        row_h = max(24.0, (h - 58 - (60 if h >= 230 else 0)) / max(1, len(rows)))
+        for i, (label, value, color) in enumerate(rows):
+            iy = y + 48 + i * row_h
+            self._dot(x + 22, iy + 4, 6, color)
+            self._txt(x + 36, iy, label, 8, "#98A2B3")
+            self._txt(x + w - 20, iy, value, 9, C["text"], "bold", anchor="e")
+            if i < len(rows) - 1:
+                self.home.create_line(x + 20, iy + row_h - 8, x + w - 20,
+                                      iy + row_h - 8, fill="#F5F7FA")
+        if h >= 230:
+            self._pill(x + 20, y + h - 52, w - 40, 32, "打开选品页  →",
+                       "#F8FAFC", "#0B1220", outline="#E4E7EC",
+                       key=self.show_selection, size=8)
+
+    def _nav_icon(self, x: float, y: float, kind: str, color: str,
+                  canvas: tk.Canvas | None = None) -> None:
+        c = canvas or self.home
+        if kind == "home":
+            c.create_line(x + 2, y + 9, x + 9, y + 3, x + 16, y + 9, fill=color, width=1)
+            c.create_line(x + 4, y + 8, x + 4, y + 17, x + 14, y + 17,
+                          x + 14, y + 8, fill=color, width=1)
+            c.create_line(x + 7, y + 17, x + 7, y + 12, x + 11, y + 12,
+                          x + 11, y + 17, fill=color, width=1)
+        elif kind == "rpa":
+            c.create_oval(x + 1, y + 12, x + 6, y + 17, outline=color, width=1)
+            c.create_oval(x + 6, y + 1, x + 11, y + 6, outline=color, width=1)
+            c.create_oval(x + 11, y + 12, x + 16, y + 17, outline=color, width=1)
+            c.create_line(x + 5, y + 12, x + 8, y + 7, fill=color, width=1)
+            c.create_line(x + 10, y + 7, x + 13, y + 12, fill=color, width=1)
+        elif kind == "selection":
+            c.create_line(x + 3, y + 17, x + 3, y + 11, fill=color, width=2)
+            c.create_line(x + 8, y + 17, x + 8, y + 6, fill=color, width=2)
+            c.create_line(x + 13, y + 17, x + 13, y + 2, fill=color, width=2)
+        elif kind == "products":
+            c.create_rectangle(x + 2, y + 3, x + 16, y + 17, outline=color, width=1)
+            c.create_line(x + 2, y + 8, x + 16, y + 8, fill=color, width=1)
+            c.create_oval(x + 5, y + 11, x + 8, y + 14, outline=color, width=1)
+            c.create_oval(x + 10, y + 11, x + 13, y + 14, outline=color, width=1)
+        elif kind == "profit":
+            c.create_rectangle(x + 2, y + 1, x + 16, y + 18, outline=color, width=1)
+            c.create_line(x + 5, y + 7, x + 13, y + 7, fill=color, width=1)
+            for dx, dy in ((5, 11), (9, 11), (13, 11), (5, 15), (9, 15), (13, 15)):
+                c.create_oval(x + dx - 1, y + dy - 1, x + dx + 1, y + dy + 1,
+                              outline=color, width=1)
+        elif kind == "traffic":
+            c.create_line(x + 2, y + 16, x + 7, y + 11, x + 11, y + 13, x + 16, y + 4,
+                          fill=color, width=1)
+            c.create_oval(x + 14, y + 2, x + 16, y + 4, outline=color, width=1)
+        elif kind in ("direct", "chat"):
+            c.create_oval(x + 2, y + 2, x + 16, y + 14, outline=color, width=1)
+            c.create_line(x + 6, y + 14, x + 4, y + 18, x + 10, y + 14,
+                          fill=color, width=1)
+            c.create_oval(x + 6, y + 7, x + 8, y + 9, outline=color, width=1)
+            c.create_oval(x + 10, y + 7, x + 12, y + 9, outline=color, width=1)
+        else:
+            c.create_oval(x + 2, y + 3, x + 16, y + 15, outline=color, width=1)
+            c.create_line(x + 2, y + 9, x + 16, y + 9, fill=color, width=1)
+
+    def _noop(self) -> None:
+        return
+
+    def _home_hit(self, x: float, y: float):
+        for x1, y1, x2, y2, cmd in reversed(self._home_hits):
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return cmd
+        return None
+
+    def _home_motion(self, event) -> None:
+        cursor = "hand2" if self._home_hit(event.x, event.y) else ""
+        if cursor != getattr(self, "_home_cursor", None):
+            self._home_cursor = cursor
+            self.home.configure(cursor=cursor)
+
+    def _draw_kb_focus(self) -> None:
+        """键盘 Tab 焦点环，让 Canvas 卡片也能不用鼠标操作。"""
+        try:
+            self.home.delete("kbfocus")
+            if self._kb_index < 0 or self._kb_index >= len(self._home_hits):
+                return
+            x1, y1, x2, y2, _cmd = self._home_hits[self._kb_index]
+            self.home.create_rectangle(x1 - 3, y1 - 3, x2 + 3, y2 + 3,
+                                       outline="#8FA6D9", width=2, tags="kbfocus")
+        except Exception:
+            pass
+
+    def _kb_next(self, _event=None):
+        if not self._home_hits:
+            return "break"
+        self.home.focus_set()
+        self._kb_index = (self._kb_index + 1) % len(self._home_hits)
+        self._draw_kb_focus()
+        return "break"
+
+    def _kb_prev(self, _event=None):
+        if not self._home_hits:
+            return "break"
+        self.home.focus_set()
+        self._kb_index = (self._kb_index - 1) % len(self._home_hits)
+        self._draw_kb_focus()
+        return "break"
+
+    def _kb_activate(self, _event=None):
+        if self._kb_index < 0 or self._kb_index >= len(self._home_hits):
+            self._kb_next()
+        if 0 <= self._kb_index < len(self._home_hits):
+            cmd = self._home_hits[self._kb_index][4]
+            try:
+                cmd()
+            except Exception as exc:
+                messagebox.showerror("工作台", f"操作失败：{exc}", parent=self)
+        return "break"
+
+    def _on_escape(self, _event=None):
+        sel = getattr(self, "selection", None)
+        if _alive(sel):
+            self._back_home()
+        return "break"
+
+    def _focus_search(self, _event=None):
+        sel = getattr(self, "selection", None)
+        if _alive(sel) and getattr(self, "search_entry", None):
+            self.search_entry.focus_set()
+            self.search_entry.selection_range(0, "end")
+        return "break"
+
+    def _selection_visible(self) -> bool:
+        return _alive(getattr(self, "selection", None))
+
+    def _shortcut_start(self, _event=None):
+        if self._selection_visible():
+            self._start_pipeline()
+        return "break"
+
+    def _shortcut_pause(self, _event=None):
+        if self._selection_visible():
+            self._toggle_pause()
+        return "break"
+
+    def _shortcut_stop(self, _event=None):
+        if self._selection_visible():
+            self._stop_pipeline()
+        return "break"
+
+    def _home_click(self, event) -> None:
+        self.home.focus_set()
+        self._kb_index = -1
+        self._draw_kb_focus()
+        cmd = self._home_hit(event.x, event.y)
+        if cmd:
+            try:
+                cmd()
+            except Exception as exc:
+                messagebox.showerror("工作台", f"操作失败：{exc}", parent=self)
+
+    def _browser_pill(self, master: tk.Misc) -> tk.Button:
+        return tk.Button(
+            master, text="◉  浏览器  Ctrl+B", command=self._open_browser,
+            bd=0, relief="flat", bg=C["accent2"], fg="#ffffff",
+            activebackground=C["accent"], activeforeground="#ffffff",
+            font=_font(10, "bold"), padx=14, pady=7, cursor="hand2",
+        )
+
+    # ------------------------------------------------------------ 选品页
+    def show_selection(self, platform: str = "fastmoss") -> None:
+        self._stop_home_flow()
+        self.home.pack_forget()
+        platform = platform if platform in selection_data.PLATFORMS else "fastmoss"
+        if not self._selection_built:
+            self._build_selection()
+            self._selection_built = True
+            # 首次构建才初始化平台/筛选；再次返回时保留用户原来的平台和筛选。
+            self._switch_platform(platform)
+        elif platform != self.current_platform:
+            self._switch_platform(platform)
+        self.selection.pack(fill="both", expand=True)
+        self._switch_selection_tab("selection")
+
+    def show_profit(self) -> None:
+        """打开利润测算页；左侧导航固定，右侧切到利润表。"""
+        self._stop_home_flow()
+        self.home.pack_forget()
+        if not self._selection_built:
+            self._build_selection()
+            self._selection_built = True
+            self._switch_platform("fastmoss")
+        self.selection.pack(fill="both", expand=True)
+        self._switch_selection_tab("profit")
+
+    def show_traffic(self) -> None:
+        """打开商品流量分析页。"""
+        self._stop_home_flow()
+        self.home.pack_forget()
+        if not self._selection_built:
+            self._build_selection()
+            self._selection_built = True
+            self._switch_platform("fastmoss")
+        self.selection.pack(fill="both", expand=True)
+        self._switch_selection_tab("traffic")
+
+    def show_products(self) -> None:
+        """打开商品库浏览页：只读展示本机已采集的全量商品。"""
+        self._stop_home_flow()
+        self.home.pack_forget()
+        if not self._selection_built:
+            self._build_selection()
+            self._selection_built = True
+            self._switch_platform("fastmoss")
+        self.selection.pack(fill="both", expand=True)
+        self._switch_selection_tab("products")
+
+    PRODUCT_PLATFORMS = ("fastmoss", "zhenghe", "feigua")
+
+    def _build_products(self, parent: tk.Frame) -> None:
+        TechHeader(parent, height=64, title="商品库 · 本机已采集全量商品").pack(fill="x")
+        bar = tk.Frame(parent, bg=C["bg"])
+        bar.pack(fill="x", padx=24, pady=(10, 6))
+        # 全选框放在平台前面：可一键勾选当前可见全部商品，再批量删除不需要的品
+        self.product_all_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(bar, text="全选", variable=self.product_all_var,
+                       command=self._toggle_products_all, bd=0, bg=C["bg"],
+                       activebackground=C["hover"], fg=C["text"], selectcolor=C["panel2"],
+                       font=_font(9), cursor="hand2").pack(side="left", padx=(0, 10))
+        tk.Button(bar, text="删除选中", command=self._delete_products_selected, bd=0,
+                  bg=C["panel2"], fg=C["err"], activebackground=C["danger_bg"],
+                  font=_font(9), padx=8, pady=2, cursor="hand2").pack(side="left", padx=(0, 12))
+        tk.Button(bar, text="导出 CSV", command=self._export_products_csv, bd=0,
+                  bg=C["panel2"], fg=C["text"], activebackground=C["hover"],
+                  font=_font(9), padx=8, pady=2, cursor="hand2").pack(side="left", padx=(0, 8))
+        tk.Button(bar, text="备份数据库", command=self._backup_database, bd=0,
+                  bg=C["panel2"], fg=C["text"], activebackground=C["hover"],
+                  font=_font(9), padx=8, pady=2, cursor="hand2").pack(side="left", padx=(0, 8))
+        tk.Button(bar, text="恢复备份", command=self._restore_database, bd=0,
+                  bg=C["panel2"], fg=C["text"], activebackground=C["hover"],
+                  font=_font(9), padx=8, pady=2, cursor="hand2").pack(side="left", padx=(0, 8))
+        tk.Button(bar, text="重试缺图", command=self._retry_failed_thumbs, bd=0,
+                  bg=C["panel2"], fg=C["text"], activebackground=C["hover"],
+                  font=_font(9), padx=8, pady=2, cursor="hand2").pack(side="left", padx=(0, 12))
+        tk.Label(bar, text="平台", bg=C["bg"], fg=C["sub"], font=_font(9)).pack(side="left")
+        self.product_platform_var = tk.StringVar(value="全部")
+        plat_names = [("全部", "全部")] + [
+            (k, selection_data.PLATFORMS[k]["name"]) for k in self.PRODUCT_PLATFORMS]
+        self._product_plat_map = dict(plat_names)
+        ttk.Combobox(bar, textvariable=self.product_platform_var,
+                     values=[n for _, n in plat_names], state="readonly", width=12).pack(
+            side="left", padx=(6, 12))
+        self.product_platform_var.trace_add("write", lambda *_: self._refresh_products())
+        tk.Label(bar, text="关键词", bg=C["bg"], fg=C["sub"], font=_font(9)).pack(side="left")
+        self.product_keyword_var = tk.StringVar()
+        kw = tk.Entry(bar, textvariable=self.product_keyword_var, width=22, bg=C["panel2"],
+                      fg=C["text"], font=_font(9))
+        kw.pack(side="left", padx=(6, 8))
+        kw.bind("<Return>", lambda _e: self._refresh_products())
+        tk.Button(bar, text="搜索", command=self._refresh_products, bd=0,
+                  bg=C["accent"], fg="#FFFFFF", font=_font(9), padx=10,
+                  cursor="hand2").pack(side="left")
+        self.product_count_var = tk.StringVar(value="共 0 个商品")
+        tk.Label(bar, textvariable=self.product_count_var, bg=C["bg"], fg=C["sub"],
+                 font=_font(9)).pack(side="right")
+
+        wrap = tk.Frame(parent, bg=C["panel"])
+        wrap.pack(fill="both", expand=True, padx=24, pady=(2, 10))
+        wrap.rowconfigure(0, weight=1)
+        wrap.columnconfigure(0, weight=1)
+        cols = ("platform", "rank", "title", "link", "search", "category", "price", "shipping",
+                "commission", "sold", "sales7", "pop", "creators", "logistics", "ai",
+                "first_seen", "last_seen", "action")
+        self.products_tree = ttk.Treeview(wrap, columns=cols, show="tree headings", height=16,
+                                          selectmode="extended", style="Tech.Treeview")
+        self._prod_titles = {"platform": "平台", "rank": "排名", "title": "商品标题",
+                             "link": "FastMoss链接", "search": "以图搜款", "category": "类目", "price": "售价",
+                             "shipping": "运费", "commission": "佣金", "sold": "总销量",
+                             "sales7": "近7天销量", "pop": "人气", "creators": "达人",
+                             "logistics": "物流", "ai": "AI分", "first_seen": "首次采集",
+                             "last_seen": "最近采集", "action": "删除"}
+        self._prod_widths = {"platform": 84, "rank": 52, "title": 262, "link": 176,
+                             "search": 82, "category": 150, "price": 84, "shipping": 62, "commission": 62,
+                             "sold": 72, "sales7": 78, "pop": 58, "creators": 58,
+                             "logistics": 76, "ai": 52, "first_seen": 108, "last_seen": 108,
+                             "action": 58}
+        self._prod_font = _font(10)
+        self._prod_head_font = _font(10, "bold")
+        self.products_tree.heading("#0", text="主图")
+        self.products_tree.column("#0", width=80, minwidth=80, anchor="center", stretch=False)
+        for key in cols:
+            head_w = self._prod_head_font.measure(self._prod_titles[key]) + 18
+            w = max(self._prod_widths[key], head_w)
+            self._prod_widths[key] = w
+            self.products_tree.heading(key, text=self._prod_titles[key])
+            self.products_tree.column(
+                key, width=w, minwidth=w,
+                anchor="w" if key in ("title", "link", "category") else "center",
+                stretch=False)
+        # 商品库表加斑马纹：奇数行浅底，长表上下扫读时不串行。
+        self.products_tree.tag_configure("even", background=C["panel2"])
+        # 缺图行浅红提示：主图下载失败、可点「重试缺图」或点占位图重下。
+        self.products_tree.tag_configure("img_miss", background="#FBECEC")
+        ys = ttk.Scrollbar(wrap, orient="vertical", command=self.products_tree.yview)
+        xs = ttk.Scrollbar(wrap, orient="horizontal", command=self.products_tree.xview)
+        self.products_tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        self.products_tree.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
+        xs.grid(row=1, column=0, sticky="ew")
+        self.products_tree.bind("<Button-1>", self._on_products_click)
+        self.products_tree.bind("<Double-1>", self._open_product_link)
+        self.products_tree.bind("<Delete>", lambda _e: self._delete_products_selected())
+        self._products_rows: Dict[str, Dict[str, Any]] = {}
+        self._prod_thumbs: Dict[str, Any] = {}
+        self._prod_thumb_failed: Dict[str, str] = {}
+        self._prod_thumb_q: "queue.Queue" = queue.Queue()
+        self._prod_thumb_gen = 0
+        if not hasattr(self, "_thumb_placeholder"):
+            self._build_placeholder(self.products_tree)
+        self._pump_prod_thumbs()
+
+    def _refresh_products(self) -> None:
+        tree = getattr(self, "products_tree", None)
+        if tree is None:
+            return
+        try:
+            sel_name = self.product_platform_var.get()
+            sel_key = next((k for k, n in self._product_plat_map.items() if n == sel_name), "全部")
+            kw = self.product_keyword_var.get().strip().lower()
+            rows: List[Dict[str, Any]] = []
+            for p in self.PRODUCT_PLATFORMS:
+                for r in selection_store.latest_rows(p, limit=0):
+                    r["_platform_key"] = p
+                    rows.append(r)
+
+            def _keep(r: Dict[str, Any]) -> bool:
+                if sel_key != "全部" and r.get("_platform_key") != sel_key:
+                    return False
+                if kw:
+                    blob = " ".join(str(r.get(k) or "") for k in
+                                    ("标题", "店铺", "类目", "商品ID")).lower()
+                    if kw not in blob:
+                        return False
+                return True
+
+            rows = [r for r in rows if _keep(r)]
+            rows.sort(key=lambda r: str(r.get("最近采集时间") or r.get("采集时间") or ""),
+                      reverse=True)
+            tree.delete(*tree.get_children())
+            self._products_rows = {}
+            self._prod_thumbs.clear()
+            self._prod_thumb_failed.clear()
+            self._prod_thumb_gen = getattr(self, "_prod_thumb_gen", 0) + 1
+            gen = self._prod_thumb_gen
+            if self.product_all_var.get():
+                self.product_all_var.set(False)
+            for r in rows:
+                pkey = str(r.get("_platform_key") or "")
+                pname = selection_data.PLATFORMS.get(pkey, {}).get("name", pkey)
+                price_n = selection_data.num(r.get("售价下限"))
+                price_text = (f"{r.get('币种', '')}{price_n:g}" if price_n
+                              else str(r.get("售价下限") or "") or "—")
+                ship_n = selection_data.num(r.get("运费"))
+                ship_text = (f"{r.get('币种', '')}{ship_n:g}" if ship_n
+                             else str(r.get("运费") or "") or "—")
+                commission = str(r.get("佣金比例") or "").strip() or "—"
+                link_text = str(r.get("商品链接") or r.get("TikTok链接") or "").strip()
+                if link_text.lower().startswith(("http://", "https://")):
+                    # 去掉协议头，多一点有效字符落在列宽里
+                    link_text = link_text.split("://", 1)[-1]
+                link_text = link_text or "—"
+                has_img = bool(str(r.get("主图") or "").strip())
+                values = (
+                    self._fit_text(pname, self._prod_widths["platform"] - 12, self._prod_font),
+                    str(r.get("排名") or "") or "—",
+                    self._fit_text(r.get("标题"), self._prod_widths["title"] - 12, self._prod_font),
+                    self._fit_text(link_text, self._prod_widths["link"] - 12, self._prod_font),
+                    "1688搜款" if has_img else "无图",
+                    self._fit_text(r.get("类目"), self._prod_widths["category"] - 12, self._prod_font),
+                    price_text, ship_text, commission,
+                    self._fmt(r.get("总销量")) or "—",
+                    self._fmt(r.get("近7天销量")) or "—",
+                    str(r.get("人气指标") or "") or "—",
+                    self._fmt(r.get("关联达人")) or "—",
+                    self._fit_text(r.get("物流类型"), self._prod_widths["logistics"] - 12, self._prod_font),
+                    str(r.get("AI分") or "") or "—",
+                    str(r.get("首次采集时间") or "")[:16],
+                    str(r.get("最近采集时间") or "")[:16],
+                    "删除",
+                )
+                _row_idx = len(self._products_rows)
+                row_tag = ("even",) if _row_idx % 2 == 1 else ()
+                iid = tree.insert("", "end", values=values, tags=row_tag,
+                                  image=getattr(self, "_thumb_placeholder", None) or "")
+                self._products_rows[iid] = r
+                url = str(r.get("主图") or "").strip()
+                if url.lower().startswith("http") or (url and os.path.isfile(url)):
+                    pool = getattr(self, "_thumb_pool", None)
+                    if pool is not None:
+                        pool.submit(self._load_prod_thumb, url, iid, gen)
+                    else:
+                        threading.Thread(target=self._load_prod_thumb,
+                                         args=(url, iid, gen), daemon=True).start()
+            self.product_count_var.set(f"共 {len(rows)} 个商品")
+        except Exception as exc:
+            app_log.error("商品库加载", exc)
+            try:
+                self.product_count_var.set(f"加载失败：{exc}")
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------ 商品库：主图 / 链接 / 删除
+    def _build_placeholder(self, master=None) -> None:
+        """一张「无图」占位缩略图：下载失败或没有主图时显示它，不再留一块白。"""
+        try:
+            if Image is None or ImageTk is None:
+                self._thumb_placeholder = None
+                return
+            from PIL import ImageDraw
+            im = Image.new("RGB", (44, 44), "#EEF2F7")
+            d = ImageDraw.Draw(im)
+            d.rectangle([0, 0, 43, 43], outline="#D8E0EA")
+            d.polygon([(7, 33), (18, 17), (26, 26), (32, 20), (37, 33)], fill="#C4D0DE")
+            d.ellipse([9, 7, 15, 13], fill="#C4D0DE")
+            self._thumb_placeholder = ImageTk.PhotoImage(im, master=master or self)
+        except Exception:
+            self._thumb_placeholder = None
+
+    def _load_prod_thumb(self, url: str, iid: str, gen: int = 0) -> None:
+        """商品库缩略图：工作线程下载 + 缩图，失败也回占位，主线程统一挂。"""
+        im = None
+        load_exc: Optional[BaseException] = None
+        try:
+            if url.lower().startswith("http"):
+                import urllib.request
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0",
+                                                           "Referer": "https://www.fastmoss.com/"})
+                raw = urllib.request.urlopen(req, timeout=8).read(3_000_000)
+                if Image is not None:
+                    import io
+                    im = Image.open(io.BytesIO(raw)).convert("RGB")
+                    im.thumbnail((44, 44))
+            else:
+                if Image is not None:
+                    im = Image.open(url).convert("RGB")
+                    im.thumbnail((44, 44))
+        except Exception as exc:
+            im = None
+            load_exc = exc
+            app_log.warn("商品库主图下载", exc, f"iid={iid}")
+        try:
+            q = getattr(self, "_prod_thumb_q", None)
+            if q is not None:
+                q.put((iid, gen, im, url))
+        except Exception:
+            pass
+
+    def _pump_prod_thumbs(self) -> None:
+        q = getattr(self, "_prod_thumb_q", None)
+        if q is not None:
+            for _ in range(24):
+                try:
+                    payload = q.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    iid, gen, im = payload[0], payload[1], payload[2]
+                    url = payload[3] if len(payload) > 3 else ""
+                    if gen != getattr(self, "_prod_thumb_gen", 0):
+                        continue
+                    if not self.products_tree.exists(iid):
+                        continue
+                    if im is None:
+                        self._prod_thumb_failed[iid] = url
+                        if getattr(self, "_thumb_placeholder", None) is not None:
+                            self.products_tree.item(iid, image=self._thumb_placeholder)
+                        self._mark_thumb_failed(iid, True)
+                        continue
+                    self._prod_thumb_failed.pop(iid, None)
+                    self._mark_thumb_failed(iid, False)
+                    photo = ImageTk.PhotoImage(im, master=self.products_tree)
+                    self._prod_thumbs[iid] = photo
+                    self.products_tree.item(iid, image=photo)
+                except Exception as exc:
+                    app_log.warn("商品库缩略图挂载", exc)
+                    continue
+        try:
+            self.after(80, self._pump_prod_thumbs)
+        except Exception:
+            pass
+
+    def _mark_thumb_failed(self, iid: str, failed: bool) -> None:
+        """缺图行打浅红标记；成功后还原斑马纹底。"""
+        try:
+            tags = list(self.products_tree.item(iid, "tags") or [])
+            if failed:
+                if "img_miss" not in tags:
+                    tags.append("img_miss")
+            else:
+                tags = [t for t in tags if t != "img_miss"]
+            self.products_tree.item(iid, tags=tags)
+        except Exception:
+            pass
+
+    def _reload_prod_thumb(self, iid: str) -> None:
+        """按行重下主图：用于点占位图或批量重试缺图。"""
+        url = str(self._prod_thumb_failed.get(iid)
+                  or (self._products_rows.get(iid) or {}).get("主图") or "").strip()
+        if not url:
+            return
+        gen = self._prod_thumb_gen
+        pool = getattr(self, "_thumb_pool", None)
+        if pool is not None:
+            pool.submit(self._load_prod_thumb, url, iid, gen)
+        else:
+            threading.Thread(target=self._load_prod_thumb,
+                             args=(url, iid, gen), daemon=True).start()
+
+    def _retry_failed_thumbs(self) -> None:
+        """批量重下当前所有缺图行；没有失败项时提示。"""
+        failed = list(self._prod_thumb_failed.keys())
+        if not failed:
+            messagebox.showinfo("没有缺图", "当前商品库主图都已加载成功，无需重试。", parent=self)
+            return
+        for iid in failed:
+            if self.products_tree.exists(iid):
+                self._reload_prod_thumb(iid)
+        self.log(f"已重新尝试加载 {len(failed)} 张缺失主图。", "info")
+
+    def _export_products_csv(self) -> None:
+        """把当前商品库可见行导出为 CSV（带表头，UTF-8 BOM，Excel 可直接打开）。"""
+        rows = list(self._products_rows.values())
+        if not rows:
+            messagebox.showinfo("没有数据", "商品库当前没有可导出的商品。", parent=self)
+            return
+        try:
+            import csv as _csv
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            out_dir = selection_data.OUTPUT_DIR
+            out_dir.mkdir(parents=True, exist_ok=True)
+            path = out_dir / f"商品库_可见导出_{stamp}.csv"
+            fields = selection_data.FIELDS
+            with path.open("w", encoding="utf-8-sig", newline="") as f:
+                writer = _csv.DictWriter(f, fieldnames=fields)
+                writer.writeheader()
+                for r in rows:
+                    writer.writerow({k: selection_data.csv_cell(r.get(k, "")) for k in fields})
+            self.log(f"商品库已导出 CSV：{path}", "ok")
+            messagebox.showinfo("已导出", f"已导出 {len(rows)} 个商品：\n{path}", parent=self)
+        except Exception as exc:
+            app_log.error("商品库导出 CSV", exc)
+            messagebox.showerror("导出失败", f"导出 CSV 失败：{exc}", parent=self)
+
+    def _backup_database(self) -> None:
+        """整库备份到 runtime/selection/backup，防止选品数据损坏或重装丢失。"""
+        try:
+            path = selection_store.backup_database()
+            size_mb = selection_store.database_size() / 1024 / 1024
+            self.log(f"数据库已备份：{path}（当前库 {size_mb:.1f} MB）", "ok")
+            messagebox.showinfo("备份完成", f"选品库已备份到：\n{path}", parent=self)
+        except Exception as exc:
+            app_log.error("数据库备份", exc)
+            messagebox.showerror("备份失败", f"备份失败：{exc}", parent=self)
+
+    def _restore_database(self) -> None:
+        """从备份 db 恢复；恢复前会自动先备份当前库作为安全网。"""
+        backups = selection_store.list_backups()
+        initialdir = selection_store.BACKUP_DIR
+        kwargs: Dict[str, Any] = {"title": "选择要恢复的备份数据库",
+                                  "filetypes": [("数据库备份", "*.db"), ("所有文件", "*.*")]}
+        if initialdir.exists():
+            kwargs["initialdir"] = str(initialdir)
+        path = filedialog.askopenfilename(**kwargs)
+        if not path:
+            return
+        if not backups:
+            if not messagebox.askyesno("确认恢复", "未检测到历史备份，仍要从所选文件恢复吗？", parent=self):
+                return
+        if not messagebox.askyesno(
+                "确认恢复",
+                "恢复会用所选备份覆盖当前选品库（覆盖前已自动备份当前库）。\n确定继续？",
+                parent=self):
+            return
+        try:
+            selection_store.restore_database(path)
+            self.log("数据库已从备份恢复，正在刷新商品库。", "ok")
+            self._refresh_products()
+            messagebox.showinfo("恢复完成", "选品库已恢复，商品库已刷新。", parent=self)
+        except Exception as exc:
+            app_log.error("数据库恢复", exc)
+            messagebox.showerror("恢复失败", f"恢复失败：{exc}", parent=self)
+
+    def _toggle_products_all(self) -> None:
+        try:
+            children = self.products_tree.get_children()
+            self.products_tree.selection_set(children if self.product_all_var.get() else ())
+        except Exception:
+            pass
+
+    def _on_products_click(self, event) -> None:
+        """点「以图搜款 / 删除」列直接动作；点链接列双击打开；点占位主图重下；点标题/链接选中即可。"""
+        try:
+            iid = self.products_tree.identify_row(event.y)
+            col = self.products_tree.identify_column(event.x)
+            if not iid:
+                return
+            if col == "#0" and iid in self._prod_thumb_failed:
+                self._reload_prod_thumb(iid)
+                self.log("已重新尝试加载该行主图。", "info")
+                return
+            col_idx = int(col[1:]) - 1 if col.startswith("#") else -1
+            cols = list(self.products_tree["columns"])
+            if 0 <= col_idx < len(cols):
+                key = cols[col_idx]
+                if key == "action":
+                    self._delete_product_rows([iid], confirm=True)
+                elif key == "search":
+                    self._image_search_1688_product(iid)
+                elif key == "link":
+                    self._open_product_link(event)
+        except Exception as exc:
+            app_log.warn("商品库点击动作", exc)
+
+    def _image_search_1688_product(self, iid: str) -> None:
+        """商品库：拿该行主图去 1688 以图搜款；公网主图直拼 imageUrl，本地图提示先看大图。"""
+        row = self._products_rows.get(iid) or {}
+        img = str(row.get("主图") or "").strip()
+        if not img:
+            messagebox.showinfo("没有主图", "这条商品没有主图，无法以图搜款；登录后重跑可补全。", parent=self)
+            return
+        self._open_1688_by_image(img)
+
+    def _open_1688_by_image(self, img: str) -> None:
+        """按主图发起 1688 以图搜款：公网图拼 imageUrl；本地/无图给兜底提示。"""
+        if img.lower().startswith("http"):
+            import urllib.parse
+            url = "https://s.1688.com/youyuan/index.htm?imageUrl=" + urllib.parse.quote(img, safe="")
+            self._open_url(url)
+            self.log("已用主图在 1688 发起以图搜款。", "ok")
+        else:
+            messagebox.showinfo("本地主图", "主图是本地文件，1688 图搜需要公网图片地址；可先看大图确认款式。", parent=self)
+
+    def _open_product_link(self, event=None) -> None:
+        try:
+            iid = self.products_tree.identify_row(event.y) if event is not None else ""
+            if not iid:
+                sel = self.products_tree.selection()
+                iid = sel[0] if sel else ""
+            row = self._products_rows.get(iid) or {}
+            url = str(row.get("商品链接") or row.get("TikTok链接") or "").strip()
+            if not url:
+                messagebox.showinfo("没有链接", "这条商品没有采到商品链接；登录后重跑可补全。", parent=self)
+                return
+            self._open_url(url)
+            self.log(f"已打开商品链接：{url[:80]}", "ok")
+        except Exception as exc:
+            self.log(f"打开商品链接失败：{exc}", "warn")
+
+    def _delete_products_selected(self) -> None:
+        try:
+            sel = list(self.products_tree.selection())
+        except Exception:
+            sel = []
+        self._delete_product_rows(sel, confirm=True)
+
+    def _delete_product_rows(self, iids: List[str], confirm: bool = True) -> None:
+        items = []
+        for iid in iids:
+            r = self._products_rows.get(iid)
+            if not r:
+                continue
+            items.append((str(r.get("_platform_key") or ""), str(r.get("_key") or "")))
+        if not items:
+            messagebox.showinfo("先选商品", "先勾选或点选要删的商品行。", parent=self)
+            return
+        if confirm:
+            row0 = self._products_rows.get(iids[0], {}) if iids else {}
+            title = str(row0.get("标题") or "")
+            msg = (f"确定删除这 1 个商品？\n{title[:60]}\n\n只删本机商品库这一行，"
+                   "不影响观测历史与结果台账。" if len(items) == 1 else
+                   f"确定删除选中的 {len(items)} 个商品？\n只删本机商品库，不影响观测历史与结果台账。")
+            if not messagebox.askyesno("删除商品", msg, parent=self):
+                return
+        try:
+            n = selection_store.delete_products(items)
+            self.log(f"已从商品库删除 {n} 个商品（观测历史与结果台账保留）。", "ok")
+        except Exception as exc:
+            messagebox.showwarning("删除失败", str(exc), parent=self)
+            return
+        self._refresh_products()
+
+    def _on_page_configure(self, _event=None) -> None:
+        """内容高度变化后更新滚动范围。"""
+        try:
+            self.page_canvas.configure(scrollregion=self.page_canvas.bbox("all"))
+        except Exception:
+            pass
+
+    def _on_page_canvas_configure(self, event) -> None:
+        """让内层页面始终和可视宽/高一致。
+
+        宽度对齐可视宽度，避免只占左侧一条；高度取「内容需求高度」与「可视高度」的较大值，
+        这样内容比窗口短时页面也铺满视口，结果表能吃到 expand 的多余纵向空间，
+        不会在表格下面留一大片空白；内容更长时仍是原来的滚动行为。
+        """
+        try:
+            self.page_canvas.itemconfigure(self._page_window, width=event.width)
+            need = max(int(self.page.winfo_reqheight()), int(event.height))
+            self.page_canvas.itemconfigure(self._page_window, height=need)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _is_inside(widget, parent) -> bool:
+        while widget is not None:
+            if widget == parent:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _on_selection_wheel(self, event) -> None:
+        """鼠标滚轮滚整页；结果表和日志区保留自己的滚动。"""
+        if not _alive(getattr(self, "selection", None)):
+            return
+        if not _alive(getattr(self, "selection_view", None)):
+            return
+        for inner in (getattr(self, "tree", None), getattr(self, "log_text", None)):
+            if inner is not None and self._is_inside(event.widget, inner):
+                return
+        if not getattr(event, "delta", 0):
+            return
+        # 滚轮灵敏度：每格 120 对应 3 行，比默认 1 行更跟手；节流 8ms 防撕裂。
+        now = time.monotonic()
+        if now - getattr(self, "_wheel_last", 0.0) < 0.008:
+            return
+        self._wheel_last = now
+        try:
+            steps = max(1, round(abs(event.delta) / 120)) * 3
+            self.page_canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
+        except Exception:
+            pass
+
+    def _build_selection_rail(self) -> None:
+        """选品页左侧导航：和工作台同一套流动星云 + 暗玻璃。"""
+        try:
+            # 1360 宽默认展开到 176，保留参考图的侧栏比例；窄窗再收成 96。
+            self._rail_expanded = self.winfo_width() >= 1180
+        except Exception:
+            self._rail_expanded = True
+        rail = tk.Canvas(self.selection_shell, bg=C["bg"], width=176,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        rail.pack(side="left", fill="y", padx=(10, 8), pady=12)
+        self.selection_rail = rail
+        self._rail_hits = []
+        self._rail_flow = CosmicFlow(rail, top="#05020F", bottom="#211044",
+                                     stars=30, glows=2, tag="rail_flow", fps=20)
+        rail.bind("<Configure>", lambda _e: self._draw_selection_rail(), add="+")
+        rail.bind("<Button-1>", self._rail_click, add="+")
+        self._apply_rail_mode()
+
+    def _draw_selection_rail(self) -> None:
+        rail = getattr(self, "selection_rail", None)
+        if rail is None or not rail.winfo_exists():
+            return
+        w = max(2, rail.winfo_width())
+        h = max(2, rail.winfo_height())
+        rail.delete("rail_ui")
+        self._rail_hits = []
+        expanded = bool(getattr(self, "_rail_expanded", False))
+
+        # 浅色实心面板
+        _round_rect(rail, 1, 1, w - 2, h - 2, 20, fill="#FFFFFF",
+                    outline="#D9E5F8", width=1, tags="rail_ui")
+        rail.create_line(18, 2, w - 18, 2, fill="#E4EDFB", tags="rail_ui")
+
+        # logo
+        _round_rect(rail, 16, 16, 52, 52, 12, fill="#3E5C9E",
+                    outline="#8FA6D9", width=1, tags="rail_ui")
+        rail.create_text(34, 34, text="莹", fill="#FFFFFF",
+                         font=_font(14, "bold"), tags="rail_ui")
+        if expanded:
+            rail.create_text(62, 27, text="小莹", anchor="w", fill=C["text"],
+                             font=_font(12, "bold"), tags="rail_ui")
+            rail.create_text(62, 45, text="智能选品系统", anchor="w", fill=C["sub"],
+                             font=_font(7, "bold"), tags="rail_ui")
+        rail.create_line(16, 72, w - 16, 72, fill="#EFF1F4", tags="rail_ui")
+
+        if expanded:
+            rail.create_text(18, 92, text="主菜单", anchor="w", fill=C["sub"],
+                             font=_font(7, "bold"), tags="rail_ui")
+
+        nav = (
+            ("home", "工作台", "工作台", self._back_home),
+            ("chat", "悬浮对话", "对话", self._open_chat),
+            ("selection", "半自动选品", "选品", self.show_selection),
+            ("products", "商品库", "商品", self.show_products),
+            ("profit", "利润测算", "利润", self.show_profit),
+            ("traffic", "流量分析", "流量", self.show_traffic),
+            ("rpa", "积木流程", "流程", self._to_rpa),
+        )
+        item_y = 108 if expanded else 84
+        active_key = getattr(self, "_selection_tab", "selection")
+        for kind, full, compact, cmd in nav:
+            active = kind == active_key
+            if active:
+                _round_rect(rail, 10, item_y, w - 10, item_y + 42, 12,
+                            fill="#3E5C9E", outline="#8FA6D9", width=1, tags="rail_ui")
+            color = "#FFFFFF" if active else "#475467"
+            if expanded:
+                before = set(rail.find_all())
+                self._nav_icon(24, item_y + 12, kind, color, canvas=rail)
+                for item in set(rail.find_all()) - before:
+                    rail.addtag_withtag("rail_ui", item)
+                rail.create_text(48, item_y + 21, text=full, anchor="w",
+                                 fill=color, font=_font(9, "bold" if active else "normal"),
+                                 tags="rail_ui")
+            else:
+                rail.create_text(w / 2, item_y + 15, text=compact,
+                                 fill=color, font=_font(7, "bold" if active else "normal"),
+                                 tags="rail_ui")
+            self._rail_hits.append((8, item_y, w - 8, item_y + 44, cmd))
+            item_y += 46
+
+        bottom = h - 76
+        if expanded:
+            rail.create_line(16, bottom - 14, w - 16, bottom - 14,
+                             fill="#EFF1F4", tags="rail_ui")
+            rail.create_text(18, bottom + 2, text="切换页面不丢当前筛选",
+                             anchor="w", fill=C["sub"], font=_font(7), tags="rail_ui")
+            rail.create_text(w - 18, bottom + 2, text=("收起 «" if expanded else "展开 »"),
+                             anchor="e", fill=C["sub"], font=_font(7), tags="rail_ui")
+            self._rail_hits.append((10, bottom - 10, w - 10, bottom + 16,
+                                    self._toggle_selection_rail))
+            rail.create_text(18, bottom + 26, text="←  返回工作台", anchor="w",
+                             fill=C["accent"], font=_font(8, "bold"), tags="rail_ui")
+            self._rail_hits.append((10, bottom + 16, w - 10, bottom + 40,
+                                    self._back_home))
+        else:
+            rail.create_text(w / 2, bottom + 2, text="«" if expanded else "»",
+                             fill=C["sub"], font=_font(9, "bold"), tags="rail_ui")
+            self._rail_hits.append((10, bottom - 10, w - 10, bottom + 18,
+                                    self._toggle_selection_rail))
+            rail.create_text(w / 2, bottom + 28, text="←", fill=C["accent"],
+                             font=_font(10, "bold"), tags="rail_ui")
+            self._rail_hits.append((10, bottom + 18, w - 10, bottom + 44,
+                                    self._back_home))
+
+        # 底部状态灯：FastMoss 可用时青色，否则琥珀色
+        try:
+            fm_ok = self._fastmoss_ok()
+        except Exception:
+            fm_ok = False
+        rail.create_oval(17, h - 35, 23, h - 29,
+                         fill="#5EEAD4" if fm_ok else "#FBBF24", outline="", tags="rail_ui")
+        if expanded:
+            rail.create_text(31, h - 32, text="FastMoss 在线" if fm_ok else "FastMoss 待配置",
+                             anchor="w", fill="#9A8AC8", font=_font(7), tags="rail_ui")
+
+    def _rail_click(self, event) -> None:
+        for x1, y1, x2, y2, cmd in getattr(self, "_rail_hits", []):
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                try:
+                    cmd()
+                except Exception:
+                    pass
+                return
+
+    def _apply_rail_mode(self) -> None:
+        expanded = bool(getattr(self, "_rail_expanded", False))
+        try:
+            self.selection_rail.configure(width=176 if expanded else 96)
+        except Exception:
+            pass
+        self._draw_selection_rail()
+
+    def _toggle_selection_rail(self) -> None:
+        self._rail_expanded = not bool(getattr(self, "_rail_expanded", False))
+        self._apply_rail_mode()
+
+
+    def _set_rail_active(self, kind: str) -> None:
+        self._selection_tab = kind
+        self._draw_selection_rail()
+
+    def _switch_selection_tab(self, kind: str) -> None:
+        for view in ("selection_view", "profit_view", "traffic_view", "products_view"):
+            try:
+                getattr(self, view).pack_forget()
+            except Exception:
+                pass
+        try:
+            if kind == "profit":
+                self.profit_view.pack(fill="both", expand=True)
+                self.profit_page.on_show()
+            elif kind == "traffic":
+                self.traffic_view.pack(fill="both", expand=True)
+                self.traffic_page.on_show()
+            elif kind == "products":
+                self.products_view.pack(fill="both", expand=True)
+                self._refresh_products()
+            else:
+                self.selection_view.pack(fill="both", expand=True)
+        except Exception:
+            pass
+        # 切页后把整页滚动条归位到顶部，避免停留在上一页的中间位置看漏筛选区
+        try:
+            self.page_canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+        self._set_rail_active(kind)
+
+    def _build_selection(self) -> None:
+        self.selection = tk.Frame(self, bg=C["bg"])
+        self.selection_shell = tk.Frame(self.selection, bg=C["bg"])
+        self.selection_shell.pack(fill="both", expand=True)
+        self._build_selection_rail()
+        self.selection_content = tk.Frame(self.selection_shell, bg=C["bg"])
+        self.selection_content.pack(side="left", fill="both", expand=True)
+        self.selection_view = tk.Frame(self.selection_content, bg=C["bg"])
+        # 整页纵向滚动：筛选/运行区再长，也能用右侧滚轮或鼠标滚轮往下看。
+        self.page_canvas = tk.Canvas(self.selection_view, bg=C["bg"], highlightthickness=0, bd=0)
+        self.page_scroll = ttk.Scrollbar(self.selection_view, orient="vertical",
+                                         command=self.page_canvas.yview)
+        self.page_canvas.configure(yscrollcommand=self.page_scroll.set)
+        self.page_scroll.pack(side="right", fill="y")
+        self.page_canvas.pack(side="left", fill="both", expand=True)
+        self.page = tk.Frame(self.page_canvas, bg=C["bg"])
+        self._page_window = self.page_canvas.create_window((0, 0), window=self.page, anchor="nw")
+        self.page.bind("<Configure>", self._on_page_configure)
+        self.page_canvas.bind("<Configure>", self._on_page_canvas_configure)
+        self.selection.bind_all("<MouseWheel>", self._on_selection_wheel, add="+")
+
+        self.profit_view = tk.Frame(self.selection_content, bg=C["bg"])
+        self.profit_page = ProfitPage(self.profit_view, on_back=self.show_selection)
+        self.profit_page.pack(fill="both", expand=True)
+        self.traffic_view = tk.Frame(self.selection_content, bg=C["bg"])
+        self.traffic_page = TrafficPage(self.traffic_view, on_back=self.show_selection)
+        self.traffic_page.pack(fill="both", expand=True)
+        self.products_view = tk.Frame(self.selection_content, bg=C["bg"])
+        self._build_products(self.products_view)
+        self.selection_view.pack(fill="both", expand=True)
+        self._set_rail_active("selection")
+
+        TechHeader(self.page, height=64, title="小莹半自动选品").pack(fill="x")
+
+        nav = tk.Frame(self.page, bg=C["bg"])
+        nav.pack(fill="x", padx=24, pady=(10, 6))
+        tk.Button(nav, text="←  返回工作台", command=self._back_home, bd=0,
+                  bg=C["bg"], fg=C["accent"], activebackground=C["hover"],
+                  font=_font(10), cursor="hand2").pack(side="left")
+        tk.Button(nav, text="1688 采购", command=self._open_1688, bd=0,
+                  bg=C["panel2"], fg=C["text"], activebackground=C["hover"],
+                  font=_font(9), padx=10, pady=3, cursor="hand2").pack(side="right", padx=(0, 12))
+        tk.Label(nav, textvariable=self.status_var, bg=C["bg"], fg=C["sub"],
+                 font=_font(10)).pack(side="right")
+
+        # 平台切换：胶囊标签，不再用两块占满整行的大卡片
+        pbar = tk.Frame(self.page, bg=C["bg"])
+        pbar.pack(fill="x", padx=22, pady=(4, 2))
+        self.platform_buttons: Dict[str, tk.Button] = {}
+        for key, title, sub in (
+            ("fastmoss", "FastMoss", "TikTok 商品榜 · 7 个榜单 · 接口仅销量/新品"),
+            ("zhenghe", "郑和数据", "独立国家/类目 · 畅销榜 + 新品榜"),
+            ("feigua", "飞瓜数据", "抖音商品榜 · 网页逐条流水线"),
+        ):
+            b = tk.Button(pbar, text=f"{title}   {sub}",
+                          command=lambda k=key: self._switch_platform(k),
+                          bd=0, relief="flat", bg=C["panel2"], fg=C["sub"],
+                          activebackground=C["hover"], activeforeground=C["text"],
+                          font=_font(9), padx=8, pady=8, cursor="hand2",
+                          highlightthickness=1, highlightbackground=C["line"])
+            b.pack(side="left", padx=(0, 8))
+            self.platform_buttons[key] = b
+        tk.Button(pbar, text="打开登录", command=self._open_login_page,
+                  bd=0, bg=C["panel"], fg=C["accent"], activebackground=C["hover"],
+                  font=_font(8), cursor="hand2").pack(side="right", padx=(6, 0))
+        tk.Label(pbar, textvariable=self.auth_var, bg=C["bg"], fg=C["sub"],
+                 font=_font(8)).pack(side="right", padx=(10, 4))
+
+        # 筛选区
+        fcard = tk.Frame(self.page, bg=C["line"], padx=1, pady=1)
+        fcard.pack(fill="x", padx=22, pady=(6, 4))
+        self.filter_card = tk.Frame(fcard, bg=C["panel"])
+        self.filter_card.pack(fill="x")
+        self.filter_head = tk.Frame(self.filter_card, bg=C["panel"])
+        self.filter_head.pack(fill="x", padx=14, pady=(8, 2))
+        self.filter_title = tk.Label(self.filter_head, text="FastMoss 筛选", bg=C["panel"],
+                                     fg=C["text"], font=_font(11, "bold"))
+        self.filter_title.pack(side="left")
+        self.platform_hint = tk.Label(self.filter_head, text="", bg=C["panel"], fg=C["sub"],
+                                      font=_font(9))
+        self.platform_hint.pack(side="left", padx=12)
+        self.quick_box = tk.Frame(self.filter_head, bg=C["panel"])
+        self.quick_box.pack(side="right")
+
+        self.filter_body = tk.Frame(self.filter_card, bg=C["panel"])
+        self.filter_body.pack(fill="x", padx=14, pady=(0, 4))
+        self.date_box = tk.Frame(self.filter_card, bg=C["panel"])
+
+        # 运行区
+        rcard = tk.Frame(self.page, bg=C["line"], padx=1, pady=1)
+        rcard.pack(fill="x", padx=22, pady=(4, 2))
+        run = tk.Frame(rcard, bg=C["panel"])
+        run.pack(fill="x", padx=14, pady=8)
+        mode_row = tk.Frame(run, bg=C["panel"])
+        mode_row.pack(fill="x")
+        self.quota_box = tk.Frame(mode_row, bg=C["panel"])
+        self.quota_box.pack(side="left")
+        tk.Label(self.quota_box, text="模式", bg=C["panel"], fg=C["sub"],
+                 font=_font(9)).pack(side="left")
+        self.mode_buttons: Dict[str, RoundChip] = {}
+        for mode, title in (("auto", "额度优先"), ("web", "仅网页")):
+            b = _chip(self.quota_box, title, lambda m=mode: self._set_mode(m),
+                      selected=(self.mode_var.get() == mode))
+            b.pack(side="left", padx=(4, 0))
+            self.mode_buttons[mode] = b
+        self.quota_status = tk.Label(self.quota_box, text="", bg=C["panel"], fg=C["sub"],
+                                     font=_font(8))
+        self.quota_status.pack(side="left", padx=(8, 4))
+        self.key_btn = tk.Button(self.quota_box, text="配置密钥", command=self._config_key,
+                                 bd=0, bg=C["panel"], fg=C["accent"], activebackground=C["hover"],
+                                 font=_font(9), cursor="hand2")
+        self.key_btn.pack(side="left", padx=(10, 0))
+
+        range_actions = tk.Frame(run, bg=C["panel"])
+        range_actions.pack(fill="x", pady=(6, 0))
+        range_box = tk.Frame(range_actions, bg=C["panel"])
+        self.range_box = range_box
+        range_box.pack(side="left")
+        tk.Label(range_box, text="跑榜", bg=C["panel"], fg=C["sub"], font=_font(9)).pack(side="left")
+        self.start_spin = tk.Spinbox(range_box, from_=1, to=500, width=4, textvariable=self.start_var,
+                                     bd=1, relief="solid", bg=C["panel2"], fg=C["text"],
+                                     font=_font(9), justify="center")
+        self.start_spin.pack(side="left", padx=4)
+        tk.Label(range_box, text="→", bg=C["panel"], fg=C["sub"], font=_font(9)).pack(side="left")
+        self.end_spin = tk.Spinbox(range_box, from_=1, to=500, width=4, textvariable=self.end_var,
+                                   bd=1, relief="solid", bg=C["panel2"], fg=C["text"],
+                                   font=_font(9), justify="center")
+        self.end_spin.pack(side="left", padx=4)
+        self.rank_scale = tk.Scale(
+            range_box, from_=1, to=500, orient="horizontal", showvalue=False,
+            length=190, bg=C["panel"], highlightthickness=0, troughcolor=C["panel2"],
+            activebackground=C["accent"], command=self._on_scale)
+        self.rank_scale.pack(side="left", padx=(10, 4))
+        self.rank_scale.set(20)
+        tk.Label(range_box, text="最多 500", bg=C["panel"], fg=C["sub"],
+                 font=_font(8)).pack(side="left")
+        tk.Frame(range_box, width=1, bg=C["line"]).pack(side="left", padx=(10, 8), fill="y", pady=3)
+        self.page_mode_chk = tk.Checkbutton(
+            range_box, text="按页跑", variable=self.page_mode_var, command=self._toggle_page_mode,
+            bd=0, bg=C["panel"], activebackground=C["hover"], font=_font(9),
+            fg=C["text"], cursor="hand2")
+        self.page_mode_chk.pack(side="left")
+        tk.Label(range_box, text="第", bg=C["panel"], fg=C["sub"],
+                 font=_font(9)).pack(side="left", padx=(4, 0))
+        self.page_start_spin = tk.Spinbox(
+            range_box, from_=1, to=50, width=3, textvariable=self.page_start_var,
+            bd=1, relief="solid", bg=C["panel2"], fg=C["text"], font=_font(9), justify="center")
+        self.page_start_spin.pack(side="left", padx=4)
+        tk.Label(range_box, text="→", bg=C["panel"], fg=C["sub"],
+                 font=_font(9)).pack(side="left")
+        self.page_end_spin = tk.Spinbox(
+            range_box, from_=1, to=50, width=3, textvariable=self.page_end_var,
+            bd=1, relief="solid", bg=C["panel2"], fg=C["text"], font=_font(9), justify="center")
+        self.page_end_spin.pack(side="left", padx=4)
+        tk.Label(range_box, text="页", bg=C["panel"], fg=C["sub"],
+                 font=_font(8)).pack(side="left")
+        self._toggle_page_mode()
+
+        self.start_btn = tk.Button(range_actions, text="开始选品", command=self._start_pipeline,
+                                   bd=0, bg="#0B1220", fg="#ffffff", activebackground=C["accent2"],
+                                   font=_font(10, "bold"), padx=18, pady=8, cursor="hand2")
+        self.start_btn.pack(side="right", padx=(10, 0))
+        self.select_all_btn = tk.Button(range_actions, text="全选", command=self._select_all,
+                                        bd=0, bg=C["panel2"], fg=C["accent"],
+                                        activebackground=C["hover"], font=_font(9),
+                                        padx=12, pady=8, cursor="hand2")
+        self.select_all_btn.pack(side="right", padx=4)
+        self.pause_btn = tk.Button(range_actions, text="暂停", command=self._toggle_pause,
+                                   bd=0, bg=C["hover"], fg=C["accent"], activebackground=C["panel2"],
+                                   font=_font(9), padx=12, pady=8, cursor="hand2")
+        self.pause_btn.pack(side="right", padx=4)
+        self.stop_btn = tk.Button(range_actions, text="停止", command=self._stop_pipeline,
+                                  bd=0, bg=C["panel2"], fg=C["err"], activebackground=C["danger_bg"],
+                                  font=_font(9), padx=12, pady=8, cursor="hand2")
+        self.stop_btn.pack(side="right", padx=4)
+
+        # 体验工具条：任务预估、断点续跑、运行历史、跟品清单、平台体检、档位说明。
+        ux_row = tk.Frame(run, bg=C["panel"])
+        ux_row.pack(fill="x", pady=(6, 0))
+        tk.Label(ux_row, textvariable=self.estimate_var, bg=C["panel"], fg=C["sub"],
+                 font=_font(8)).pack(side="left")
+        tk.Label(ux_row, text="  Ctrl+Enter 开始 · Ctrl+P 暂停 · Ctrl+Shift+S 停止",
+                 bg=C["panel"], fg=C["sub"], font=_font(7)).pack(side="left", padx=(8, 0))
+        for text, cmd in (
+            ("档位说明", self._show_profile_help),
+            ("平台体检", self._platform_health),
+            ("跟品清单", self._show_watchlist),
+            ("运行历史", self._show_run_history),
+            ("继续上次", self._resume_last),
+        ):
+            b = tk.Button(ux_row, text=text, command=cmd, bd=0, bg=C["panel2"],
+                          fg=C["sub"], activebackground=C["hover"], font=_font(8),
+                          padx=8, pady=3, cursor="hand2")
+            b.pack(side="right", padx=(4, 0))
+            if text == "继续上次":
+                self.resume_btn = b
+        self._trace_estimate()
+
+        # 进度
+        prow = tk.Frame(self.page, bg=C["panel"])
+        prow.pack(fill="x", padx=22, pady=(2, 2))
+        self.progress = ttk.Progressbar(prow, mode="determinate", maximum=100,
+                                        style="Tech.Horizontal.TProgressbar")
+        self.progress.pack(side="left", fill="x", expand=True)
+        tk.Label(prow, textvariable=self.progress_var, bg=C["panel"], fg=C["sub"],
+                 font=_font(9), width=14).pack(side="left", padx=8)
+        self.export_btn = tk.Button(prow, text="导出表格", command=self._export, bd=0,
+                                    bg=C["panel"], fg=C["accent"], activebackground=C["hover"],
+                                    font=_font(9), cursor="hand2")
+        self.export_btn.pack(side="left", padx=4)
+        self.open_btn = tk.Button(prow, text="输出目录", command=self._open_output, bd=0,
+                                  bg=C["panel"], fg=C["accent"], activebackground=C["hover"],
+                                  font=_font(9), cursor="hand2")
+        self.open_btn.pack(side="left", padx=4)
+
+        # 结果与日志
+        bottom = tk.Frame(self.page, bg=C["panel"])
+        bottom.pack(fill="both", expand=True, padx=22, pady=(4, 14))
+        left = tk.Frame(bottom, bg=C["line"], padx=1, pady=1)
+        left.pack(side="left", fill="both", expand=True)
+        table = tk.Frame(left, bg=C["panel"])
+        table.pack(fill="both", expand=True)
+        # 结果工具条：空结果提示 + 关键字过滤，长榜单不用一直往下翻
+        table_head = tk.Frame(table, bg=C["panel"])
+        table_head.pack(fill="x", padx=10, pady=(7, 5))
+        tk.Label(table_head, text="结果", bg=C["panel"], fg=C["text"],
+                 font=_font(10, "bold")).pack(side="left")
+        self.search_var = tk.StringVar(value="")
+        self.search_var.trace_add("write", lambda *_: self._schedule_refresh_tree())
+        self.search_entry = tk.Entry(table_head, textvariable=self.search_var,
+                                     bg=C["panel2"], fg=C["text"], relief="flat",
+                                     insertbackground="#101828", font=_font(9),
+                                     highlightthickness=1, highlightbackground=C["line"],
+                                     highlightcolor="#2563EB", width=24)
+        self.search_entry.pack(side="left", padx=(10, 6), ipady=4)
+        tk.Label(table_head, text="商品名 / 店铺 / 类目 / 建议", bg=C["panel"], fg=C["sub"],
+                 font=_font(8)).pack(side="left")
+        self.only_actionable_var = tk.BooleanVar(value=False)
+        self.only_actionable_var.trace_add("write", lambda *_: self._schedule_refresh_tree())
+        self.only_actionable_chk = tk.Checkbutton(
+            table_head, text="只看建议跟/小量试", variable=self.only_actionable_var,
+            bd=0, bg=C["panel"], activebackground=C["hover"], fg=C["sub"],
+            selectcolor=C["panel2"], font=_font(8), cursor="hand2")
+        self.only_actionable_chk.pack(side="left", padx=(10, 0))
+        self.result_count = tk.Label(table_head, text="0 条", bg=C["panel"], fg=C["sub"],
+                                     font=_font(9))
+        self.result_count.pack(side="right")
+        tk.Button(table_head, text="批量操作", command=self._batch_menu,
+                  bg=C["panel"], fg=C["accent"], activebackground=C["hover"], bd=0,
+                  font=_font(8), cursor="hand2").pack(side="right", padx=(0, 10))
+        self.load_last_btn = tk.Button(
+            table_head, text="载入上次总表", command=self._load_latest,
+            bg=C["panel"], fg=C["accent"], activebackground=C["hover"], bd=0,
+            font=_font(8), cursor="hand2")
+        self.load_last_btn.pack(side="right", padx=(0, 2))
+        self.expand_btn = tk.Button(
+            table_head, text="展开窗口", command=self._toggle_geometry,
+            bg=C["panel"], fg=C["accent"], activebackground=C["hover"], bd=0,
+            font=_font(7), cursor="hand2")
+        self.expand_btn.pack(side="right", padx=8)
+        # 结果闭环工具条：回填真实出单/利润 → 看台账 → 校准 AI 分。
+        loop = tk.Frame(table, bg=C["panel2"])
+        loop.pack(fill="x", padx=10, pady=(0, 6))
+        tk.Label(loop, text="结果闭环", bg=C["panel2"], fg=C["sub"],
+                 font=_font(8, "bold")).pack(side="left", padx=(6, 4), pady=4)
+        for text, cmd, hint in (
+            ("结果回填", self._show_outcome_dialog, "把真实销量/利润记到本机结果表"),
+            ("结果台账", self._show_outcomes, "查看并导出全部真实结果"),
+            ("AI校准", self._run_calibration, "用结果训练小模型，重新校准 AI 分"),
+        ):
+            b = tk.Button(loop, text=text, command=cmd, bd=0, bg=C["panel"],
+                          fg=C["accent"], activebackground=C["hover"], font=_font(8),
+                          padx=8, pady=3, cursor="hand2")
+            b.pack(side="left", padx=(0, 4))
+            try:
+                b.bind("<Enter>", lambda _e, h=hint: self.calib_var.set(h))
+                b.bind("<Leave>", lambda _e: self._refresh_calibration_label())
+            except Exception:
+                pass
+        tk.Label(loop, textvariable=self.calib_var, bg=C["panel2"], fg=C["sub"],
+                 font=_font(8)).pack(side="left", padx=(6, 0))
+        style = ttk.Style(self)
+        try:
+            # Windows 默认 vista 主题会强制 Treeview 白底；clam 才能吃到暗色配置
+            style.theme_use("clam")
+            style.configure("Tech.Treeview", background=C["panel"], foreground=C["text"],
+                            rowheight=52, fieldbackground=C["panel"], borderwidth=0,
+                            font=_font(10))
+            style.configure("Tech.Treeview.Heading", background=C["panel2"], foreground=C["text"],
+                            font=_font(10, "bold"), relief="flat", padding=(8, 4))
+            style.map("Tech.Treeview", background=[("selected", C["accent2"])],
+                      foreground=[("selected", "#FFFFFF")])
+            style.configure("Tech.Horizontal.TProgressbar", troughcolor=C["panel2"],
+                            background=C["accent"], borderwidth=0, thickness=10)
+            # 其他弹窗里的普通 Treeview 也跟随暗色，避免白底表格突然出现
+            style.configure("Treeview", background=C["panel"], fieldbackground=C["panel"],
+                            foreground=C["text"], borderwidth=0)
+            style.configure("Treeview.Heading", background=C["panel2"],
+                            foreground=C["text"], relief="flat")
+            style.map("Treeview", background=[("selected", C["accent2"])],
+                      foreground=[("selected", "#FFFFFF")])
+            # 滚动条也走暗玻璃，避免 clam 默认浅灰条破坏整体
+            for orient in ("Vertical", "Horizontal"):
+                style.configure(f"{orient}.TScrollbar", background=C["panel2"],
+                                troughcolor=C["bg"], bordercolor=C["bg"],
+                                arrowcolor=C["sub"], relief="flat")
+                style.map(f"{orient}.TScrollbar",
+                          background=[("active", C["accent2"]), ("!disabled", C["panel2"])],
+                          arrowcolor=[("active", C["text"])])
+        except Exception:
+            pass
+        cols = ("rank", "title", "link", "search", "gmv", "sold", "pop", "creators", "logistics",
+                "price", "shipping", "commission", "sales", "delta",
+                "ai", "advice", "state", "action")
+        # 结果表放一个独立的可滚动容器，列多时还能横向拖，不会被右侧裁掉。
+        tree_wrap = tk.Frame(table, bg=C["panel"])
+        tree_wrap.pack(fill="both", expand=True)
+        tree_wrap.rowconfigure(0, weight=1)
+        tree_wrap.columnconfigure(0, weight=1)
+        self.tree = ttk.Treeview(tree_wrap, columns=cols, show="tree headings", height=10,
+                                 style="Tech.Treeview", selectmode="extended")
+        self.tree.heading("#0", text="主图")
+        # 主图表头：40→44 缩略图 + 层级缩进 + 两侧留白，66 太窄会把图裁掉
+        self.tree.column("#0", width=80, minwidth=80, anchor="center", stretch=False)
+        self._col_titles = {
+            "rank": "排名", "title": "商品标题", "link": "FastMoss链接", "search": "以图搜款",
+            "gmv": "总GMV", "sold": "总销量", "pop": "热度",
+            "creators": "达人", "logistics": "物流",
+            "price": "售价", "shipping": "运费", "commission": "佣金",
+            "sales": "7天销量", "delta": "增量",
+            "ai": "AI分", "advice": "建议", "state": "状态", "action": "删除",
+        }
+        # 表头按字体实测宽度兜底：固定 48/50/48 宽装不下「排名」「达人」「AI分」，
+        # 会被裁成半个字，视觉上像几个表头挤在一起。列宽 = max(业务基准, 表头像素宽 + 内边距)。
+        self._head_font = _font(10, "bold")
+        self._cell_font = _font(10)
+        self._col_widths: Dict[str, int] = {}
+        for key, width, anchor in (
+            ("rank", 56, "center"),
+            ("title", 200, "w"),
+            ("link", 130, "center"),
+            ("search", 82, "center"),
+            ("gmv", 84, "e"),
+            ("sold", 72, "e"),
+            ("pop", 56, "center"),
+            ("creators", 58, "center"),
+            ("logistics", 72, "center"),
+            ("price", 96, "e"),
+            ("shipping", 62, "e"),
+            ("commission", 64, "e"),
+            ("sales", 80, "e"),
+            ("delta", 58, "e"),
+            ("ai", 58, "center"),
+            ("advice", 60, "center"),
+            ("state", 112, "center"),
+            ("action", 58, "center"),
+        ):
+            head_w = self._head_font.measure(self._col_titles[key]) + 18
+            col_w = max(width, head_w)
+            self._col_widths[key] = col_w
+            self.tree.heading(key, text=self._col_titles[key])
+            # 不吃剩余宽度：列固定靠左，售价/AI/建议/状态不会再被标题挤到右边。
+            self.tree.column(key, width=col_w, minwidth=col_w, anchor=anchor, stretch=False)
+        self._sort_state = {"col": "", "desc": True}
+        self.tree.bind("<Button-1>", self._on_tree_click)
+        self._thumbs = {}
+        # 缩略图最多 4 个线程，避免 500 行同时开 500 个线程 + 500 个图片请求。
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            self._thumb_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="xy-thumb")
+        except Exception:
+            self._thumb_pool = None
+        self._thumb_bytes: Dict[str, bytes] = {}
+        # 缩略图队列：工作线程只产图，主线程定时挂图（Tk 的 after/PhotoImage 不能跨线程）
+        self._thumb_q: "queue.Queue" = queue.Queue()
+        self._thumb_job = None
+        if not hasattr(self, "_thumb_placeholder"):
+            self._build_placeholder(self.tree)
+        self._pump_thumbs()
+        self.tree.tag_configure("A", background="#effbf5")
+        self.tree.tag_configure("B", background="#f2f7ff")
+        self.tree.tag_configure("C", background="#fffaf0")
+        self.tree.tag_configure("D", background="#fff3f5")
+        # 斑马纹叠加：建议等级底色 + 偶数行浅底，长表扫读不串行。
+        for _t in ("A", "B", "C", "D"):
+            self.tree.tag_configure(f"{_t}-even", background=C["panel2"])
+        yscroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
+        xscroll = ttk.Scrollbar(tree_wrap, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll.grid(row=1, column=0, sticky="ew")
+        self.tree.bind("<Double-1>", self._open_row)
+        self.tree.bind("<Button-3>", self._on_tree_menu)
+        self.empty_label = tk.Label(
+            table, text="还没有数据", bg=C["panel"], fg=C["sub"],
+            font=_font(10), justify="center")
+        self.empty_label.place(relx=0.5, rely=0.56, anchor="center")
+        self._update_empty()
+
+        right = tk.Frame(bottom, bg=C["line"], padx=1, pady=1, width=330)
+        right.pack(side="right", fill="both", padx=(8, 0))
+        right.pack_propagate(False)
+        logf = tk.Frame(right, bg=C["panel"])
+        logf.pack(fill="both", expand=True)
+        tk.Label(logf, text="运行日志", bg=C["panel"], fg=C["text"],
+                 font=_font(10, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
+        self.log_text = tk.Text(logf, bg=C["panel"], fg=C["sub"], bd=0,
+                                font=("Consolas", 9), wrap="word", height=12)
+        ls = ttk.Scrollbar(logf, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=ls.set, state="disabled")
+        self.log_text.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=(0, 8))
+        ls.pack(side="right", fill="y", pady=(0, 8), padx=(0, 6))
+        self.log_text.tag_configure("warn", foreground="#b07300")
+        self.log_text.tag_configure("error", foreground="#c23345")
+        self.log_text.tag_configure("ok", foreground="#0f8a5f")
+        self._refresh_unified_status()
+        self._refresh_calibration_label()
+        self.after(250, self._refresh_auth_async)
+        self.after(900, self._show_onboarding_once)
+
+    # ------------------------------------------------------------ 选品体验增强
+    def _trace_estimate(self) -> None:
+        for var in (self.start_var, self.end_var, self.page_start_var,
+                    self.page_end_var, self.page_mode_var):
+            try:
+                var.trace_add("write", lambda *_: self._update_estimate())
+            except Exception:
+                pass
+        self._update_estimate()
+
+    def _update_estimate(self) -> None:
+        try:
+            page_mode = bool(self.page_mode_var.get())
+            if page_mode:
+                first = max(1, int(float(self.page_start_var.get() or 1)))
+                last = max(first, int(float(self.page_end_var.get() or first)))
+                rows = (last - first + 1) * 10
+                scope = f"第 {first}–{last} 页"
+            else:
+                first = max(1, min(500, int(float(self.start_var.get() or 1))))
+                last = max(first, min(500, int(float(self.end_var.get() or first))))
+                rows = last - first + 1
+                scope = f"第 {first}–{last} 名"
+            per_row = 5.0 if self.current_platform == "zhenghe" else 3.2
+            seconds = int(rows * per_row + 12)
+            if seconds < 90:
+                eta = f"约 {seconds} 秒"
+            else:
+                eta = f"约 {max(1, seconds // 60)} 分钟"
+            detail = "详情逐条" if self.mode_var.get() == "web" or self.current_platform == "zhenghe" else "API/网页"
+            self.estimate_var.set(f"任务预估：{scope} · {rows} 条 · {eta} · {detail}")
+        except Exception:
+            self.estimate_var.set("任务预估：按当前范围计算")
+
+    def _refresh_unified_status(self) -> None:
+        try:
+            browser_txt = "浏览器开" if browser().running() else "浏览器关"
+            mode = "仅网页" if self.mode_var.get() == "web" else "额度优先"
+            name = selection_data.PLATFORMS.get(self.current_platform, {}).get("name", "FastMoss")
+            self.unified_var.set(f"{name} · {mode} · {browser_txt} · {self.auth_var.get()}")
+        except Exception:
+            pass
+
+    def _probe_auth(self) -> str:
+        try:
+            b = browser()
+            if not b.running():
+                return "浏览器未开"
+            st = b.call("state", {}, timeout=4, auto_start=False) or {}
+            win = st.get("window") or {}
+            url = str(win.get("url") or "")
+            if self.current_platform == "fastmoss":
+                if win.get("guest"):
+                    return "FastMoss 游客"
+                if "fastmoss.com" in url:
+                    return "FastMoss 已登录"
+                return "FastMoss 未打开"
+            text = ""
+            try:
+                text = (b.call("text", {"selector": "body", "limit": 3000},
+                               timeout=5, auto_start=False).get("text") or "")
+            except Exception:
+                pass
+            if self.current_platform == "feigua":
+                if "feigua.cn" not in url:
+                    return "飞瓜 未打开"
+                if "注册 / 登录" in text or "注册/登录" in text or "请先登录" in text or "开通会员" in text:
+                    return "飞瓜 未登录"
+                return "飞瓜 已登录"
+            if "注册 / 登录" in text or "注册/登录" in text:
+                return "郑和 未登录"
+            return "郑和 已登录" if "zhenghedata" in url else "郑和 未打开"
+        except Exception:
+            return "检测失败"
+
+    def _refresh_auth_async(self) -> None:
+        def work() -> None:
+            result = self._probe_auth()
+            def apply() -> None:
+                try:
+                    self.auth_var.set("登录：" + result)
+                    self._refresh_unified_status()
+                except Exception:
+                    pass
+            try:
+                self.after(0, apply)
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _open_login_page(self) -> None:
+        _login_base = {"fastmoss": "https://www.fastmoss.com/",
+                       "zhenghe": "https://zhenghedata.com/",
+                       "feigua": selection_data.FEIGUA_BASE + "/"}
+        url = _login_base.get(self.current_platform, "https://www.fastmoss.com/")
+        try:
+            browser().open(url, wait=15)
+            self.log("已打开平台首页，请在内置浏览器完成登录；登录后点“平台体检”复核。")
+            self.after(1200, self._refresh_auth_async)
+        except Exception as exc:
+            messagebox.showwarning("打开失败", str(exc), parent=self)
+
+    def _platform_health(self) -> None:
+        auth = self._probe_auth()
+        running = False
+        try:
+            running = browser().running()
+        except Exception:
+            pass
+        key = fastmoss_api.status()
+        try:
+            import importlib.util
+            playwright_ok = importlib.util.find_spec("playwright") is not None
+        except Exception:
+            playwright_ok = False
+        lines = [
+            f"平台：{self.meta.get('name')}",
+            f"内置浏览器：{'已运行' if running else '未运行（首次开始会自动打开）'}",
+            f"登录态：{auth}",
+            f"FastMoss 接口：{'已配置 ' + str(key.get('masked') or '') if key.get('configured') else '未配置（网页模式不消耗额度）'}",
+            f"Playwright：{'可用' if playwright_ok else '缺失（网页流水线可能无法启动）'}",
+            f"持续更新库：{selection_store.DB_PATH}",
+        ]
+        ok = running and auth not in ("检测失败", "浏览器未开") and playwright_ok
+        if not ok:
+            lines.append("\n建议：先点“打开登录”完成平台登录，再跑流水线；接口密钥只在额度模式需要。")
+        messagebox.showinfo("平台体检", "\n".join(lines), parent=self)
+
+    def _show_profile_help(self) -> None:
+        try:
+            cfg = load_config()
+            active = str(cfg.get("active_profile") or "A")
+            profile = (cfg.get("model_profiles") or {}).get(active) or {}
+            model = str(profile.get("model") or cfg.get("model") or "未配置")
+            base = str(profile.get("base_url") or "")
+        except Exception as exc:
+            active, model, base = "未知", f"读取失败：{exc}", ""
+        messagebox.showinfo(
+            "模型档位说明",
+            f"当前档位：{active}\n模型：{model}\n"
+            + (f"接口：{base}\n" if base else "")
+            + "\nA 档：本机优先，响应快、适合日常选品打分。\n"
+              "B 档：备用端点，A 档不可用时切换。\n"
+              "云端：长文本分析/复杂判断，速度慢但上下文更强。\n"
+              "选品流水线的 AI 分只做规则打分，不会因档位不同而改变数据口径。",
+            parent=self)
+
+    def _show_onboarding_once(self) -> None:
+        try:
+            flag = selection_store.DB_PATH.parent / "onboarded.flag"
+            if flag.exists():
+                return
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.write_text(str(int(time.time())), encoding="utf-8")
+        except Exception:
+            pass
+        messagebox.showinfo(
+            "第一次用半自动选品",
+            "三步跑起来：\n"
+              "1. 选平台、国家/地区、榜单和类目；FastMoss 可先保持“仅网页”，不消耗额度。\n"
+              "2. 选名次范围（例如 1–20）或勾“按页跑”，右侧会显示任务预估和预计耗时。\n"
+              "3. 点“开始选品”。中途停止会自动留下断点，下次点“继续上次”从下一条接着跑。\n"
+              "4. 出单后回到结果表，选商品点“结果回填”，累计 20 条后点“AI校准”。\n\n"
+              "结果表支持 Ctrl/Shift 多选、右键诊断/趋势/看大图/结果回填/加跟品清单。",
+            parent=self)
+
+    def _show_run_history(self) -> None:
+        rows = selection_store.list_runs(limit=40)
+        win = tk.Toplevel(self)
+        win.title("运行历史 · 最近 40 次")
+        win.geometry("820x460")
+        win.configure(bg=C["bg"])
+        head = tk.Frame(win, bg=C["bg"])
+        head.pack(fill="x", padx=14, pady=(10, 4))
+        tk.Label(head, text="每次流水线都记一条；异常/停止会保留断点，可点“继续上次”。",
+                 bg=C["bg"], fg=C["sub"], font=_font(9)).pack(side="left")
+        tk.Button(head, text="清理历史", command=lambda: self._clear_run_history(win),
+                  bd=0, bg=C["panel2"], fg=C["err"], activebackground=C["hover"],
+                  font=_font(9), padx=10, pady=3, cursor="hand2").pack(side="right")
+        wrap = tk.Frame(win, bg=C["panel"])
+        wrap.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        cols = ("time", "status", "platform", "scope", "done", "new", "msg")
+        tree = ttk.Treeview(wrap, columns=cols, show="headings", height=12)
+        for key, title, width in (
+            ("time", "开始时间", 130), ("status", "状态", 80), ("platform", "平台", 80),
+            ("scope", "范围", 150), ("done", "进度", 70), ("new", "新增/更新", 90),
+            ("msg", "说明", 240),
+        ):
+            tree.heading(key, text=title)
+            tree.column(key, width=width, anchor="w", stretch=(key == "msg"))
+        ys = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=ys.set)
+        tree.pack(side="left", fill="both", expand=True)
+        ys.pack(side="right", fill="y")
+        status_cn = {"running": "运行中", "done": "完成", "failed": "失败",
+                     "stopped": "已停止", "cancelled": "已停止"}
+        for r in rows:
+            p = r.get("params") or {}
+            scope = (f"第 {p.get('start_page')}–{p.get('end_page')} 页"
+                     if p.get("start_page") else f"第 {p.get('start_rank')}–{p.get('end_rank')} 名")
+            tree.insert("", "end", values=(
+                str(r.get("started_at") or "")[5:16],
+                status_cn.get(str(r.get("status")), str(r.get("status") or "")),
+                selection_data.PLATFORMS.get(str(r.get("platform")), {}).get("name", str(r.get("platform") or "")),
+                scope, f"{r.get('done')}/{r.get('total')}",
+                f"{r.get('new_count')} / {r.get('update_count')}",
+                str(r.get("message") or "")[:80],
+            ))
+        if not rows:
+            tree.insert("", "end", values=("还没有运行记录", "", "", "", "", "", ""))
+
+    def _clear_run_history(self, win: Any = None) -> None:
+        """清空本机运行历史与断点；商品库/跟品/回填结果保留。"""
+        if not messagebox.askyesno(
+                "清理运行历史",
+                "将删除本机全部运行记录和断点，商品库、跟品清单、回填结果会保留。\n确认清理？",
+                parent=self):
+            return
+        try:
+            n = selection_store.clear_runs()
+        except Exception as exc:
+            messagebox.showerror("清理失败", str(exc), parent=self)
+            return
+        try:
+            if win is not None:
+                win.destroy()
+        except Exception:
+            pass
+        messagebox.showinfo("已清理", f"已删除 {n} 条运行历史。", parent=self)
+        self._show_run_history()
+
+    def _show_watchlist(self) -> None:
+        rows = selection_store.list_watch(limit=300)
+        win = tk.Toplevel(self)
+        win.title("跟品清单 · 持续观察")
+        win.geometry("920x520")
+        win.configure(bg=C["bg"])
+        head = tk.Frame(win, bg=C["bg"])
+        head.pack(fill="x", padx=14, pady=(10, 4))
+        tk.Label(head, text=f"已加入 {len(rows)} 个商品；清单保存在本机，换版本不丢。",
+                 bg=C["bg"], fg=C["sub"], font=_font(9)).pack(side="left")
+        wrap = tk.Frame(win, bg=C["panel"])
+        wrap.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        cols = ("title", "price", "margin", "sales", "advice", "note", "added")
+        tree = ttk.Treeview(wrap, columns=cols, show="headings", height=14, selectmode="extended")
+        for key, title, width in (
+            ("title", "商品", 300), ("price", "售价", 80), ("margin", "估算净利率", 88),
+            ("sales", "近7天销量", 90),
+            ("advice", "建议", 80), ("note", "备注", 160), ("added", "加入时间", 130),
+        ):
+            tree.heading(key, text=title)
+            tree.column(key, width=width, anchor="w", stretch=(key in ("title", "note")))
+        ys = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=ys.set)
+        tree.pack(side="left", fill="both", expand=True)
+        ys.pack(side="right", fill="y")
+        data = {}
+        for r in rows:
+            iid = tree.insert("", "end", values=(
+                str(r.get("title") or "")[:80],
+                self._fmt(r.get("售价下限")), self._margin_text(r.get("估算净利率")),
+                self._fmt(r.get("近7天销量")),
+                str(r.get("跟品建议") or ""), str(r.get("note") or ""),
+                str(r.get("added_at") or "")[:16],
+            ))
+            data[iid] = r
+
+        def export() -> None:
+            if not data:
+                return
+            path = selection_data.OUTPUT_DIR / f"跟品清单_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            import csv
+            keys = ("标题", "售价下限", "估算净利率", "近7天销量", "跟品建议", "商品链接", "备注")
+            with path.open("w", newline="", encoding="utf-8-sig") as f:
+                w = csv.DictWriter(f, fieldnames=keys)
+                w.writeheader()
+                for r in data.values():
+                    w.writerow({k: r.get(k, "") for k in keys})
+            messagebox.showinfo("已导出", str(path), parent=win)
+
+        def remove() -> None:
+            for iid in tree.selection():
+                r = data.get(iid) or {}
+                selection_store.remove_watch(str(r.get("platform") or ""),
+                                             str(r.get("product_key") or ""))
+                tree.delete(iid)
+                data.pop(iid, None)
+
+        foot = tk.Frame(win, bg=C["bg"])
+        foot.pack(fill="x", padx=14, pady=(0, 12))
+        tk.Button(foot, text="导出 CSV", command=export, bg="#0B1220", fg="#FFFFFF",
+                  bd=0, font=_font(9), padx=14, pady=6).pack(side="left")
+        tk.Button(foot, text="移出清单", command=remove, bg=C["panel"], fg=C["err"],
+                  bd=1, relief="solid", font=_font(9), padx=14, pady=6).pack(side="left", padx=8)
+
+    def _resume_path(self):
+        return selection_store.DB_PATH.parent / "resume.json"
+
+    def _save_resume(self, last_rank: int, done: int, total: int) -> None:
+        cfg = getattr(self, "_resume_cfg", None) or self.run_meta
+        if not cfg or not self._active_run_id:
+            return
+        try:
+            path = self._resume_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {"cfg": cfg, "last_rank": int(last_rank or 0),
+                       "done": int(done or 0), "total": int(total or 0),
+                       "run_id": self._active_run_id, "saved_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _clear_resume(self) -> None:
+        try:
+            self._resume_path().unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    def _resume_last(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo("正在跑", "流水线还在运行，等它停止后再续跑。", parent=self)
+            return
+        try:
+            data = json.loads(self._resume_path().read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+        if not data:
+            messagebox.showinfo("没有断点", "还没有可续跑的断点；先跑一次并在中途停止。", parent=self)
+            return
+        cfg = data.get("cfg") or {}
+        last_rank = int(data.get("last_rank") or 0)
+        done = int(data.get("done") or 0)
+        if not messagebox.askyesno(
+                "继续上次",
+                f"上次跑到第 {last_rank or '?'} 名，已完成 {done} 条。\n"
+                "将从下一条继续，已采数据不会重复导出。继续吗？", parent=self):
+            return
+        try:
+            self._apply_cfg(cfg)
+            if cfg.get("start_page"):
+                start_page = int(cfg.get("start_page") or 1) + max(0, done // 10)
+                self.page_start_var.set(str(max(1, min(50, start_page))))
+                self.page_end_var.set(str(cfg.get("end_page") or start_page))
+                self.page_mode_var.set(True)
+            else:
+                self.start_var.set(str(min(500, max(1, last_rank + 1))))
+                self.end_var.set(str(cfg.get("end_rank") or 500))
+                self.page_mode_var.set(False)
+            self._toggle_page_mode()
+            self._update_estimate()
+            self._start_pipeline()
+        except Exception as exc:
+            messagebox.showerror("续跑失败", str(exc), parent=self)
+
+    def _apply_cfg(self, cfg: Dict[str, Any]) -> None:
+        platform = str(cfg.get("platform") or "fastmoss")
+        if platform not in selection_data.PLATFORMS:
+            platform = "fastmoss"
+        self._switch_platform(platform)
+        for var, key in ((self.rank_var, "rank_type"), (self.country_var, "country"),
+                         (self.category_var, "category1"), (self.subcategory_var, "category2"),
+                         (self.subsubcategory_var, "category3"), (self.shop_type_var, "shop_type"),
+                         (self.sub_rank_var, "sub_rank"),
+                         (self.date_start_var, "date_start"), (self.date_end_var, "date_end")):
+            val = str(cfg.get(key) or "")
+            if val:
+                var.set(val)
+        self.mode_var.set(str(cfg.get("mode") or "web"))
+        self._set_mode(self.mode_var.get())
+
+    def _switch_platform(self, platform: str) -> None:
+        changed = getattr(self, "current_platform", "") != platform
+        self.current_platform = platform
+        self.meta = selection_data.PLATFORMS[platform]
+        for key, btn in self.platform_buttons.items():
+            active = key == platform
+            btn.configure(bg=C["accent2"] if active else C["panel2"],
+                          fg="#FFFFFF" if active else "#475467",
+                          activebackground=C["accent2"] if active else "#EEF4FF")
+        self.filter_title.configure(text=f"{self.meta['name']} 筛选")
+        self.platform_hint.configure(text=self.meta.get("subtitle", ""))
+        if changed:
+            # 只有真的换平台才重置筛选；从工作台返回时保留上次选择。
+            self.rank_var.set(self.meta.get("rank_types", ["销量榜"])[0])
+            self.period_var.set("日榜")
+            self.country_var.set(self.meta.get("default_country") or self.meta["countries"][0][0])
+            self.category_var.set("全部")
+            self.subcategory_var.set("全部")
+            self.subsubcategory_var.set("全部")
+            self.shop_type_var.set("全部")
+            self.sub_rank_var.set("全部")
+
+        for w in self.quick_box.winfo_children():
+            w.destroy()
+        if platform == "fastmoss":
+            quick = ("品类大盘", "商品搜索")
+        elif platform == "feigua":
+            quick = ("飞瓜官网",)
+        else:
+            quick = ("郑和官网",)
+        base_map = {"fastmoss": "https://www.fastmoss.com",
+                    "zhenghe": "https://zhenghedata.com",
+                    "feigua": selection_data.FEIGUA_BASE}
+        tk.Label(self.quick_box, text="快捷入口：", bg=C["panel"], fg=C["sub"],
+                 font=_font(8)).pack(side="left")
+        for name in quick:
+            path = self.meta.get("rank_paths", {}).get(name) or "/"
+            url = base_map[platform] + path
+            tk.Button(self.quick_box, text=name, command=lambda u=url: self._open_url(u), bd=0,
+                      bg=C["panel"], fg=C["accent"], activebackground=C["hover"],
+                      font=_font(8), cursor="hand2").pack(side="left", padx=2)
+
+        self._render_filters()
+        self._refresh_quota()
+        self._update_estimate()
+        self._refresh_unified_status()
+        if hasattr(self, "auth_var"):
+            self.after(300, self._refresh_auth_async)
+        if hasattr(self, "calib_var"):
+            self._refresh_calibration_label()
+        self.log(f"已切换到 {self.meta['name']}：榜单、国家、一级类目已换成该平台自己的按钮组。")
+        if platform == "feigua":
+            self.log("飞瓜抖音选品：榜单与成交渠道需在内置浏览器页面内点选；未登录时只采榜单行，详情/主图会跳过。", "warn")
+
+    def _render_filters(self) -> None:
+        for w in self.filter_body.winfo_children():
+            w.destroy()
+        self.date_box.pack_forget()
+        ranks = self.meta.get("rank_types", [])
+        self.rank_btns = _section(self.filter_body, "榜单", ranks, self.rank_var,
+                                  self._pick_rank, columns=4, key="rank")
+        sub_ranks = self.meta.get("sub_ranks") or []
+        if sub_ranks:
+            self.sub_rank_btns = _section(self.filter_body, "子榜单", sub_ranks,
+                                          self.sub_rank_var, self._pick_sub_rank,
+                                          columns=4, key="sub_rank")
+            if self.current_platform == "feigua":
+                tk.Label(self.filter_body,
+                         text="成交渠道（直播/视频/商品卡）路由待会员态复测，当前按全量渠道采集。",
+                         bg=C["panel"], fg=C["warn"], font=_font(8)).pack(anchor="w", padx=14)
+        else:
+            self.sub_rank_btns = {}
+        if self.meta.get("rank_periods"):
+            self.period_btns = _section(self.filter_body, "周期", self.meta["rank_periods"],
+                                        self.period_var, self._pick_period, columns=4, key="period")
+        else:
+            self.period_btns = {}
+        self.country_btns = _section(self.filter_body, "国家/地区",
+                                     [x[0] for x in self.meta["countries"]],
+                                     self.country_var, self._pick_country,
+                                     columns=10, key="country")
+        self.category_btns = _section(self.filter_body, "商品分类", self.meta["categories"],
+                                      self.category_var, self._pick_category,
+                                      columns=8, key="category")
+        # 类目行旁挂「以图搜款」：点后用商品库第一条有主图的商品去 1688 图搜。
+        search_box = tk.Frame(self.filter_body, bg=C["panel"])
+        search_box.pack(fill="x", padx=14, pady=(2, 2))
+        tk.Button(search_box, text="🖼 以图搜款", command=self._image_search_latest,
+                  bd=0, bg=C["panel2"], fg=C["accent"], activebackground=C["hover"],
+                  font=_font(9), padx=10, pady=4, cursor="hand2").pack(side="left")
+        tk.Label(search_box, text="从本机商品库取最近一张主图，到 1688 图搜同款",
+                 bg=C["panel"], fg=C["sub"], font=_font(8)).pack(side="left", padx=10)
+        self.subcat_holder = tk.Frame(self.filter_body, bg=C["panel"])
+        self.subcat_holder.pack(fill="x")
+        self.subsubcat_holder = tk.Frame(self.filter_body, bg=C["panel"])
+        self.subsubcat_holder.pack(fill="x")
+        self._render_subcategories()
+        if self.current_platform == "fastmoss":
+            self.shop_btns = _section(self.filter_body, "店铺类型",
+                                      self.meta.get("shop_types", ["全部"]),
+                                      self.shop_type_var, self._pick_shop_type,
+                                      columns=8, key="shop_type")
+        else:
+            self.shop_btns = {}
+        if self.current_platform == "fastmoss":
+            ad_box = tk.Frame(self.filter_body, bg=C["panel"])
+            ad_box.pack(fill="x", padx=14, pady=(2, 4))
+            tk.Checkbutton(
+                ad_box, text="同时采投流分析（详情页多开一次投流页签，速度略慢）",
+                variable=self.collect_ads_var, bg=C["panel"], fg=C["sub"],
+                activebackground=C["hover"], activeforeground=C["text"],
+                selectcolor=C["panel2"], bd=0, font=_font(9), cursor="hand2"
+            ).pack(side="left")
+            self.collect_ads_chk = ad_box.winfo_children()[-1]
+        if self.current_platform == "fastmoss":
+            self.date_box.pack(fill="x", padx=14, pady=(0, 6))
+            for w in self.date_box.winfo_children():
+                w.destroy()
+            tk.Label(self.date_box, text="上架时间", bg=C["panel"], fg=C["sub"],
+                     width=10, anchor="w", font=_font(9)).pack(side="left")
+            self.date_start_entry = tk.Entry(self.date_box, textvariable=self.date_start_var, width=13,
+                                             bg=C["panel2"], fg=C["text"], bd=1, relief="solid",
+                                             font=_font(9))
+            self.date_start_entry.pack(side="left", padx=3)
+            tk.Label(self.date_box, text="→", bg=C["panel"], fg=C["sub"], font=_font(9)).pack(side="left")
+            self.date_end_entry = tk.Entry(self.date_box, textvariable=self.date_end_var, width=13,
+                                           bg=C["panel2"], fg=C["text"], bd=1, relief="solid",
+                                           font=_font(9))
+            self.date_end_entry.pack(side="left", padx=3)
+            tk.Label(self.date_box, text="（可选，格式 YYYY-MM-DD；留空=不限）", bg=C["panel"],
+                     fg=C["sub"], font=_font(8)).pack(side="left", padx=8)
+            self._toggle_date_visible()
+        self._sync_chip_states()
+
+    def _render_subcategories(self) -> None:
+        if not hasattr(self, "subcat_holder"):
+            return
+        for w in self.subcat_holder.winfo_children():
+            w.destroy()
+        if hasattr(self, "subsubcat_holder"):
+            for w in self.subsubcat_holder.winfo_children():
+                w.destroy()
+        self.subcat_btns = {}
+        self.subsubcat_btns = {}
+        self.subsubcategory_var.set("全部")
+        if self.current_platform != "fastmoss":
+            return
+        subs = selection_data.FASTMOSS_SUBCATEGORIES.get(self.category_var.get(), {})
+        if not subs:
+            return
+        options = ["全部"] + list(subs.keys())
+        self.subcategory_var.set("全部")
+        self.subcat_btns = _section(self.subcat_holder, "二级类目", options,
+                                    self.subcategory_var, self._pick_subcategory,
+                                    columns=8, key="subcategory")
+        self._render_subsubcategories()
+
+    def _render_subsubcategories(self) -> None:
+        if not hasattr(self, "subsubcat_holder"):
+            return
+        for w in self.subsubcat_holder.winfo_children():
+            w.destroy()
+        self.subsubcat_btns = {}
+        if self.current_platform != "fastmoss":
+            return
+        subs = selection_data.FASTMOSS_SUBCATEGORIES.get(self.category_var.get(), {})
+        if not isinstance(subs, dict):
+            return
+        level2 = self.subcategory_var.get()
+        if level2 in ("", "全部"):
+            return
+        level3 = subs.get(level2) or []
+        if not level3:
+            return
+        options = ["全部"] + list(level3)
+        self.subsubcategory_var.set("全部")
+        self.subsubcat_btns = _section(self.subsubcat_holder, "三级类目", options,
+                                       self.subsubcategory_var, self._pick_subsubcategory,
+                                       columns=8, key="subsubcategory")
+
+    def _pick_shop_type(self, value: str) -> None:
+        self.shop_type_var.set(value)
+        self._sync_chip_states()
+
+    def _pick_sub_rank(self, value: str) -> None:
+        self.sub_rank_var.set(value)
+        self._sync_chip_states()
+
+    def _sync_chip_states(self) -> None:
+        groups = (
+            (self.rank_btns, self.rank_var),
+            (self.period_btns, self.period_var),
+            (self.country_btns, self.country_var),
+            (self.category_btns, self.category_var),
+            (getattr(self, "subcat_btns", {}), self.subcategory_var),
+            (getattr(self, "subsubcat_btns", {}), self.subsubcategory_var),
+            (getattr(self, "shop_btns", {}), self.shop_type_var),
+            (getattr(self, "sub_rank_btns", {}), self.sub_rank_var),
+        )
+        for btns, var in groups:
+            for text, b in btns.items():
+                b.configure(bg=C["accent2"] if text == var.get() else C["panel2"],
+                            fg="#FFFFFF" if text == var.get() else "#475467")
+
+    def _pick_rank(self, value: str) -> None:
+        self.rank_var.set(value)
+        self._sync_chip_states()
+        if self.current_platform == "fastmoss":
+            self._toggle_date_visible()
+
+    def _pick_period(self, value: str) -> None:
+        self.period_var.set(value)
+        self._sync_chip_states()
+
+    def _pick_country(self, value: str) -> None:
+        self.country_var.set(value)
+        self._sync_chip_states()
+
+    def _pick_category(self, value: str) -> None:
+        self.category_var.set(value)
+        self._sync_chip_states()
+        self._render_subcategories()
+
+    def _pick_subcategory(self, value: str) -> None:
+        self.subcategory_var.set(value)
+        self._sync_chip_states()
+        self._render_subsubcategories()
+
+    def _pick_subsubcategory(self, value: str) -> None:
+        self.subsubcategory_var.set(value)
+        self._sync_chip_states()
+
+    def _toggle_date_visible(self) -> None:
+        if not hasattr(self, "date_box"):
+            return
+        show = self.current_platform == "fastmoss"
+        if show:
+            self.date_box.pack(fill="x", padx=14, pady=(0, 6))
+        else:
+            self.date_box.pack_forget()
+
+    def _set_mode(self, mode: str) -> None:
+        if mode not in ("auto", "web"):
+            mode = "auto"
+        self.mode_var.set(mode)
+        for key, btn in self.mode_buttons.items():
+            active = key == mode
+            btn.configure(bg=C["accent2"] if active else C["panel2"],
+                          fg="#FFFFFF" if active else "#475467")
+        st = fastmoss_api.status()
+        if mode == "web":
+            self.quota_status.configure(text="仅网页 · 不消耗额度", fg=C["ok"])
+        elif st.get("configured"):
+            self.quota_status.configure(
+                text="已配置 " + str(st.get("masked") or "") + " · 失败自动网页", fg=C["ok"])
+        else:
+            self.quota_status.configure(text="网页模式 · 不消耗额度", fg=C["ok"])
+
+    def _refresh_quota(self) -> None:
+        show = self.current_platform == "fastmoss"
+        self.quota_box.pack_forget()
+        if show:
+            self.quota_box.pack(side="left")
+            self._set_mode(self.mode_var.get())
+
+    def _config_key(self) -> None:
+        key = simpledialog.askstring(
+            "FastMoss 接口密钥",
+            "粘贴 FastMoss OpenAPI 的 client_secret。\n只保存在本机 runtime/fastmoss_api.json（Windows DPAPI 加密），不会写日志。",
+            show="*", parent=self)
+        if not key:
+            return
+        try:
+            fastmoss_api.save_key(key.strip())
+            self._refresh_quota()
+            messagebox.showinfo("已保存", "FastMoss 接口密钥已保存到本机。", parent=self)
+        except Exception as exc:
+            app_log.error("保存 FastMoss 密钥", exc)
+            messagebox.showerror("保存失败", str(exc), parent=self)
+
+    def _toggle_page_mode(self) -> None:
+        page_on = bool(self.page_mode_var.get())
+        locked = bool(getattr(self, "_filters_locked", False))
+        rank_state = "disabled" if (page_on or locked) else "normal"
+        page_state = "normal" if (page_on and not locked) else "disabled"
+        for widget in (self.start_spin, self.end_spin, self.rank_scale):
+            widget.configure(state=rank_state)
+        for widget in (self.page_start_spin, self.page_end_spin):
+            widget.configure(state=page_state)
+
+    def _set_filter_locked(self, locked: bool) -> None:
+        self._filters_locked = locked
+        state = "disabled" if locked else "normal"
+        groups = [self.platform_buttons, self.rank_btns, self.period_btns,
+                  self.country_btns, self.category_btns, self.mode_buttons]
+        # 二级/三级类目、店铺类型以前漏锁，运行中还能改 UI，和已启动的 cfg 不一致。
+        for name in ("subcat_btns", "subsubcat_btns", "shop_btns", "sub_rank_btns"):
+            groups.append(getattr(self, name, {}) or {})
+        for group in groups:
+            for btn in group.values():
+                try:
+                    btn.configure(state=state)
+                except Exception:
+                    pass
+        widgets = [self.start_spin, self.end_spin, self.page_start_spin, self.page_end_spin,
+                   self.page_mode_chk, self.rank_scale, self.key_btn,
+                   getattr(self, "collect_ads_chk", None)]
+        if self.current_platform == "fastmoss":
+            widgets += [getattr(self, "date_start_entry", None),
+                        getattr(self, "date_end_entry", None)]
+        for widget in widgets:
+            if widget is None:
+                continue
+            try:
+                widget.configure(state=state)
+            except Exception:
+                pass
+        if not locked:
+            self._toggle_page_mode()
+
+    # ------------------------------------------------------------ 运行控制
+    def _on_scale(self, value: str) -> None:
+        try:
+            self.end_var.set(str(int(float(value))))
+        except Exception:
+            pass
+
+    def _validate(self) -> Optional[Dict[str, Any]]:
+        page_start_text = self.page_start_var.get().strip()
+        page_end_text = self.page_end_var.get().strip()
+        page_start = page_end = 0
+        page_mode = bool(self.page_mode_var.get())
+        if page_mode:
+            if not page_start_text:
+                messagebox.showwarning("页码不对", "按页跑至少要填起始页，例如 2。", parent=self)
+                return None
+            try:
+                page_start = int(float(page_start_text))
+                page_end = int(float(page_end_text)) if page_end_text else 50
+            except Exception:
+                messagebox.showwarning("页码不对", "页码请填数字。", parent=self)
+                return None
+            if not (1 <= page_start <= 50 and 1 <= page_end <= 50):
+                messagebox.showwarning("页码不对", "页码请填 1–50 的数字。", parent=self)
+                return None
+            if page_end < page_start:
+                messagebox.showwarning("页码不对", "结束页必须大于或等于起始页。", parent=self)
+                return None
+            start, end = 1, 500
+            self.log(f"按页跑：第 {page_start}–{page_end} 页；直接从这一页开始，不翻前面，本次只走网页。")
+        else:
+            try:
+                start = max(1, min(500, int(float(self.start_var.get()))))
+                end = max(1, min(500, int(float(self.end_var.get()))))
+            except Exception:
+                messagebox.showwarning("名次不对", "起点和终点请填 1–500 的数字。", parent=self)
+                return None
+            if end < start:
+                messagebox.showwarning("名次不对", "终点必须大于或等于起点。", parent=self)
+                return None
+        if self.current_platform == "zhenghe":
+            text = ""
+            try:
+                b = browser()
+                # 只读已打开的浏览器；用户还没点开始，不能因为预检查把浏览器拉起来。
+                if b.running():
+                    r = b.call("text", {"selector": "body", "limit": 3000},
+                               timeout=20, auto_start=False)
+                    text = r.get("text") or ""
+            except Exception:
+                text = ""
+            if "注册 / 登录" in text or "注册/登录" in text:
+                if not messagebox.askyesno(
+                        "郑和未登录",
+                        "当前郑和账号未登录。\n\n榜单行仍能采到销量/销售额/佣金/达人，"
+                        "但点标题进详情会被登录墙拦住。\n\n继续跑榜单行数据吗？",
+                        parent=self):
+                    return None
+        if not page_mode and self.mode_var.get() == "auto" and self.current_platform == "fastmoss" and not fastmoss_api.status().get("configured"):
+            self.log("未配置 FastMoss 接口密钥：本次直接走网页流水线，不消耗额度。", "warn")
+        date_start = self.date_start_var.get().strip()
+        date_end = self.date_end_var.get().strip()
+        if date_start or date_end:
+            if self.current_platform != "fastmoss":
+                messagebox.showwarning("日期不支持", "只有 FastMoss 支持按上架时间筛选。", parent=self)
+                return None
+            for label, val in (("开始", date_start), ("结束", date_end)):
+                if val and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+                    messagebox.showwarning("日期格式不对",
+                                           f"上架时间{label}请用 YYYY-MM-DD，例如 2026-11-20。",
+                                           parent=self)
+                    return None
+            if date_start and date_end and date_start > date_end:
+                messagebox.showwarning("日期范围不对", "开始日期不能晚于结束日期。", parent=self)
+                return None
+        return {
+            "platform": self.current_platform,
+            "rank_type": self.rank_var.get(),
+            "period": self.period_var.get() if self.current_platform == "zhenghe" else "",
+            "country": self.country_var.get(),
+            "category": (self.subsubcategory_var.get()
+                         if self.current_platform == "fastmoss"
+                         and self.subsubcategory_var.get() not in ("", "全部")
+                         else self.subcategory_var.get()
+                         if self.current_platform == "fastmoss"
+                         and self.subcategory_var.get() not in ("", "全部")
+                         else self.category_var.get()),
+            "category1": self.category_var.get(),
+            "category2": self.subcategory_var.get(),
+            "category3": self.subsubcategory_var.get(),
+            "shop_type": self.shop_type_var.get() if self.current_platform == "fastmoss" else "全部",
+            "sub_rank": self.sub_rank_var.get() if self.current_platform == "feigua" else "全部",
+            "start_rank": start,
+            "end_rank": end,
+            "start_page": page_start,
+            "end_page": page_end,
+            "use_api": bool(not page_mode
+                            and self.mode_var.get() == "auto"
+                            and self.current_platform == "fastmoss"
+                            and fastmoss_api.status().get("configured")),
+            "mode": self.mode_var.get(),
+            "date_start": self.date_start_var.get().strip(),
+            "date_end": self.date_end_var.get().strip(),
+            "collect_ads": bool(self.collect_ads_var.get()),
+            "interval": 0.9,
+        }
+
+    def _start_pipeline(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo("正在跑", "流水线还在运行，先等它跑完或点停止。", parent=self)
+            return
+        cfg = self._validate()
+        if not cfg:
+            return
+        self.run_meta = dict(cfg)
+        self._resume_cfg = dict(cfg)
+        self._run_error = False
+        self._run_done = 0
+        self._run_total = 0
+        self._last_rank = int(cfg.get("start_rank") or 0)
+        self._last_record_done = -1
+        self._clear_resume()
+        self._clear_results()
+        self._set_filter_locked(True)
+        self.stop_event.clear()
+        self.pause_event.clear()
+        self._last_event_ts = time.monotonic()
+        self._watchdog_fired = False
+        self.pause_btn.configure(text="暂停")
+        self.start_btn.configure(state="disabled", bg=C["line"])
+        self.status_var.set("运行中")
+        if cfg.get("start_page"):
+            total_hint = max(1, (cfg["end_page"] - cfg["start_page"] + 1) * 10)
+            scope = f"第 {cfg['start_page']}–{cfg['end_page']} 页"
+        else:
+            total_hint = max(1, cfg["end_rank"] - cfg["start_rank"] + 1)
+            scope = f"榜 {cfg['start_rank']}–{cfg['end_rank']}"
+        self.progress.configure(maximum=total_hint, value=0)
+        self.progress_var.set(f"0 / {total_hint}")
+        self.log(f"开始：{self.meta['name']} · {cfg['rank_type']} · {cfg['country']} · "
+                 f"{cfg['category']} · {scope}")
+        pipeline = SelectionPipeline(cfg, self.events.put, self.stop_event, self.pause_event)
+        self._active_run_id = pipeline.run_id
+        self._run_total = total_hint
+        try:
+            selection_store.record_run_start(pipeline.run_id, cfg.get("platform") or self.current_platform,
+                                             cfg, total_hint)
+        except Exception as exc:
+            self.log(f"运行历史写入失败（不影响本次采集）：{exc}", "warn")
+        self.worker = threading.Thread(target=pipeline.run, daemon=True)
+        self.worker.start()
+        self.after(80, self._poll)
+
+    def _toggle_pause(self) -> None:
+        if not (self.worker and self.worker.is_alive()):
+            return
+        if self.pause_event.is_set():
+            self.pause_event.clear()
+            self.pause_btn.configure(text="暂停", bg=C["hover"], fg=C["accent"])
+            self.status_var.set("运行中")
+            self.log("继续流水线。")
+        else:
+            self.pause_event.set()
+            self.pause_btn.configure(text="继续", bg=C["panel2"], fg=C["warn"])
+            self.status_var.set("已暂停（当前这一条跑完后停）")
+            self.log("已请求暂停：当前这条跑完后停，不会跳条。", "warn")
+
+    def _stop_pipeline(self) -> None:
+        if not (self.worker and self.worker.is_alive()):
+            return
+        self.stop_event.set()
+        self.pause_event.clear()
+        self.status_var.set("正在停止…")
+        self.log("已全部停止：流水线、翻页、详情页和浏览器一起收掉。", "warn")
+        # 用户点“停止”就是全局停止：浏览器里正在加载的页面也立即关掉，
+        # 否则停止后还会弹出来。工作线程会捕获关闭异常并收尾。
+        try:
+            from .browser import browser
+            browser().close()
+        except Exception:
+            pass
+
+    def _poll(self) -> None:
+        more = False
+        while True:
+            try:
+                ev = self.events.get_nowait()
+            except queue.Empty:
+                break
+            more = True
+            self._handle(ev)
+        if more:
+            self._last_event_ts = time.monotonic()
+        elif (self.worker and self.worker.is_alive()
+              and not self.pause_event.is_set() and not self._watchdog_fired):
+            idle = time.monotonic() - self._last_event_ts
+            if idle > 360:
+                self._watchdog_fired = True
+                self.stop_event.set()
+                self.status_var.set("卡住超时，已请求停止")
+                self.log("流水线连续 6 分钟没有新进度，已判定卡住并发停止请求；"
+                         "已采数据不会丢，稍等线程收尾后可重新开始。", "error")
+        if self.worker and self.worker.is_alive() or more:
+            self.after(90, self._poll)
+
+    def _guide_for_error(self, text: str) -> None:
+        """按错误关键词给下一步引导，避免用户只看到一句技术报错不知道去哪修。"""
+        t = str(text or "")
+        if not t.strip():
+            return
+        guides: List[str] = []
+        if "FastMoss" in t and any(k in t for k in ("Key", "密钥", "未配置")):
+            guides.append("FastMoss 密钥未配置：点选品页「配置密钥」粘贴 client_secret；不填也可走网页模式。")
+        if any(k in t for k in ("登录", "注册", "会员", "游客态")):
+            guides.append("平台需要登录：点「打开登录」在内置浏览器登录一次，保持登录态后重跑。")
+        if any(k in t for k in ("大模型", "模型未就绪", "模型端点", "OCR 引擎未就绪")):
+            guides.append("模型未就绪：去设置里检查本地/云端模型端点与 Key。")
+        if any(k in t for k in ("Windows 节点", "GitHub Token", "Actions")):
+            guides.append("流程节点未配置：去流程自动化设置里补节点 URL 或 Token。")
+        if guides:
+            try:
+                messagebox.showwarning("运行失败 · 下一步", "\n".join("• " + g for g in guides), parent=self)
+            except Exception:
+                pass
+
+    def _handle(self, ev: Dict[str, Any]) -> None:
+        kind = ev.get("type")
+        if kind == "log":
+            self.log(str(ev.get("text") or ""), str(ev.get("level") or "info"))
+        elif kind == "row":
+            row = ev.get("row") or {}
+            try:
+                self._last_rank = int(row.get("排名") or self._last_rank)
+            except Exception:
+                pass
+            self._add_tree(row)
+            self._save_resume(self._last_rank, self._run_done, self._run_total)
+        elif kind == "progress":
+            done, total = int(ev.get("done") or 0), int(ev.get("total") or 0)
+            self._run_done, self._run_total = done, total
+            self.progress.configure(maximum=max(1, total), value=min(done, total))
+            self.progress_var.set(f"{done} / {total}")
+            if ev.get("text"):
+                self.status_var.set(f"运行中 · {ev['text']}")
+            if done != self._last_record_done:
+                self._last_record_done = done
+                try:
+                    selection_store.record_run_progress(self._active_run_id, done, total)
+                except Exception as exc:
+                    app_log.warn("进度落库", exc)
+            self._save_resume(self._last_rank, done, total)
+        elif kind == "quota_fallback":
+            self.status_var.set("额度不可用，已自动切网页")
+            self.log("FastMoss 额度模式失败：" + str(ev.get("reason") or "")
+                     + "；已自动切换到网页流水线，继续跑，不再弹窗。", "warn")
+            try:
+                self.quota_status.configure(text="额度不可用 · 正在走网页", fg=C["warn"])
+            except Exception:
+                pass
+        elif kind == "error":
+            self._run_error = True
+            self.status_var.set("失败")
+            err_text = str(ev.get("text") or "")
+            self.log(err_text, "error")
+            app_log.error("选品流水线错误", ev.get("exc"), err_text)
+            self._guide_for_error(err_text)
+        elif kind == "done":
+            self.rows = list(ev.get("rows") or [])
+            self.last_new = int(ev.get("new") or 0)
+            self.last_updated = int(ev.get("updated") or 0)
+            self._finish()
+
+    def _finish(self) -> None:
+        self._set_filter_locked(False)
+        status = "failed" if self._run_error else ("stopped" if self.stop_event.is_set() else "done")
+        self._run_done = max(self._run_done, len(self.rows))
+        try:
+            selection_store.record_run_finish(
+                self._active_run_id, status, self._run_done, self._run_total,
+                self.last_new, self.last_updated,
+                "失败，已保留断点" if status == "failed" else
+                "已停止，可继续上次" if status == "stopped" else "完成")
+        except Exception as exc:
+            app_log.warn("运行结果落库", exc)
+        if status == "done":
+            self._clear_resume()
+        else:
+            self._save_resume(self._last_rank, self._run_done, self._run_total)
+        self.start_btn.configure(state="normal", bg="#0B1220")
+        self.pause_btn.configure(text="暂停", bg=C["hover"], fg=C["accent"])
+        self._all_rows = list(self.rows)
+        self._refresh_tree()
+        self._refresh_unified_status()
+        if self.rows:
+            self._auto_export()
+            self.status_var.set(
+                f"完成 · {len(self.rows)} 条 · 新增 {self.last_new} / 更新 {self.last_updated}")
+            self.log(f"完成：{len(self.rows)} 条；新增 {self.last_new}，更新 {self.last_updated}；"
+                     "持续更新总表与观测历史已写入输出目录。", "ok")
+        else:
+            self.status_var.set("结束 · 没有采到数据")
+            self.log("结束：没有采到数据。", "warn")
+        if status == "stopped":
+            self.status_var.set(f"已停止 · 已采 {len(self.rows)} 条 · 可点「继续上次」")
+            self.log(f"已停止：已采 {len(self.rows)} 条；断点已保存，点「继续上次」从下一条接着跑。", "warn")
+        elif status == "failed":
+            self.status_var.set(f"失败 · 已采 {len(self.rows)} 条 · 断点已保留")
+
+    def _auto_export(self) -> None:
+        try:
+            meta = self.run_meta or {
+                "platform": self.current_platform,
+                "rank_type": self.rank_var.get(),
+                "country": self.country_var.get(),
+            }
+            platform = str(meta.get("platform") or self.current_platform)
+            rank_type = str(meta.get("rank_type") or self.rank_var.get())
+            country = str(meta.get("country") or self.country_var.get())
+            category = str(meta.get("category") or self.category_var.get())
+            self.export_info = selection_data.export(self.rows, platform, rank_type, country)
+            latest = selection_store.export_latest(
+                platform, country=country, rank_type=rank_type, category=category)
+            self.export_info["latest_csv"] = latest.get("csv", "")
+            self.export_info["latest_count"] = latest.get("count", "0")
+            self.log("本次导出：" + self.export_info.get("csv", ""))
+            self.log("持续更新总表：" + self.export_info.get("latest_csv", "")
+                     + "（" + self.export_info.get("latest_count", "0") + " 个商品）")
+        except Exception as exc:
+            self.log(f"导出失败：{exc}", "error")
+            app_log.error("选品结果导出", exc)
+
+    def _load_latest(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo("正在跑", "流水线运行时不要载入旧总表，避免把本次结果冲掉。", parent=self)
+            return
+        platform = self.current_platform
+        country = self.country_var.get().strip()
+        rank_type = self.rank_var.get().strip()
+        try:
+            rows = selection_store.latest_rows(platform, country=country, rank_type=rank_type)
+            if not rows:
+                rows = selection_store.latest_rows(platform, limit=500)
+            if not rows:
+                self.log("没有找到可载入的持续更新总表；先跑一次选品。", "warn")
+                return
+            refreshed = []
+            for row in rows:
+                item = selection_data.normalize_row(dict(row), platform)
+                item = selection_data.validate_row(item)
+                item.update(selection_data.ai_judge(item))
+                refreshed.append(item)
+            rows = refreshed
+            self.rows = rows
+            self._all_rows = list(rows)
+            self.run_meta = {"platform": platform, "country": country,
+                             "rank_type": rank_type, "category": ""}
+            self._refresh_tree()
+            self.status_var.set(f"已载入上次总表 · {len(rows)} 条")
+            self.log(f"已载入 {selection_data.PLATFORMS[platform]['name']} 上次总表："
+                     f"{len(rows)} 条；可以排序、搜索或导出，不会重跑。", "ok")
+        except Exception as exc:
+            self.log(f"载入上次总表失败：{exc}", "error")
+            app_log.error("载入上次总表", exc)
+
+    # ------------------------------------------------------------ 结果
+    def _clear_results(self) -> None:
+        self.rows = []
+        self._all_rows = []
+        self.export_info = {}
+        self.last_new = 0
+        self.last_updated = 0
+        self._row_data.clear()
+        self._thumb_generation = getattr(self, "_thumb_generation", 0) + 1
+        self._sort_state = {"col": "", "desc": True}
+        try:
+            if getattr(self, "search_var", None) is not None:
+                self.search_var.set("")
+            for item in self.tree.get_children():
+                self.tree.delete(item)
+        except Exception:
+            pass
+        self._thumbs.clear()
+        self._update_empty()
+
+    def _matches(self, row: Dict[str, Any]) -> bool:
+        try:
+            q = self.search_var.get().strip().lower()
+        except Exception:
+            q = ""
+        try:
+            only_actionable = bool(self.only_actionable_var.get())
+        except Exception:
+            only_actionable = False
+        if only_actionable and str(row.get("跟品建议") or "") not in ("建议跟", "小量试"):
+            return False
+        if not q:
+            return True
+        text = " ".join(str(row.get(k) or "") for k in (
+            "标题", "店铺", "店铺名", "类目", "一级类目", "排名", "关联达人",
+            "跟品建议", "跟品理由", "销量口径", "筛选口径", "风险提示"))
+        return q in text.lower()
+
+    def _col_px(self, key: str) -> int:
+        """列内可用的文字像素宽：列宽减去单元格左右内边距。"""
+        try:
+            w = int(self._col_widths.get(key) or self.tree.column(key, "width"))
+        except Exception:
+            w = 0
+        return max(24, w - 12)
+
+    def _fit_text(self, text: Any, px: int, font=None) -> str:
+        """按像素宽截断并补省略号：Tk 不会自己折行，超宽会被硬切在半个字上。"""
+        s = "" if text is None else str(text)
+        if not s:
+            return ""
+        font = font or getattr(self, "_cell_font", None)
+        if font is None:
+            return s
+        try:
+            if font.measure(s) <= px:
+                return s
+            ell = "…"
+            ell_w = font.measure(ell)
+            lo, hi = 0, len(s)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if font.measure(s[:mid]) + ell_w <= px:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            return (s[:lo].rstrip() + ell) if lo else ell
+        except Exception:
+            return s
+
+    def _fit_px(self, text: Any, key: str) -> str:
+        return self._fit_text(text, self._col_px(key))
+
+    def _insert_values(self, row: Dict[str, Any]) -> None:
+        rank = str(row.get("排名") or "")
+        price = row.get("售价下限") or 0
+        price_max = row.get("售价上限") or 0
+        if price_max and price_max != price:
+            price_text = f"{row.get('币种','')}{price:g}-{price_max:g}"
+        elif price:
+            price_text = f"{row.get('币种','')}{price:g}"
+        else:
+            price_text = ""
+        state = str(row.get("更新状态") or "新增")
+        # 状态列要同时装「更新状态 + 待办标记」，用行内短标记不带空格，避免挤成省略号
+        if not row.get("商品简介") and not row.get("SKU数"):
+            state += "·待补"
+        elif row.get("缺失字段"):
+            state += "·缺字段"
+        if row.get("数据校验"):
+            state += "·待核"
+        ai_text = f"{row.get('AI分', '')} {row.get('AI等级', '')}".strip()
+        advice = str(row.get("跟品建议") or "")
+        commission = row.get("佣金比例")
+        commission_text = f"{float(commission):g}%" if selection_data.num(commission) else "—"
+        sales_text = self._fmt(row.get("近7天销量"))
+        scope = str(row.get("销量口径") or "")
+        if sales_text:
+            if scope == "3天榜单":
+                sales_text += " · 3天"
+            elif scope == "榜单口径":
+                sales_text += " · 榜期"
+            elif scope == "详情近7天" or scope == "API近7天":
+                sales_text += " · 7天"
+        # 总 GMV：优先总GMV，回退总销售额；大金额折万，列宽内看得清。
+        gmv_n = selection_data.num(row.get("总GMV") or row.get("总销售额"))
+        if gmv_n >= 1_000_000:
+            gmv_text = f"{gmv_n / 10000:.0f}万"
+        elif gmv_n >= 10000:
+            gmv_text = f"{gmv_n / 10000:.1f}万"
+        elif gmv_n:
+            gmv_text = f"{gmv_n:,.0f}"
+        else:
+            gmv_text = "—"
+        sold_text = self._fmt(row.get("总销量")) or "—"
+        pop_text = str(row.get("人气指标") or "").strip() or "—"
+        creators_text = self._fmt(row.get("关联达人")) or "—"
+        logistics_text = str(row.get("物流类型") or "").strip() or "—"
+        ship_n = selection_data.num(row.get("运费"))
+        if ship_n:
+            shipping_text = f"{row.get('币种','')}{ship_n:g}"
+        else:
+            shipping_text = str(row.get("运费") or "").strip() or "—"
+        row_link = str(row.get("商品链接") or row.get("TikTok链接") or "").strip()
+        link_show = "打开" if row_link else "—"
+        has_img = bool(str(row.get("主图") or "").strip())
+        values = (
+            rank,
+            self._fit_px(row.get("标题"), "title"),
+            link_show,
+            "1688搜款" if has_img else "无图",
+            gmv_text,
+            sold_text,
+            self._fit_px(pop_text, "pop"),
+            self._fit_px(creators_text, "creators"),
+            self._fit_px(logistics_text, "logistics"),
+            self._fit_px(price_text, "price"),
+            self._fit_px(shipping_text, "shipping"),
+            commission_text,
+            self._fit_px(sales_text, "sales"),
+            self._delta(row.get("近7天销量增量")),
+            ai_text,
+            self._fit_px(advice, "advice"),
+            self._fit_px(state, "state"),
+            "删除",
+        )
+        advice_tag = {"建议跟": "A", "小量试": "B", "观察": "C",
+                      "先补详情": "C", "放弃": "D"}.get(advice, str(row.get("AI等级") or "C"))
+        row_tag = advice_tag
+        if len(self._row_data) % 2 == 1:
+            row_tag = f"{advice_tag}-even"
+        iid = self.tree.insert("", "end", values=values, tags=(row_tag,))
+        self._row_data[iid] = row
+        url = str(row.get("主图") or "").strip()
+        if url.lower().startswith("http") or (url and os.path.isfile(url)):
+            gen = getattr(self, "_thumb_generation", 0)
+            if getattr(self, "_thumb_pool", None) is not None:
+                self._thumb_pool.submit(self._load_thumb, url, iid, gen)
+            else:
+                threading.Thread(target=self._load_thumb, args=(url, iid, gen), daemon=True).start()
+        elif getattr(self, "_thumb_placeholder", None) is not None:
+            # 没采到主图也要占住这一格，免得整列空白以为是加载失败
+            try:
+                self.tree.item(iid, image=self._thumb_placeholder)
+            except Exception:
+                pass
+        return iid
+
+    def _load_thumb(self, url: str, iid: str, gen: int = 0) -> None:
+        """工作线程只下载 + 解码缩图，成品塞进队列；PhotoImage 归主线程建（Tk 非线程安全）。"""
+        try:
+            if url.lower().startswith("http"):
+                import urllib.request
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0",
+                                                           "Referer": "https://www.fastmoss.com/"})
+                raw = urllib.request.urlopen(req, timeout=8).read(2_500_000)
+            else:
+                with open(url, "rb") as f:
+                    raw = f.read(2_500_000)
+        except Exception:
+            # 下载/解码失败也要回一条空记录，主线程补占位图，避免整格白掉
+            try:
+                q = getattr(self, "_thumb_q", None)
+                if q is not None:
+                    q.put((iid, gen, None))
+            except Exception:
+                pass
+            return
+        try:
+            import io
+            if Image is None:
+                return
+            im = Image.open(io.BytesIO(raw)).convert("RGB")
+            # 44px 图适配 52 行高，留出上下内边距，主图不再贴着标题文字
+            im.thumbnail((44, 44))
+            q = getattr(self, "_thumb_q", None)
+            if q is None:
+                return
+            q.put((iid, gen, im))
+        except Exception:
+            try:
+                q = getattr(self, "_thumb_q", None)
+                if q is not None:
+                    q.put((iid, gen, None))
+            except Exception:
+                pass
+            return
+
+    def _pump_thumbs(self) -> None:
+        """主线程把队列里的缩略图挂到行上；单帧限量，避免几百行同时建图卡界面。"""
+        q = getattr(self, "_thumb_q", None)
+        if q is not None:
+            for _ in range(24):
+                try:
+                    iid, gen, im = q.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    # 刷新/清空后旧代的图直接丢弃，避免把上一次的结果挂到新行
+                    if gen != getattr(self, "_thumb_generation", 0):
+                        continue
+                    if not self.tree.exists(iid):
+                        continue
+                    if im is None:
+                        if getattr(self, "_thumb_placeholder", None) is not None:
+                            self.tree.item(iid, image=self._thumb_placeholder)
+                        continue
+                    if ImageTk is None:
+                        continue
+                    photo = ImageTk.PhotoImage(im, master=self.tree)
+                    self._thumbs[iid] = photo
+                    self.tree.item(iid, image=photo)
+                except Exception:
+                    continue
+        try:
+            self._thumb_job = self.after(80, self._pump_thumbs)
+        except Exception:
+            self._thumb_job = None
+
+    def _add_tree(self, row: Dict[str, Any]) -> None:
+        self._all_rows.append(row)
+        if self._matches(row):
+            iid = self._insert_values(row)
+            # 自动跟随最新一行，但最多每 0.3 秒拉一次滚动，避免每条都触发重排
+            now = time.monotonic()
+            if iid and now - self._tree_last_see > 0.3:
+                try:
+                    self.tree.see(iid)
+                except Exception:
+                    pass
+                self._tree_last_see = now
+        # 结果计数不必每一行都重算，10 条或 0.25 秒更新一次
+        now = time.monotonic()
+        if len(self._all_rows) % 10 == 0 or now - self._tree_last_status > 0.25:
+            self._update_empty()
+            self._tree_last_status = now
+
+    def _schedule_refresh_tree(self) -> None:
+        """搜索输入合并 160ms，连续打字不再每个字符重建整棵树。"""
+        if self._search_job:
+            try:
+                self.after_cancel(self._search_job)
+            except Exception:
+                pass
+        self._search_job = self.after(160, self._refresh_tree)
+
+    def _refresh_tree(self) -> None:
+        if not getattr(self, "tree", None):
+            return
+        self._search_job = None
+        self._thumb_generation = getattr(self, "_thumb_generation", 0) + 1
+        try:
+            children = self.tree.get_children()
+            if children:
+                self.tree.delete(*children)
+            self._thumbs.clear()
+            self._row_data.clear()
+            for row in self._rows_for_display():
+                if self._matches(row):
+                    self._insert_values(row)
+            self._update_sort_arrows()
+        except Exception:
+            pass
+        self._update_empty()
+
+    def _on_tree_click(self, event) -> None:
+        try:
+            region = self.tree.identify_region(event.x, event.y)
+            if region != "heading":
+                self._on_tree_action_click(event)
+                return
+            col_id = self.tree.identify_column(event.x)
+            if not col_id or col_id == "#0":
+                return
+            idx = int(col_id[1:]) - 1
+            cols = list(self.tree["columns"])
+            if 0 <= idx < len(cols) and cols[idx] not in ("link", "search", "action"):
+                self._toggle_sort(cols[idx])
+        except Exception:
+            pass
+
+    def _on_tree_action_click(self, event) -> None:
+        """单击 链接 / 以图搜款 / 删除 三列：直接走动作，不触发排序。"""
+        try:
+            iid = self.tree.identify_row(event.y)
+            col = self.tree.identify_column(event.x)
+            if not iid or col in ("#0", ""):
+                return
+            col_idx = int(col[1:]) - 1
+            cols = list(self.tree["columns"])
+            if not (0 <= col_idx < len(cols)):
+                return
+            key = cols[col_idx]
+            row = self._row_data.get(iid)
+            if not row:
+                return
+            if key == "link":
+                self._open_row_link(row)
+            elif key == "search":
+                self._image_search_1688_row(row)
+            elif key == "action":
+                self._delete_rows_from_tree([iid], confirm=True)
+        except Exception:
+            pass
+
+    def _open_row_link(self, row: Dict[str, Any]) -> None:
+        link = str(row.get("商品链接") or row.get("TikTok链接") or "").strip()
+        if not link:
+            messagebox.showinfo("没有链接", "这条商品没有可打开的 FastMoss / 商品链接。", parent=self)
+            return
+        self._open_url(link)
+        self.log(f"已打开商品链接：{link[:80]}", "ok")
+
+    def _image_search_1688_row(self, row: Dict[str, Any]) -> None:
+        """结果表：拿主图去 1688 以图搜款。"""
+        img = str(row.get("主图") or "").strip()
+        if not img:
+            messagebox.showinfo("没有主图", "这条商品没有主图，无法以图搜款；登录后重跑可补全。", parent=self)
+            return
+        self._open_1688_by_image(img)
+
+    def _image_search_latest(self) -> None:
+        """类目行「以图搜款」：取本机商品库最近一条有主图的商品去 1688 图搜。"""
+        row: Dict[str, Any] = {}
+        for p in self.PRODUCT_PLATFORMS:
+            for r in selection_store.latest_rows(p, limit=30):
+                if str(r.get("主图") or "").strip():
+                    row = r
+                    break
+            if row:
+                break
+        if not row:
+            messagebox.showinfo("没有主图", "本机商品库还没有带主图的商品；先跑一轮选品再以图搜款。", parent=self)
+            return
+        self._image_search_1688_row(row)
+
+    def _delete_rows_from_tree(self, iids: List[str], confirm: bool = True) -> None:
+        rows = [self._row_data.get(i) for i in iids]
+        rows = [r for r in rows if r]
+        if not rows:
+            messagebox.showinfo("先选商品", "先勾选或点选要删的商品行。", parent=self)
+            return
+        if confirm:
+            if not messagebox.askyesno("删除商品",
+                                       f"确定从本机商品库删除选中的 {len(rows)} 条商品？\n"
+                                       "（含观测历史，删除后不可恢复）", parent=self):
+                return
+        items = [(str(r.get("_platform_key") or self._row_platform(r) or ""),
+                  str(r.get("_key") or "")) for r in rows]
+        try:
+            n = selection_store.delete_products(items)
+            self.log(f"已从商品库删除 {n} 个商品。", "ok")
+        except Exception as exc:
+            messagebox.showwarning("删除失败", str(exc), parent=self)
+            return
+        # 局部刷新当前结果表，不整页重载
+        self._refresh_tree()
+
+    def _toggle_sort(self, key: str) -> None:
+        state = getattr(self, "_sort_state", {"col": "", "desc": True})
+        if state.get("col") == key:
+            desc = not bool(state.get("desc"))
+        else:
+            # 名次/标题默认正序，销量/佣金/AI 默认从高到低。
+            desc = key not in ("rank", "title", "state", "advice")
+        self._sort_state = {"col": key, "desc": desc}
+        self._refresh_tree()
+
+    def _rows_for_display(self) -> List[Dict[str, Any]]:
+        rows = list(self._all_rows)
+        state = getattr(self, "_sort_state", {}) or {}
+        key = str(state.get("col") or "")
+        if not key:
+            return rows
+        desc = bool(state.get("desc"))
+        numeric = key in ("rank", "price", "gmv", "sold", "pop", "creators",
+                          "shipping", "commission", "sales", "delta", "ai")
+        if key in ("link", "search", "action"):
+            return rows
+        advice_order = {"建议跟": 0, "小量试": 1, "观察": 2, "先补详情": 3, "放弃": 4}
+        field = {
+            "rank": "排名", "title": "标题",
+            "gmv": "总GMV", "sold": "总销量", "pop": "人气指标",
+            "creators": "关联达人", "logistics": "物流类型",
+            "price": "售价下限", "shipping": "运费", "commission": "佣金比例",
+            "sales": "近7天销量", "delta": "近7天销量增量",
+            "ai": "AI分", "advice": "跟品建议", "state": "更新状态",
+        }.get(key, "排名")
+
+        blanks: List[Dict[str, Any]] = []
+        valid: List[tuple] = []
+        for row in rows:
+            raw = row.get(field)
+            if raw in ("", None, "--", "-"):
+                blanks.append(row)
+                continue
+            if key == "advice":
+                val = advice_order.get(str(raw), 9)
+            elif numeric:
+                val = selection_data.num(raw)
+            else:
+                val = str(raw).lower()
+            valid.append((val, row))
+        valid.sort(key=lambda x: x[0], reverse=desc)
+        return [r for _, r in valid] + blanks
+
+    def _update_sort_arrows(self) -> None:
+        state = getattr(self, "_sort_state", {}) or {}
+        active = str(state.get("col") or "")
+        desc = bool(state.get("desc"))
+        for key, base in getattr(self, "_col_titles", {}).items():
+            suffix = ""
+            if key == active:
+                suffix = " ▼" if desc else " ▲"
+            self.tree.heading(key, text=base + suffix)
+
+    def _update_empty(self) -> None:
+        try:
+            visible = len(self._row_data)
+            total = len(self._all_rows)
+            if visible:
+                self.empty_label.place_forget()
+            else:
+                filtering = bool((getattr(self, "search_var", None) and self.search_var.get().strip())
+                                 or (getattr(self, "only_actionable_var", None) and self.only_actionable_var.get()))
+                if total and filtering:
+                    self.empty_label.configure(text="没有匹配的商品\n换个关键字，或取消“只看建议跟/小量试”")
+                elif total == 0:
+                    self.empty_label.configure(text="还没有数据\n点上方“开始选品”后，结果会一条条出现")
+                else:
+                    self.empty_label.configure(text="没有可显示的结果")
+                self.empty_label.place(relx=0.5, rely=0.56, anchor="center")
+            if total:
+                filtering = bool((getattr(self, "search_var", None) and self.search_var.get().strip())
+                                 or (getattr(self, "only_actionable_var", None) and self.only_actionable_var.get()))
+                if filtering:
+                    self.result_count.configure(text=f"显示 {visible} / 共 {total} 条")
+                else:
+                    self.result_count.configure(text=f"共 {total} 条")
+            else:
+                self.result_count.configure(text="0 条")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _fmt(v: Any) -> str:
+        try:
+            n = float(v)
+            if n >= 10000:
+                return f"{n/10000:.1f}万"
+            return f"{int(n)}"
+        except Exception:
+            return str(v or "")
+
+    @staticmethod
+    def _margin_text(v: Any) -> str:
+        """估算净利率：空值/不可估显示 —，小数按百分比展示。"""
+        if v in ("", None, "--", "-"):
+            return "—"
+        try:
+            return f"{float(v) * 100:.1f}%"
+        except Exception:
+            return "—"
+
+    @staticmethod
+    def _delta(v: Any) -> str:
+        try:
+            n = int(float(v))
+        except Exception:
+            return ""
+        if n > 0:
+            return f"+{n}"
+        return str(n)
+
+    def _open_row(self, _event=None) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            return
+        row = self._row_data.get(sel[0]) or {}
+        self._open_product_detail(row)
+
+    # ------------------------------------------------------------ 多选 / 诊断 / 趋势 / 大图
+    def _selected_rows(self) -> List[Dict[str, Any]]:
+        rows = []
+        for iid in self.tree.selection():
+            row = self._row_data.get(iid)
+            if row:
+                rows.append(row)
+        return rows
+
+    def _select_all(self) -> None:
+        """选中结果表里当前可见的全部行，配合批量操作使用。"""
+        try:
+            children = self.tree.get_children()
+            if children:
+                self.tree.selection_set(children)
+        except Exception:
+            pass
+
+    def _row_platform(self, row: Dict[str, Any]) -> str:
+        text = str(row.get("平台") or "").lower()
+        if "fastmoss" in text or text == "fastmoss":
+            return "fastmoss"
+        if "郑和" in text or "zhenghe" in text:
+            return "zhenghe"
+        if "飞瓜" in text or "feigua" in text:
+            return "feigua"
+        return self.current_platform
+
+    def _on_tree_menu(self, event) -> None:
+        try:
+            iid = self.tree.identify_row(event.y)
+            if iid and iid not in self.tree.selection():
+                self.tree.selection_set(iid)
+            if iid:
+                self.tree.focus(iid)
+            menu = tk.Menu(self, tearoff=0)
+            menu.add_command(label="商品详情", command=self._open_row)
+            menu.add_command(label="看大图", command=self._show_large_image)
+            menu.add_command(label="复制主图", command=self._copy_main_image)
+            menu.add_command(label="行内诊断", command=self._diagnose_selected)
+            menu.add_command(label="跨轮趋势", command=self._show_trend)
+            menu.add_separator()
+            menu.add_command(label="结果回填", command=self._show_outcome_dialog)
+            menu.add_command(label="结果台账", command=self._show_outcomes)
+            menu.add_separator()
+            menu.add_command(label="加入跟品清单", command=self._batch_add_watch)
+            menu.add_command(label="复制链接", command=self._batch_copy_links)
+            menu.add_command(label="导出选中", command=self._batch_export_selected)
+            menu.tk_popup(event.x_root, event.y_root)
+        except Exception:
+            pass
+
+    def _batch_menu(self) -> None:
+        if not self._selected_rows():
+            messagebox.showinfo("先选商品", "在结果表里按住 Ctrl/Shift 多选商品，再点批量操作。", parent=self)
+            return
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="导出选中", command=self._batch_export_selected)
+        menu.add_command(label="复制商品链接", command=self._batch_copy_links)
+        menu.add_command(label="加入跟品清单", command=self._batch_add_watch)
+        menu.add_separator()
+        menu.add_command(label="结果回填", command=self._show_outcome_dialog)
+        menu.add_command(label="结果台账", command=self._show_outcomes)
+        menu.add_separator()
+        menu.add_command(label="行内诊断", command=self._diagnose_selected)
+        menu.add_command(label="跨轮趋势", command=self._show_trend)
+        menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+
+    def _diagnose_selected(self) -> None:
+        rows = self._selected_rows()
+        if not rows:
+            return
+        messages = []
+        for row in rows[:8]:
+            parts = []
+            for field, label in (("售价下限", "售价"), ("近7天销量", "近7天销量"),
+                                 ("佣金比例", "佣金"), ("商品链接", "商品链接"),
+                                 ("主图", "主图")):
+                if str(row.get(field) or "").strip() in ("", "0", "0.0"):
+                    parts.append(f"缺{label}")
+            if not str(row.get("商品简介") or "").strip():
+                parts.append("未取到简介")
+            if str(row.get("采集方式") or "") == "榜单行":
+                parts.append("只采榜单行")
+            if str(row.get("风险提示") or "").strip():
+                parts.append(str(row.get("风险提示"))[:80])
+            if not parts:
+                parts.append("字段齐全，可直接进详情复核")
+            messages.append(f"第 {row.get('排名') or '?'} 名 · {str(row.get('标题') or '')[:30]}\n"
+                            + "；".join(parts))
+        text = "\n\n".join(messages)
+        if len(rows) > 8:
+            text += f"\n\n……另有 {len(rows) - 8} 条，先导出后逐条看。"
+        messagebox.showinfo("行内诊断", text, parent=self)
+
+    def _show_trend(self) -> None:
+        rows = self._selected_rows()
+        if not rows:
+            return
+        row = rows[0]
+        platform = self._row_platform(row)
+        key = selection_store.product_key(platform, row)
+        history = selection_store.trend(platform, key, limit=40)
+        win = tk.Toplevel(self)
+        win.title("跨轮趋势 · " + str(row.get("标题") or "")[:36])
+        win.geometry("760x470")
+        win.configure(bg=C["bg"])
+        tk.Label(win, text=f"同一商品（{key}）共 {len(history)} 次观测；数据来自本机持续更新库。",
+                 bg=C["bg"], fg=C["sub"], font=_font(9), anchor="w").pack(
+            fill="x", padx=14, pady=(10, 4))
+        canvas = tk.Canvas(win, bg=C["panel"], height=230, highlightthickness=1,
+                           highlightbackground=C["line"])
+        canvas.pack(fill="x", padx=14, pady=(0, 8))
+        if not history:
+            canvas.create_text(380, 110, text="还没有历史观测；同一商品至少跑两次后生成趋势。",
+                               fill="#98A2B3", font=_font(10))
+        else:
+            sales = [selection_data.num(x.get("近7天销量")) for x in history]
+            ranks = [selection_data.num(x.get("排名")) for x in history]
+            max_sales = max(sales + [1])
+            min_rank, max_rank = min(ranks + [1]), max(ranks + [1])
+            w, h, pad = 700, 200, 24
+            def pt(i, val, top, scale):
+                x = pad + (w - pad * 2) * (i / max(1, len(history) - 1))
+                y = h - pad - (h - pad * 2) * (val / scale if scale else 0)
+                return x, y
+            canvas.create_line(pad, h - pad, w - pad, h - pad, fill="#D0D5DD")
+            canvas.create_text(pad, 10, text=f"近7天销量（最高 {max_sales:.0f}）",
+                               anchor="w", fill="#2563EB", font=_font(8))
+            pts = [pt(i, sales[i], 0, max_sales) for i in range(len(sales))]
+            if len(pts) > 1:
+                canvas.create_line(*[c for p in pts for c in p], fill="#2563EB", width=2, smooth=True)
+            for i, (x, y) in enumerate(pts):
+                canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#2563EB", outline="")
+                if i in (0, len(pts) - 1):
+                    canvas.create_text(x, y - 10, text=f"{sales[i]:.0f}", fill="#1D4ED8",
+                                       font=_font(8), anchor="s")
+            # 名次曲线
+            rank_pts = []
+            for i, rv in enumerate(ranks):
+                x = pad + (w - pad * 2) * (i / max(1, len(history) - 1))
+                y = 30 + (h - 60) * ((rv - min_rank) / max(1, max_rank - min_rank))
+                rank_pts.append((x, y))
+            if len(rank_pts) > 1:
+                canvas.create_line(*[c for p in rank_pts for c in p], fill="#F59E0B", width=1, dash=(3, 3))
+            canvas.create_text(w - pad, 10, text="名次（越小越靠前）", anchor="e",
+                               fill="#B45309", font=_font(8))
+        text = tk.Text(win, bg=C["panel"], fg=C["sub"], font=("Consolas", 9), height=10,
+                       relief="flat", highlightthickness=1, highlightbackground=C["line"])
+        text.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        for x in history:
+            text.insert("end", f"{str(x.get('observed_at') or '')[:16]}  "
+                               f"排名 {x.get('排名') or '-'}  "
+                               f"近7天销量 {self._fmt(x.get('近7天销量'))}  "
+                               f"售价 {self._fmt(x.get('售价下限'))}  "
+                               f"状态 {x.get('更新状态') or '-'}\n")
+        text.configure(state="disabled")
+
+    def _show_large_image(self) -> None:
+        rows = self._selected_rows()
+        if not rows:
+            return
+        row = rows[0]
+        path = str(row.get("主图") or "").strip()
+        if not path:
+            messagebox.showinfo("没有主图", "这条商品没有采到主图；登录后重跑可补全。", parent=self)
+            return
+        win = tk.Toplevel(self)
+        win.title("商品大图 · " + str(row.get("标题") or "")[:40])
+        win.geometry("760x680")
+        win.configure(bg=C["panel"])
+        label = tk.Label(win, text="加载中…", bg=C["panel"], fg=C["text"], font=_font(10))
+        label.pack(fill="both", expand=True, padx=12, pady=12)
+
+        def work() -> None:
+            try:
+                from PIL import Image, ImageTk
+                import io
+                import urllib.request as _ur
+                if path.lower().startswith("http"):
+                    req = _ur.Request(path, headers={"User-Agent": "Mozilla/5.0",
+                                                     "Referer": "https://www.fastmoss.com/"})
+                    with _ur.urlopen(req, timeout=15) as resp:
+                        data = resp.read(8 * 1024 * 1024)
+                    im = Image.open(io.BytesIO(data)).convert("RGB")
+                else:
+                    im = Image.open(path).convert("RGB")
+                max_w, max_h = 720, 600
+                im.thumbnail((max_w, max_h))
+                photo = ImageTk.PhotoImage(im)
+                def apply() -> None:
+                    win._large_photo = photo  # type: ignore[attr-defined]
+                    label.configure(image=photo, text="")
+                win.after(0, apply)
+            except Exception as exc:
+                win.after(0, lambda e=exc: label.configure(text=f"大图加载失败：{e}"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _batch_add_watch(self) -> None:
+        rows = self._selected_rows()
+        if not rows:
+            return
+        ok = 0
+        for row in rows:
+            try:
+                selection_store.add_watch(self._row_platform(row), row)
+                ok += 1
+            except Exception:
+                pass
+        self.log(f"已加入跟品清单 {ok} 个商品；点运行区“跟品清单”查看。", "ok")
+        messagebox.showinfo("跟品清单", f"已加入 {ok} 个商品。", parent=self)
+
+    def _copy_main_image(self) -> None:
+        """把选中商品的主图复制到系统剪贴板，便于直接到 1688 以图搜款。"""
+        rows = self._selected_rows()
+        if not rows:
+            return
+        row = rows[0]
+        path = str(row.get("主图") or "").strip()
+        if not path:
+            messagebox.showinfo("没有主图", "这条商品没有采到主图；登录后重跑可补全。", parent=self)
+            return
+        self.log("正在复制主图…", "sub")
+
+        def work() -> None:
+            try:
+                import io
+                import urllib.request as _ur
+                from PIL import Image
+                if path.lower().startswith("http"):
+                    req = _ur.Request(path, headers={"User-Agent": "Mozilla/5.0",
+                                                     "Referer": "https://www.fastmoss.com/"})
+                    with _ur.urlopen(req, timeout=15) as resp:
+                        data = resp.read(8 * 1024 * 1024)
+                    im = Image.open(io.BytesIO(data)).convert("RGB")
+                else:
+                    im = Image.open(path).convert("RGB")
+                self._set_image_clipboard(im)
+                self.after(0, lambda: self.log("主图已复制到剪贴板，可直接去 1688 以图搜款。", "ok"))
+            except Exception as exc:
+                self.after(0, lambda: messagebox.showwarning("复制主图失败", str(exc), parent=self))
+
+        threading.Thread(target=work, daemon=True, name="copy-main-image").start()
+
+    @staticmethod
+    def _set_image_clipboard(im) -> None:
+        """用 CF_DIB 把 PIL 图片写入 Windows 系统剪贴板。"""
+        import io
+        import win32clipboard
+        im = im.convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, "BMP")
+        dib = buf.getvalue()[14:]  # 去掉 BMP 文件头，保留 DIB 位图信息+像素
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardData(win32clipboard.CF_DIB, dib)
+        finally:
+            win32clipboard.CloseClipboard()
+
+    def _batch_copy_links(self) -> None:
+        rows = self._selected_rows()
+        links = []
+        for row in rows:
+            link = str(row.get("TikTok链接") or row.get("商品链接") or "").strip()
+            if link:
+                links.append(link)
+        if not links:
+            messagebox.showinfo("没有链接", "选中的商品没有可复制的链接。", parent=self)
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(links))
+            self.log(f"已复制 {len(links)} 条商品链接。", "ok")
+        except Exception as exc:
+            messagebox.showwarning("复制失败", str(exc), parent=self)
+
+    def _refresh_calibration_label(self) -> None:
+        if not hasattr(self, "calib_var"):
+            return
+        try:
+            stat = selection_store.outcome_stats(self.current_platform)
+            info = selection_calibration.model_info(self.current_platform)
+            if info.get("exists"):
+                self.calib_var.set(
+                    "结果 {} 条 · 已校准 {} 条 · AUC {:.2f}".format(
+                        stat.get("n", 0), int(info.get("n") or 0),
+                        float(info.get("auc") or 0.0)))
+            else:
+                left = max(0, selection_calibration.MIN_SAMPLES - int(stat.get("n", 0)))
+                if left:
+                    self.calib_var.set(
+                        f"结果 {stat.get('n', 0)} 条 · 还差 {left} 条可校准")
+                else:
+                    self.calib_var.set(
+                        f"结果 {stat.get('n', 0)} 条 · 样本够，可点 AI校准")
+        except Exception:
+            self.calib_var.set("结果台账待初始化")
+
+    def _show_outcome_dialog(self) -> None:
+        rows = self._selected_rows()
+        if not rows:
+            messagebox.showinfo("先选商品", "在结果表里选一个商品，再回填它的真实结果。", parent=self)
+            return
+        row = rows[0]
+        platform = self._row_platform(row)
+        key = selection_store.product_key(platform, row)
+        existing = selection_store.get_outcome(platform, key) or {}
+
+        win = tk.Toplevel(self)
+        win.title("结果回填 · " + str(row.get("标题") or "未命名商品")[:36])
+        win.geometry("620x520")
+        win.minsize(560, 480)
+        win.configure(bg=C["bg"])
+        try:
+            win.transient(self)
+            win.grab_set()
+        except Exception:
+            pass
+
+        head = tk.Frame(win, bg=C["panel"], highlightthickness=1,
+                        highlightbackground=C["line"])
+        head.pack(fill="x", padx=16, pady=(14, 8))
+        tk.Label(head, text=str(row.get("标题") or "未命名商品"), bg=C["panel"],
+                 fg=C["text"], font=_font(12, "bold"), anchor="w", justify="left",
+                 wraplength=560).pack(fill="x", padx=14, pady=(10, 2))
+        tk.Label(head, text=f"平台 {platform} · 商品ID {row.get('商品ID') or '-'} · "
+                            "结果只存本机，用于校准 AI 分",
+                 bg=C["panel"], fg=C["sub"], font=_font(8), anchor="w").pack(
+            fill="x", padx=14, pady=(0, 10))
+
+        form = tk.Frame(win, bg=C["panel"], highlightthickness=1,
+                        highlightbackground=C["line"])
+        form.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        form.columnconfigure(1, weight=1)
+
+        def val_text(v: Any) -> str:
+            if v in (None, "", "None"):
+                return ""
+            try:
+                return f"{float(v):g}"
+            except Exception:
+                return str(v)
+
+        advice = str(row.get("跟品建议") or "")
+        default_label = existing.get("label") or (
+            "值得跟" if advice in ("建议跟", "小量试") else
+            "放弃" if advice == "放弃" else "一般")
+        label_var = tk.StringVar(value=str(default_label))
+        sales7_var = tk.StringVar(value=val_text(existing.get("sales7") or row.get("近7天销量")))
+        sales14_var = tk.StringVar(value=val_text(existing.get("sales14")))
+        sales30_var = tk.StringVar(value=val_text(existing.get("sales30")))
+        gmv30_var = tk.StringVar(value=val_text(existing.get("gmv30")))
+        profit_var = tk.StringVar(value=val_text(existing.get("profit")))
+        return_var = tk.StringVar(value=val_text(existing.get("return_rate")))
+        note_var = tk.StringVar(value=str(existing.get("note") or ""))
+
+        def add_row(r: int, label: str, widget: tk.Widget, hint: str = "") -> None:
+            tk.Label(form, text=label, bg=C["panel"], fg=C["sub"],
+                     font=_font(9), anchor="e").grid(row=r, column=0, sticky="e",
+                                                     padx=(14, 8), pady=6)
+            widget.grid(row=r, column=1, sticky="ew", padx=(0, 8), pady=6)
+            if hint:
+                tk.Label(form, text=hint, bg=C["panel"], fg=C["sub"],
+                         font=_font(7), anchor="w").grid(row=r, column=2, sticky="w",
+                                                         padx=(0, 12), pady=6)
+
+        combo = ttk.Combobox(form, textvariable=label_var, state="readonly",
+                             values=("值得跟", "一般", "亏损", "放弃"))
+        add_row(0, "结果标签", combo, "值得跟=成功样本")
+        for r, (label, var, hint) in enumerate((
+            ("7天销量", sales7_var, "可留空"),
+            ("14天销量", sales14_var, "可留空"),
+            ("30天销量", sales30_var, "真实出单更准"),
+            ("30天GMV", gmv30_var, "RM"),
+            ("实际利润", profit_var, "RM，可填负数"),
+            ("退货率", return_var, "%"),
+        ), 1):
+            e = tk.Entry(form, textvariable=var, bg=C["panel2"], fg=C["text"],
+                         relief="flat", font=_font(9), insertbackground="#101828",
+                         highlightthickness=1, highlightbackground=C["line"],
+                         highlightcolor="#2563EB")
+            add_row(r, label, e, hint)
+        note = tk.Entry(form, textvariable=note_var, bg=C["panel2"], fg=C["text"],
+                        relief="flat", font=_font(9), insertbackground="#101828",
+                        highlightthickness=1, highlightbackground=C["line"],
+                        highlightcolor="#2563EB")
+        add_row(7, "备注", note, "例如：出单 12 件 / 亏在运费")
+
+        tk.Label(win, text="至少回填 20 条、成功/失败各 6 条，AI校准才生效；"
+                           "样本越多，模型权重越高，最高只占 40%。",
+                 bg=C["bg"], fg=C["sub"], font=_font(8), anchor="w",
+                 justify="left", wraplength=580).pack(fill="x", padx=18, pady=(0, 4))
+
+        foot = tk.Frame(win, bg=C["bg"])
+        foot.pack(fill="x", padx=16, pady=(0, 12))
+        tk.Button(foot, text="取消", command=win.destroy, bd=0, bg=C["panel"],
+                  fg=C["sub"], activebackground=C["hover"], font=_font(9),
+                  padx=16, pady=7, cursor="hand2").pack(side="right")
+        save_btn = tk.Button(foot, text="保存结果", bd=0, bg="#0B1220", fg="#FFFFFF",
+                             activebackground=C["accent2"], font=_font(9, "bold"),
+                             padx=18, pady=7, cursor="hand2")
+        save_btn.pack(side="right", padx=(0, 8))
+
+        def save() -> None:
+            try:
+                s7 = int(float(sales7_var.get().strip() or 0))
+                s14 = int(float(sales14_var.get().strip() or 0))
+                s30 = int(float(sales30_var.get().strip() or 0))
+                g30 = float(gmv30_var.get().strip() or 0)
+                ret = float(return_var.get().strip() or 0)
+                profit_text = profit_var.get().strip()
+                profit_val = float(profit_text) if profit_text else None
+            except Exception:
+                messagebox.showwarning("数字不对", "销量/GMV/利润/退货率请填数字；没有就留空。", parent=win)
+                return
+            label = label_var.get().strip() or "一般"
+            success = selection_calibration.label_success(label, profit_val)
+            metrics = {
+                "sales7": max(0, s7), "sales14": max(0, s14),
+                "sales30": max(0, s30), "gmv30": max(0.0, g30),
+                "profit": float(profit_val or 0.0), "return_rate": max(0.0, ret),
+            }
+            feature_json = json.dumps(selection_calibration.feature_vector(row),
+                                      ensure_ascii=False)
+            rule_score = selection_data.num(row.get("规则分") or row.get("AI分"))
+            try:
+                selection_store.save_outcome(
+                    platform, row, label, success, metrics, note_var.get().strip(),
+                    rule_score, feature_json)
+            except Exception as exc:
+                messagebox.showerror("保存失败", str(exc), parent=win)
+                return
+            row["结果标签"] = label
+            row["实际利润"] = metrics["profit"]
+            self._refresh_calibration_label()
+            self.log(f"已回填结果：{label} · {str(row.get('标题') or '')[:24]}", "ok")
+            win.destroy()
+
+        save_btn.configure(command=save)
+
+    def _show_outcomes(self) -> None:
+        win = tk.Toplevel(self)
+        win.title("真实结果台账")
+        win.geometry("1040x560")
+        win.minsize(860, 440)
+        win.configure(bg=C["bg"])
+        tk.Label(win, text="这里只存你回填过的真实销量/利润；AI校准按当前平台读取。",
+                 bg=C["bg"], fg=C["sub"], font=_font(9), anchor="w").pack(
+            fill="x", padx=16, pady=(12, 6))
+        wrap = tk.Frame(win, bg=C["panel"], highlightthickness=1,
+                        highlightbackground=C["line"])
+        wrap.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        cols = ("time", "platform", "title", "label", "success", "sales30", "profit", "note")
+        tree = ttk.Treeview(wrap, columns=cols, show="headings", height=14)
+        titles = {"time": "记录时间", "platform": "平台", "title": "商品",
+                  "label": "结果", "success": "成功", "sales30": "30天销量",
+                  "profit": "利润", "note": "备注"}
+        widths = {"time": 132, "platform": 68, "title": 300, "label": 62,
+                  "success": 54, "sales30": 76, "profit": 76, "note": 180}
+        for c in cols:
+            tree.heading(c, text=titles[c])
+            tree.column(c, width=widths[c], anchor="w" if c in ("title", "note") else "center")
+        ys = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=ys.set)
+        tree.pack(side="left", fill="both", expand=True)
+        ys.pack(side="right", fill="y")
+        id_map: Dict[str, int] = {}
+
+        def reload() -> None:
+            for iid in tree.get_children():
+                tree.delete(iid)
+            id_map.clear()
+            for r in selection_store.list_outcomes("", limit=2000):
+                iid = tree.insert("", "end", values=(
+                    str(r.get("updated_at") or "")[:16],
+                    selection_data.PLATFORMS.get(str(r.get("platform")), {}).get("name", str(r.get("platform") or "")),
+                    str(r.get("title") or "")[:60],
+                    str(r.get("label") or ""),
+                    "是" if int(r.get("success") or 0) else "否",
+                    r.get("sales30") or 0,
+                    r.get("profit") or 0,
+                    str(r.get("note") or "")[:40],
+                ))
+                id_map[iid] = int(r.get("id") or 0)
+        reload()
+
+        foot = tk.Frame(win, bg=C["bg"])
+        foot.pack(fill="x", padx=16, pady=(0, 12))
+        tk.Button(foot, text="关闭", command=win.destroy, bd=0, bg=C["panel"],
+                  fg=C["sub"], activebackground=C["hover"], font=_font(9),
+                  padx=16, pady=7, cursor="hand2").pack(side="right")
+
+        def export() -> None:
+            try:
+                path = selection_store.export_outcomes("")
+                messagebox.showinfo("已导出", path, parent=win)
+            except Exception as exc:
+                messagebox.showerror("导出失败", str(exc), parent=win)
+
+        def remove() -> None:
+            sel = tree.selection()
+            if not sel:
+                return
+            if not messagebox.askyesno("删除结果", "删除选中的真实结果？校准模型不会自动重训。",
+                                       parent=win):
+                return
+            for iid in sel:
+                oid = id_map.get(iid)
+                if oid:
+                    selection_store.delete_outcome(oid)
+            reload()
+            self._refresh_calibration_label()
+
+        tk.Button(foot, text="导出 CSV", command=export, bd=0, bg="#0B1220",
+                  fg="#FFFFFF", activebackground=C["accent2"], font=_font(9),
+                  padx=16, pady=7, cursor="hand2").pack(side="right", padx=(0, 8))
+        tk.Button(foot, text="删除选中", command=remove, bd=0, bg=C["danger_bg"],
+                  fg=C["err"], activebackground=C["panel2"], font=_font(9),
+                  padx=14, pady=7, cursor="hand2").pack(side="right", padx=(0, 8))
+
+    def _run_calibration(self) -> None:
+        try:
+            report = selection_calibration.train(self.current_platform)
+        except selection_calibration.CalibrationError as exc:
+            messagebox.showwarning("还不能校准", str(exc), parent=self)
+            return
+        except Exception as exc:
+            messagebox.showerror("校准失败", str(exc), parent=self)
+            return
+        # 用新模型重算当前结果表；历史数据不重训，只重算显示分。
+        try:
+            for row in self._all_rows:
+                row.update(selection_data.ai_judge(row))
+            self._refresh_tree()
+        except Exception:
+            pass
+        self._refresh_calibration_label()
+        top = "、".join(f"{x['name']} {x['weight']:+.2f}" for x in report.get("top_features", []))
+        lines = [
+            f"样本：{report['n']} 条（成功 {report['pos']} / 失败 {report['neg']}）",
+            f"AUC：{report['auc']:.2f} · 准确率：{report['accuracy']:.2f}",
+            f"混合权重：规则 {report['rule_weight']:.0%} + 结果模型 {report['model_weight']:.0%}",
+            f"主要特征：{top or '无'}",
+            f"模型文件：{report['model_path']}",
+            "",
+            "样本越多，结果模型权重越高（最高 40%）；20 条只是起步，不要用它替代人工核价。",
+        ]
+        self.log(f"AI校准完成：{report['n']} 条结果，AUC {report['auc']:.2f}", "ok")
+        messagebox.showinfo("AI校准完成", "\n".join(lines), parent=self)
+
+    def _batch_export_selected(self) -> None:
+        rows = self._selected_rows()
+        if not rows:
+            return
+        try:
+            import csv
+            path = selection_data.OUTPUT_DIR / f"选品_选中_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            keys = []
+            for row in rows:
+                for k in row.keys():
+                    if k not in keys:
+                        keys.append(k)
+            with path.open("w", newline="", encoding="utf-8-sig") as f:
+                w = csv.DictWriter(f, fieldnames=keys)
+                w.writeheader()
+                for row in rows:
+                    w.writerow({k: row.get(k, "") for k in keys})
+            self.log(f"已导出选中 {len(rows)} 条：" + str(path), "ok")
+            messagebox.showinfo("已导出", str(path), parent=self)
+        except Exception as exc:
+            messagebox.showerror("导出失败", str(exc), parent=self)
+
+    # ------------------------------------------------------------ 商品详情
+    def _open_product_detail(self, row: Dict[str, Any]) -> None:
+        """双击商品打开完整详情：人气、成交渠道、投流、增长、SKU、简介、TK 入口。"""
+        if not row:
+            return
+        from tkinter import ttk as _ttk
+
+        win = tk.Toplevel(self)
+        win.title("商品详情 · " + str(row.get("标题") or "未命名商品")[:40])
+        win.geometry("1000x800")
+        win.minsize(900, 700)
+        win.configure(bg=C["bg"])
+        try:
+            win.transient(self)
+            win.lift()
+        except Exception:
+            pass
+
+        def money(v: Any) -> str:
+            n = selection_data.num(v)
+            if not n:
+                return "—"
+            return f"RM {n:,.2f}" if n < 100000 else f"RM {n:,.0f}"
+
+        def integer(v: Any) -> str:
+            n = selection_data.num(v)
+            return "—" if not n else f"{int(n):,}"
+
+        def text(v: Any, default: str = "—") -> str:
+            s = str(v or "").strip()
+            return s if s else default
+
+        def card(master, title: str, accent: str = "#0B1220") -> tk.Frame:
+            f = tk.Frame(master, bg=C["panel"], highlightthickness=1,
+                         highlightbackground=C["line"], bd=0)
+            f.pack(fill="x", pady=(0, 10))
+            tk.Frame(f, bg=accent, height=3).pack(fill="x")
+            tk.Label(f, text=title, bg=C["panel"], fg=accent,
+                     font=_font(9, "bold"), anchor="w").pack(fill="x", padx=14, pady=(9, 2))
+            return f
+
+        head = tk.Frame(win, bg=C["panel"], highlightthickness=1,
+                        highlightbackground=C["line"])
+        head.pack(fill="x", padx=16, pady=(14, 8))
+        thumb_box = tk.Frame(head, bg=C["panel2"], width=190, height=190)
+        thumb_box.pack(side="left", padx=14, pady=14)
+        thumb_box.pack_propagate(False)
+        thumb = tk.Label(thumb_box, text="主图\n加载中", bg=C["panel2"], fg=C["sub"],
+                         font=_font(9), justify="center")
+        thumb.pack(fill="both", expand=True)
+
+        right = tk.Frame(head, bg=C["panel"])
+        right.pack(side="left", fill="both", expand=True, padx=(2, 14), pady=12)
+        tk.Label(right, text=text(row.get("标题"), "（标题未识别）"), bg=C["panel"],
+                 fg=C["text"], font=_font(14, "bold"), anchor="w", justify="left",
+                 wraplength=700).pack(fill="x")
+        meta = (f"{text(row.get('店铺'))} · {text(row.get('类目'))} · "
+                f"{text(row.get('国家/地区'))} · {text(row.get('榜单'))}")
+        tk.Label(right, text=meta, bg=C["panel"], fg=C["sub"], font=_font(9),
+                 anchor="w", justify="left", wraplength=700).pack(fill="x", pady=(5, 8))
+        price_line = tk.Frame(right, bg=C["panel"])
+        price_line.pack(fill="x", pady=(0, 8))
+        tk.Label(price_line, text=money(row.get("售价下限")), bg=C["panel"],
+                 fg=C["err"], font=_font(18, "bold")).pack(side="left")
+        if selection_data.num(row.get("售价上限")) > selection_data.num(row.get("售价下限")):
+            tk.Label(price_line, text="– " + money(row.get("售价上限")), bg=C["panel"],
+                     fg=C["err"], font=_font(12, "bold")).pack(side="left", padx=5)
+        tk.Label(price_line, text=f"排名 {integer(row.get('排名'))}", bg=C["hover"],
+                 fg=C["accent"], font=_font(8, "bold"), padx=8, pady=3).pack(side="left", padx=12)
+
+        btns = tk.Frame(right, bg=C["panel"])
+        btns.pack(fill="x", pady=(2, 0))
+        tk_url = str(row.get("TikTok链接") or row.get("商品链接") or "")
+
+        def open_tk() -> None:
+            if tk_url:
+                self._open_url(tk_url)
+            else:
+                messagebox.showinfo("没有链接", "这条商品没有可打开的 TikTok / 商品链接。", parent=win)
+
+        tk.Button(btns, text="打开 TikTok 商品主页", command=open_tk,
+                  bg="#0B1220", fg="#FFFFFF", activebackground=C["accent2"],
+                  activeforeground="#FFFFFF", bd=0, font=_font(9), padx=12, pady=6,
+                  cursor="hand2").pack(side="left", padx=(0, 8))
+        tk.Button(btns, text="投流分析", command=lambda: self._open_ad_analysis(row, win),
+                  bg=C["hover"], fg=C["accent"], activebackground=C["hover"],
+                  activeforeground=C["accent"], bd=0, font=_font(9), padx=12, pady=6,
+                  cursor="hand2").pack(side="left", padx=(0, 8))
+        tk.Button(btns, text="抓评论", command=lambda: self._detail_fetch_comments(row, win),
+                  bg=C["panel2"], fg=C["ok"], activebackground=C["panel2"],
+                  activeforeground=C["ok"], bd=0, font=_font(9), padx=12, pady=6,
+                  cursor="hand2").pack(side="left")
+
+        # 主图异步加载，不阻塞窗口
+        def load_img() -> None:
+            path = str(row.get("主图") or "").strip()
+            if not path:
+                return
+            try:
+                from PIL import Image, ImageTk
+                import io
+                import urllib.request as _ur
+                if path.lower().startswith("http"):
+                    req = _ur.Request(path, headers={"User-Agent": "Mozilla/5.0",
+                                                     "Referer": "https://www.fastmoss.com/"})
+                    with _ur.urlopen(req, timeout=12) as resp:
+                        data = resp.read(8 * 1024 * 1024)
+                    im = Image.open(io.BytesIO(data)).convert("RGB")
+                else:
+                    im = Image.open(path).convert("RGB")
+                im.thumbnail((178, 178))
+                photo = ImageTk.PhotoImage(im)
+                win._detail_photo = photo  # type: ignore[attr-defined]
+                win.after(0, lambda: thumb.configure(image=photo, text=""))
+            except Exception:
+                win.after(0, lambda: thumb.configure(text="主图\n暂不可用"))
+
+        if str(row.get("主图") or "").strip():
+            threading.Thread(target=load_img, daemon=True).start()
+
+        body = tk.Frame(win, bg=C["bg"])
+        body.pack(fill="both", expand=True, padx=16, pady=(0, 10))
+        left = tk.Frame(body, bg=C["bg"])
+        left.pack(side="left", fill="both", expand=True, padx=(0, 8))
+        right_col = tk.Frame(body, bg=C["bg"], width=360)
+        right_col.pack(side="right", fill="y")
+        right_col.pack_propagate(False)
+
+        # 人气 / 销量 / GMV
+        kf = card(left, "核心指标 · 详情页实际值", "#2563EB")
+        grid = tk.Frame(kf, bg=C["panel"])
+        grid.pack(fill="x", padx=10, pady=(0, 10))
+        # 估算利润：历史库无此字段时显示 —，不臆造。
+        _margin_v = row.get("估算净利率")
+        _margin_txt = (f"{selection_data.num(_margin_v) * 100:.1f}%"
+                       if _margin_v not in ("", None) else "—")
+        _profit_v = row.get("估算单件净利")
+        _profit_txt = money(_profit_v) if _profit_v not in ("", None) else "—"
+        items = (
+            ("人气指标", text(row.get("人气指标")), "详情页返回的热度/人气"),
+            ("总销量", integer(row.get("总销量")), "累计"),
+            ("总 GMV", money(row.get("总GMV") or row.get("总销售额")), "累计成交"),
+            ("近 7 天销量", integer(row.get("近7天销量")), "榜单/详情 7 天口径"),
+            ("近 7 天销售额", money(row.get("近7天销售额")), "7 天成交"),
+            ("带货达人", integer(row.get("关联达人")), "关联达人数"),
+            ("带货视频", integer(row.get("视频数")), "视频数量"),
+            ("评论数", integer(row.get("评论数")), "商品评论"),
+            ("SKU", integer(row.get("SKU数")), "规格数量"),
+            ("评分", text(row.get("评分")), "商品评分"),
+            ("上架时间", text(row.get("上架时间")), "预估/详情"),
+            ("佣金率", text(row.get("佣金比例")), "达人佣金"),
+            ("估算净利率", _margin_txt, "成本率假设·非真实采购价"),
+            ("估算单件净利", _profit_txt, "MYR/单·估算"),
+        )
+        for i, (label, value, note) in enumerate(items):
+            cell = tk.Frame(grid, bg=C["panel2"], highlightthickness=1,
+                            highlightbackground=C["line"])
+            cell.grid(row=i // 3, column=i % 3, sticky="nsew", padx=4, pady=4)
+            grid.grid_columnconfigure(i % 3, weight=1)
+            tk.Label(cell, text=label, bg=C["panel2"], fg=C["sub"], font=_font(8),
+                     anchor="w").pack(fill="x", padx=10, pady=(8, 0))
+            tk.Label(cell, text=value, bg=C["panel2"], fg=C["text"],
+                     font=_font(13, "bold"), anchor="w").pack(fill="x", padx=10)
+            tk.Label(cell, text=note, bg=C["panel2"], fg=C["sub"], font=_font(7),
+                     anchor="w").pack(fill="x", padx=10, pady=(0, 7))
+
+        # 成交渠道
+        ch = card(left, "成交渠道占比 · 商品卡 / 店铺自营 / 达人分销", "#3E5C9E")
+        shares = (
+            ("商品卡", selection_data.num(row.get("商品卡占比")), "#2563EB"),
+            ("店铺自营", selection_data.num(row.get("店铺自营占比")), "#3E5C9E"),
+            ("达人分销", selection_data.num(row.get("达人分销占比")), "#F59E0B"),
+        )
+        total_share = sum(v for _, v, _ in shares)
+        if str(row.get("成交占比可信")) == "0" or total_share <= 0:
+            tk.Label(ch, text="FastMoss 当前返回的是占位图/未返回，未采信；不编造比例。",
+                     bg=C["panel"], fg=C["warn"], font=_font(9), anchor="w",
+                     wraplength=520, justify="left").pack(fill="x", padx=14, pady=(0, 12))
+        else:
+            for name, val, color in shares:
+                rowf = tk.Frame(ch, bg=C["panel"])
+                rowf.pack(fill="x", padx=14, pady=4)
+                tk.Label(rowf, text=name, bg=C["panel"], fg=C["sub"], font=_font(9),
+                         width=8, anchor="w").pack(side="left")
+                track = tk.Frame(rowf, bg=C["panel2"], height=10)
+                track.pack(side="left", fill="x", expand=True, padx=8)
+                fill = tk.Frame(track, bg=color, height=10)
+                fill.place(relx=0, rely=0, relwidth=max(0.0, min(1.0, val / 100.0)),
+                           relheight=1)
+                tk.Label(rowf, text=f"{val:.1f}%", bg=C["panel"], fg=C["text"],
+                         font=_font(9, "bold"), width=7, anchor="e").pack(side="right")
+            tk.Label(ch, text="说明：占比只按详情页真实返回值展示；可信标记为 0 时不采信。",
+                     bg=C["panel"], fg=C["sub"], font=_font(8), anchor="w").pack(
+                fill="x", padx=14, pady=(2, 10))
+
+        # 投流
+        ad = card(left, "投流分析", "#0891B2")
+        ad_items = (
+            ("广告流量占比", (f"{selection_data.num(row.get('广告流量占比')):.1f}%"
+                             if selection_data.num(row.get("广告流量占比")) else "—")),
+            ("广告消耗", text(row.get("广告消耗"))),
+            ("广告 ROI", text(row.get("广告ROI"))),
+            ("广告曝光", text(row.get("广告曝光"))),
+        )
+        adrow = tk.Frame(ad, bg=C["panel"])
+        adrow.pack(fill="x", padx=12, pady=(0, 8))
+        for label, value in ad_items:
+            box = tk.Frame(adrow, bg=C["panel2"])
+            box.pack(side="left", fill="x", expand=True, padx=3)
+            tk.Label(box, text=label, bg=C["panel2"], fg=C["sub"], font=_font(8)).pack(pady=(6, 0))
+            tk.Label(box, text=value, bg=C["panel2"], fg=C["text"],
+                     font=_font(11, "bold")).pack(pady=(0, 6))
+        tk.Label(ad, text="勾选「同时采投流分析」后，流水线会额外打开投流页签；没有返回就留空。",
+                 bg=C["panel"], fg=C["sub"], font=_font(8), anchor="w",
+                 wraplength=520, justify="left").pack(fill="x", padx=14, pady=(0, 10))
+
+        # 增长 & 价格
+        gcard = card(left, "增长与价格趋势", "#059669")
+        total_sales = selection_data.num(row.get("总销量"))
+        s7 = selection_data.num(row.get("近7天销量"))
+        if total_sales and s7:
+            ratio = s7 / total_sales
+            if ratio >= 0.15:
+                growth = f"增长很快：近 7 天销量占总销量 {ratio:.1%}，处于放量期。"
+            elif ratio >= 0.03:
+                growth = f"稳定增长：近 7 天销量占总销量 {ratio:.1%}，节奏正常。"
+            else:
+                growth = f"增长偏慢：近 7 天销量只占总销量 {ratio:.1%}，更像长尾款。"
+        else:
+            growth = "数据不足：缺少 7 天销量或总销量，不能判断稳定性（不编造）。"
+        delta = selection_data.num(row.get("总销量增量"))
+        if delta:
+            growth += f" 最近一次采集总销量增量 {int(delta):+,}。"
+        tk.Label(gcard, text=growth, bg=C["panel"], fg=C["sub"], font=_font(9),
+                 anchor="w", justify="left", wraplength=530).pack(fill="x", padx=14, pady=(0, 6))
+        pmin, pmax = selection_data.num(row.get("售价下限")), selection_data.num(row.get("售价上限"))
+        prev = selection_data.num(row.get("上次售价下限"))
+        change = selection_data.num(row.get("售价变化"))
+        if prev and pmin:
+            trend = f"上次 {money(prev)} → 本次 {money(pmin)}，变化 {change:+.2f}。"
+        elif pmin:
+            trend = "这是首次采集，暂无历史价；同一商品第二次采集后自动生成价格趋势。"
+        else:
+            trend = "没有返回价格，无法判断趋势。"
+        tk.Label(gcard, text="价格趋势：" + trend, bg=C["panel"], fg=C["sub"],
+                 font=_font(9), anchor="w", justify="left", wraplength=530).pack(
+            fill="x", padx=14, pady=(0, 10))
+
+        # 右侧：简介 / 评论 / 风险
+        intro = card(right_col, "商品简介 / SKU", "#0F766E")
+        tk.Label(intro, text=text(row.get("商品简介"), "详情页没有返回商品简介。"),
+                 bg=C["panel"], fg=C["sub"], font=_font(9), anchor="w",
+                 justify="left", wraplength=320).pack(fill="x", padx=12, pady=(0, 4))
+        tk.Label(intro, text=f"SKU 数量：{integer(row.get('SKU数'))}　库存：{text(row.get('库存'))}",
+                 bg=C["panel"], fg=C["sub"], font=_font(8), anchor="w").pack(
+            fill="x", padx=12, pady=(0, 10))
+
+        cm = card(right_col, "TikTok 评论", "#E11D48")
+        good_lbl = tk.Label(cm, text="好评：" + text(row.get("好评摘要"), "未采集"),
+                            bg=C["panel"], fg=C["ok"], font=_font(9), anchor="w",
+                            justify="left", wraplength=320)
+        good_lbl.pack(fill="x", padx=12)
+        bad_lbl = tk.Label(cm, text="差评：" + text(row.get("差评摘要"), "未采集"),
+                           bg=C["panel"], fg=C["err"], font=_font(9), anchor="w",
+                           justify="left", wraplength=320)
+        bad_lbl.pack(fill="x", padx=12, pady=(4, 6))
+        note_lbl = tk.Label(cm, text="点上方「抓评论」打开 TikTok 商品主页；无评论就写“无”。",
+                            bg=C["panel"], fg=C["sub"], font=_font(8), anchor="w",
+                            justify="left", wraplength=320)
+        note_lbl.pack(fill="x", padx=12, pady=(0, 8))
+        win._comment_labels = (good_lbl, bad_lbl, note_lbl)  # type: ignore[attr-defined]
+
+        risk = card(right_col, "数据可信度 / 风险", "#B45309")
+        risk_text = text(row.get("风险提示"), "无风险提示")
+        tk.Label(risk, text=risk_text, bg=C["panel"], fg=C["sub"], font=_font(9),
+                 anchor="w", justify="left", wraplength=320).pack(fill="x", padx=12)
+        tk.Label(risk, text=f"采集方式：{text(row.get('采集方式'))}　可信度：{text(row.get('数据可信度'))}",
+                 bg=C["panel"], fg=C["sub"], font=_font(8), anchor="w").pack(
+            fill="x", padx=12, pady=(4, 8))
+
+        foot = tk.Frame(win, bg=C["bg"])
+        foot.pack(fill="x", padx=16, pady=(0, 12))
+        tk.Button(foot, text="关闭", command=win.destroy, bg=C["panel"], fg=C["sub"],
+                  activebackground=C["hover"], bd=1, relief="solid", font=_font(9),
+                  padx=18, pady=7, cursor="hand2").pack(side="right")
+        return win
+
+    def _open_ad_analysis(self, row: Dict[str, Any], parent) -> None:
+        url = str(row.get("商品链接") or "")
+        if url:
+            self._open_url(url)
+            messagebox.showinfo(
+                "投流分析",
+                "已打开 FastMoss 商品详情。若页面有「投流分析」页签，可在这里查看；\n"
+                "下次跑流水线前勾选「同时采投流分析」，采集端会自动把数据写入详情。",
+                parent=parent)
+        else:
+            messagebox.showinfo("没有商品链接", "这条数据没有可打开的商品链接。", parent=parent)
+
+    def _detail_fetch_comments(self, row: Dict[str, Any], win) -> None:
+        url = str(row.get("TikTok链接") or row.get("商品链接") or "")
+        labels = getattr(win, "_comment_labels", None)
+        if not url or not labels:
+            messagebox.showinfo("没有链接", "这条商品没有可打开的 TikTok / 商品链接。", parent=win)
+            return
+        good_lbl, bad_lbl, note_lbl = labels
+        note_lbl.configure(text="正在打开 TikTok 商品主页并尝试读取评论…", fg=C["warn"])
+
+        def work() -> None:
+            try:
+                st = browser().new_tab(url, activate=True)
+                time.sleep(2.5)
+                text = (browser().text(limit=24000).get("text") or "")
+                lines = [x.strip() for x in text.splitlines() if x.strip()]
+                if any(k in text for k in ("暂无评论", "还没有评论", "No reviews", "0 条评论")):
+                    good, bad = "无（页面显示没有评论）", "无（页面显示没有评论）"
+                else:
+                    good = "；".join([x for x in lines if ("好评" in x or "positive" in x.lower())][:3])
+                    bad = "；".join([x for x in lines if ("差评" in x or "negative" in x.lower())][:3])
+                    if not good and not bad:
+                        good = "未读到结构化好评（可能未登录或被页面拦截）"
+                        bad = "未读到结构化差评（可能未登录或被页面拦截）"
+                def apply() -> None:
+                    good_lbl.configure(text="好评：" + (good or "未采集"))
+                    bad_lbl.configure(text="差评：" + (bad or "未采集"))
+                    note_lbl.configure(text="已尝试读取；以 TikTok 页面实际内容为准。", fg=C["sub"])
+                win.after(0, apply)
+            except Exception as exc:
+                def fail() -> None:
+                    note_lbl.configure(text=f"抓评论失败：{exc}", fg=C["err"])
+                win.after(0, fail)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _open_url(self, url: str) -> None:
+        """打开外链：优先内置浏览器；内置不可用再退回系统浏览器，避免静默打不开。"""
+        url = str(url or "").strip()
+        if not url:
+            messagebox.showinfo("没有链接", "这条商品没有可打开的链接。", parent=self)
+            return
+        try:
+            browser().open(url, wait=18)
+            return
+        except Exception as exc:
+            self.log(f"内置浏览器打开失败，改用系统浏览器：{exc}", "warn")
+        try:
+            import webbrowser
+            webbrowser.open(url)
+            self.log("已用系统浏览器打开链接。", "ok")
+        except Exception as exc2:
+            self.log(f"打开网页失败：{exc2}", "warn")
+            app_log.error("外链打开", exc2, url)
+
+    def _open_1688(self) -> None:
+        """右上角 1688 入口：用系统浏览器打开 1688 官网（保留采购站登录态）。"""
+        try:
+            import webbrowser
+            webbrowser.open("https://www.1688.com/")
+        except Exception as exc:
+            self.log(f"打开 1688 失败：{exc}", "warn")
+
+    def _export(self) -> None:
+        if not self.rows:
+            messagebox.showinfo("没有数据", "先跑一段流水线再导出。", parent=self)
+            return
+        self._auto_export()
+        meta = self.run_meta or {"platform": self.current_platform}
+        try:
+            history = selection_store.export_history(str(meta.get("platform") or self.current_platform))
+            self.export_info["history_csv"] = history
+            self.log("观测历史：" + history)
+        except Exception as exc:
+            self.log(f"历史导出失败：{exc}", "warn")
+        messagebox.showinfo(
+            "已导出",
+            "本次：\n" + self.export_info.get("csv", "") +
+            "\n\n持续更新总表：\n" + self.export_info.get("latest_csv", "") +
+            "\n\n观测历史：\n" + self.export_info.get("history_csv", "（未生成）"),
+            parent=self)
+
+    def _open_output(self) -> None:
+        path = selection_data.OUTPUT_DIR
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            os.startfile(str(path))
+        except Exception:
+            subprocess.Popen(["explorer", str(path)])
+
+    # ------------------------------------------------------------ 导航
+    def _toggle_geometry(self) -> None:
+        try:
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            if self.winfo_width() < int(sw * 0.9):
+                self.geometry(f"{max(1040, sw - 40)}x{max(680, sh - 80)}+20+20")
+                if getattr(self, "expand_btn", None):
+                    self.expand_btn.configure(text="还原窗口")
+            else:
+                self.geometry(self._target_geometry)
+                if getattr(self, "expand_btn", None):
+                    self.expand_btn.configure(text="展开窗口")
+        except Exception:
+            pass
+
+    def _back_home(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showwarning("流水线还在跑", "先点停止或等它跑完，再回工作台。", parent=self)
+            return
+        self.selection.pack_forget()
+        self._kb_index = -1
+        # 回来时重建首页，KPI 和 FastMoss 状态都按最新数据刷新
+        self._build_home()
+
+    def _remember_geometry(self) -> None:
+        try:
+            self.app._workbench_geometry = self.geometry()
+        except Exception:
+            pass
+
+    def _to_rpa(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showwarning("流水线还在跑", "先停止流水线，再回到流程自动化。", parent=self)
+            return
+        self._remember_geometry()
+        try:
+            if hasattr(self.app, "show_main"):
+                self.app.show_main()
+            else:
+                self.app.deiconify()
+                self.app.lift()
+        except Exception:
+            pass
+        self.destroy()
+
+    def _close(self) -> None:
+        if self.worker and self.worker.is_alive():
+            if not messagebox.askyesno("流水线在跑", "关闭工作台会中止流水线，确定吗？", parent=self):
+                return
+            self.stop_event.set()
+            try:
+                from .browser import browser
+                browser().close()
+            except Exception:
+                pass
+            try:
+                self.worker.join(timeout=20)
+            except Exception:
+                pass
+        try:
+            if getattr(self, "_thumb_pool", None) is not None:
+                self._thumb_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        try:
+            if hasattr(self.app, "show_main"):
+                self.app.show_main()
+            else:
+                self.app.deiconify()
+                self.app.lift()
+        except Exception:
+            pass
+        self._remember_geometry()
+        self.destroy()
+
+    # ------------------------------------------------------------ 日志
+    def log(self, text: str, level: str = "info") -> None:
+        if not hasattr(self, "log_text"):
+            return
+        try:
+            self.log_text.configure(state="normal")
+            tag = level if level in ("warn", "error", "ok") else ()
+            self.log_text.insert("end", f"[{time.strftime('%H:%M:%S')}] {text}\n", tag)
+            if not getattr(self, "_log_see_job", None):
+                self._log_see_job = self.after(40, self._scroll_log)
+            self.log_text.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _scroll_log(self) -> None:
+        self._log_see_job = None
+        try:
+            self.log_text.see("end")
+            lines = int(self.log_text.index("end-1c").split(".")[0])
+            if lines > 1400:
+                self.log_text.delete("1.0", "201.0")
+        except Exception:
+            pass
+
+
+def open_workbench(app: tk.Misc) -> Workbench:
+    return Workbench(app)
+
+
+

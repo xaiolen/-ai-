@@ -1,0 +1,453 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FastMoss API 控制台</title>
+<style>
+  :root {
+    --bg: #070313;
+    --panel: #120c2a;
+    --panel2: #1a1238;
+    --line: #33255c;
+    --text: #e8f0f7;
+    --sub: #8ea0b4;
+    --dim: #5d7186;
+    --accent: #8b5cf6;
+    --accent2: #6d28d9;
+    --warn: #ffbf5a;
+    --danger: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: radial-gradient(1200px 600px at 80% -10%, #2a1456 0%, transparent 55%), var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    overflow: hidden;
+  }
+  .app { display: flex; flex-direction: column; height: 100%; }
+
+  header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 16px 22px 14px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(13, 8, 32, .86);
+    backdrop-filter: blur(10px);
+  }
+  .logo {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(135deg, #a78bfa, #6d28d9);
+    display: grid; place-items: center;
+    color: #fff; font-weight: 900; font-size: 17px;
+    box-shadow: 0 0 22px rgba(139, 92, 246, .4);
+  }
+  .brand { display: flex; flex-direction: column; gap: 2px; }
+  .brand b { font-size: 15px; letter-spacing: .3px; }
+  .brand span { color: var(--sub); font-size: 11px; letter-spacing: .4px; }
+  .grow { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 10px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--panel);
+    color: var(--sub); font-size: 11px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 8px var(--danger); }
+  .dot.on { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+
+  .btn {
+    border: 1px solid var(--line); background: var(--panel2); color: var(--text);
+    padding: 8px 12px; border-radius: 8px; cursor: pointer; font-size: 12px;
+    transition: .15s;
+  }
+  .btn:hover { border-color: #39506a; background: #1a2432; }
+  .btn.primary {
+    background: linear-gradient(180deg, var(--accent), var(--accent2));
+    border-color: transparent; color: #04120c; font-weight: 700;
+  }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.ghost { background: transparent; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.sm { padding: 5px 9px; font-size: 11px; border-radius: 6px; }
+
+  .content { flex: 1; overflow: auto; padding: 18px 22px 26px; }
+  .card {
+    border: 1px solid var(--line); border-radius: 14px;
+    background: linear-gradient(180deg, rgba(28,18,56,.96), rgba(16,11,36,.96));
+    box-shadow: 0 18px 50px rgba(0,0,0,.28);
+  }
+  .card.pad { padding: 16px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  label.small { color: var(--sub); font-size: 11px; display: block; margin-bottom: 6px; }
+
+  input[type=text], input[type=password], input[type=number], select {
+    background: #0b121a; color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 9px 11px; outline: none; font-size: 13px;
+    font-family: inherit;
+  }
+  input:focus, select:focus { border-color: var(--accent2); box-shadow: 0 0 0 3px rgba(139,92,246,.12); }
+  input::placeholder { color: var(--dim); }
+  select option { background: #0b121a; }
+
+  .keyline { display: flex; gap: 10px; align-items: center; }
+  .keyline input { flex: 1; }
+  .hint { color: var(--dim); font-size: 11px; line-height: 1.6; }
+  .hint b { color: var(--sub); font-weight: 600; }
+  a { color: var(--accent); text-decoration: none; cursor: pointer; }
+
+  .searchbar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; }
+  .searchbar input { flex: 1; height: 44px; font-size: 14px; }
+  .searchbar .btn.primary { height: 44px; padding: 0 26px; font-size: 13px; }
+  .filters { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .field { min-width: 116px; }
+  .field select { width: 100%; }
+
+  .summary { display: flex; align-items: center; gap: 12px; margin: 6px 2px 12px; color: var(--sub); font-size: 12px; }
+  .summary b { color: var(--text); font-size: 14px; }
+  .summary .grow { flex: 1; }
+
+  .table-wrap { border: 1px solid var(--line); border-radius: 12px; overflow: auto; background: #0b121a; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 1080px; }
+  th {
+    position: sticky; top: 0; background: #111a24; color: var(--sub);
+    font-size: 11px; font-weight: 600; text-align: left; padding: 10px 12px;
+    border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 2;
+  }
+  td { padding: 11px 12px; border-bottom: 1px solid rgba(34,48,63,.65); vertical-align: top; }
+  tr:hover td { background: rgba(46,229,157,.035); }
+  .title { font-weight: 600; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 360px; }
+  .sub { color: var(--dim); font-size: 11px; margin-top: 4px; }
+  .money { color: var(--accent); font-weight: 700; white-space: nowrap; }
+  .num { color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .muted { color: var(--sub); }
+  .tag { display: inline-block; padding: 2px 7px; border-radius: 999px; background: rgba(46,229,157,.1); color: var(--accent); font-size: 10px; border: 1px solid rgba(46,229,157,.2); }
+
+  .empty { padding: 56px 20px; text-align: center; color: var(--sub); }
+  .empty .big { font-size: 34px; margin-bottom: 10px; opacity: .6; }
+  .empty h3 { color: var(--text); margin: 0 0 8px; font-size: 16px; }
+  .empty p { margin: 0 auto; max-width: 560px; line-height: 1.8; font-size: 12px; }
+
+  .banner {
+    display: flex; gap: 12px; align-items: flex-start;
+    padding: 12px 14px; border-radius: 10px; margin-bottom: 14px;
+    background: rgba(255,191,90,.07); border: 1px solid rgba(255,191,90,.25);
+    color: #ffd79a; font-size: 12px; line-height: 1.7;
+  }
+  .banner.err { background: rgba(255,107,107,.07); border-color: rgba(255,107,107,.3); color: #ffb0b0; }
+  .banner.ok { background: rgba(46,229,157,.06); border-color: rgba(46,229,157,.25); color: #9df5d1; }
+  .banner .x { cursor: pointer; color: inherit; opacity: .7; margin-left: auto; }
+
+  .overlay {
+    position: fixed; inset: 0; background: rgba(4,8,12,.72);
+    display: none; place-items: center; z-index: 50; backdrop-filter: blur(4px);
+  }
+  .overlay.show { display: grid; }
+  .spinner {
+    width: 44px; height: 44px; border-radius: 50%;
+    border: 3px solid rgba(46,229,157,.15); border-top-color: var(--accent);
+    animation: spin .8s linear infinite; margin: 0 auto 14px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .loading-text { color: var(--sub); font-size: 12px; text-align: center; }
+
+  footer { padding: 8px 22px 12px; color: var(--dim); font-size: 10px; display: flex; gap: 14px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo">萤</div>
+    <div class="brand">
+      <b>小莹 · FastMoss API 控制台</b>
+      <span>OpenAPI · 马来西亚 / TikTok Shop 选品</span>
+    </div>
+    <div class="grow"></div>
+    <div class="pill" id="statusPill"><span class="dot" id="statusDot"></span><span id="statusText">正在检查 API Key…</span></div>
+    <button class="btn" onclick="openDev()">获取 API Key</button>
+    <button class="btn ghost" onclick="openFastMoss()">打开 FastMoss 网页版</button>
+  </header>
+
+  <div class="content">
+    <div class="card pad" style="margin-bottom:16px">
+      <div class="keyline">
+        <div style="flex:1">
+          <label class="small">FastMoss API Key（client_secret）</label>
+          <input id="apiKey" type="password" placeholder="粘贴 client_secret，只保存在本机 runtime 目录" autocomplete="off">
+        </div>
+        <button class="btn" onclick="saveKey()" style="margin-top:16px">保存 Key</button>
+        <button class="btn sm ghost" onclick="clearKey()" style="margin-top:16px">清除</button>
+      </div>
+      <div class="hint" style="margin-top:10px">
+        Key 在 <a onclick="openDev()">FastMoss 开发者中心</a> 的 <b>Console → API keys</b> 创建；只保存在本机 <b>runtime/fastmoss_api.json</b>，不会上传、不写日志。
+        官方接口：<b>POST https://openapi.fastmoss.com/product/v1/search</b>。
+      </div>
+    </div>
+
+    <div class="searchbar">
+      <input id="keywords" type="text" placeholder="输入商品关键词，例如：car phone holder / 车载支架 / carplay" autocomplete="off">
+      <button class="btn primary" id="searchBtn" onclick="doSearch()">API 搜索</button>
+    </div>
+
+    <div class="filters">
+      <div class="field">
+        <label class="small">地区</label>
+        <select id="region">
+          <option value="MY" selected>马来西亚 MY</option>
+          <option value="US">美国 US</option>
+          <option value="GB">英国 GB</option>
+          <option value="ID">印尼 ID</option>
+          <option value="VN">越南 VN</option>
+          <option value="TH">泰国 TH</option>
+          <option value="PH">菲律宾 PH</option>
+          <option value="SG">新加坡 SG</option>
+          <option value="ES">西班牙 ES</option>
+          <option value="MX">墨西哥 MX</option>
+          <option value="DE">德国 DE</option>
+          <option value="FR">法国 FR</option>
+          <option value="IT">意大利 IT</option>
+          <option value="BR">巴西 BR</option>
+          <option value="JP">日本 JP</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="small">排序</label>
+        <select id="orderby">
+          <option value="day7_units_sold" selected>近7天销量</option>
+          <option value="day7_gmv">近7天销售额</option>
+          <option value="commission_rate">佣金比例</option>
+          <option value="total_units_sold">总销量</option>
+          <option value="total_gmv">总销售额</option>
+          <option value="creator_count">关联达人数</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="small">每页</label>
+        <select id="pagesize">
+          <option value="10" selected>10 个</option>
+          <option value="20">20 个</option>
+          <option value="50">50 个</option>
+          <option value="100">100 个</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="small">页码</label>
+        <input id="page" type="number" min="1" value="1" style="width:92px">
+      </div>
+    </div>
+
+    <div id="msg"></div>
+
+    <div class="summary" id="summary" style="display:none">
+      <span>关键词 <b id="sumKw"></b></span>
+      <span>命中 <b id="sumTotal"></b> 个</span>
+      <span>本页 <b id="sumCount"></b> 个</span>
+      <span class="grow"></span>
+      <button class="btn sm" onclick="exportCsv()">导出 CSV</button>
+    </div>
+
+    <div id="results">
+      <div class="empty">
+        <div class="big">⌕</div>
+        <h3>输入关键词，直接走 FastMoss 官方接口取数</h3>
+        <p>不走网页 DOM，不受页面弹窗和表格滚动影响。返回标题、价格、佣金、近7天销量/GMV、总销量、达人数、店铺，并自动算佣金池与选品分。</p>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <span>数据源：FastMoss OpenAPI</span>
+    <span id="footMask">未配置 Key</span>
+    <span class="grow"></span>
+    <span>小莹 AI v3.5.1</span>
+  </footer>
+</div>
+
+<div class="overlay" id="overlay">
+  <div>
+    <div class="spinner"></div>
+    <div class="loading-text" id="loadingText">正在请求 FastMoss…</div>
+  </div>
+</div>
+
+<script>
+let currentProducts = [];
+let currentKeywords = '';
+let bridgeReady = false;
+
+function api() {
+  if (window.pywebview && window.pywebview.api) return window.pywebview.api;
+  return null;
+}
+function waitBridge() {
+  if (api()) { bridgeReady = true; init(); return; }
+  setTimeout(waitBridge, 120);
+}
+function showLoading(text) {
+  document.getElementById('loadingText').textContent = text || '正在请求 FastMoss…';
+  document.getElementById('overlay').classList.add('show');
+}
+function hideLoading() { document.getElementById('overlay').classList.remove('show'); }
+
+function showMsg(text, type) {
+  const box = document.getElementById('msg');
+  if (!text) { box.innerHTML = ''; return; }
+  const cls = type === 'err' ? 'banner err' : (type === 'ok' ? 'banner ok' : 'banner');
+  box.innerHTML = '<div class="' + cls + '"><span>' + escapeHtml(text) + '</span><span class="x" onclick="this.parentElement.parentElement.innerHTML=\'\'">✕</span></div>';
+}
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmt(n) {
+  const v = Number(n || 0);
+  if (v >= 100000000) return (v / 100000000).toFixed(2) + ' 亿';
+  if (v >= 10000) return (v / 10000).toFixed(2) + ' 万';
+  return v.toLocaleString('zh-CN');
+}
+
+async function init() {
+  try {
+    const st = await api().fastmoss_status();
+    applyStatus(st);
+  } catch (e) {
+    showMsg('读取 Key 状态失败：' + e, 'err');
+  }
+}
+function applyStatus(st) {
+  const dot = document.getElementById('statusDot');
+  const txt = document.getElementById('statusText');
+  const foot = document.getElementById('footMask');
+  if (st && st.configured) {
+    dot.classList.add('on');
+    txt.textContent = 'API 已连接';
+    foot.textContent = st.masked || '已配置';
+    if (!document.getElementById('apiKey').value) {
+      document.getElementById('apiKey').placeholder = '已保存：' + (st.masked || '') + '（如需更换直接粘贴新 Key）';
+    }
+  } else {
+    dot.classList.remove('on');
+    txt.textContent = '未配置 API Key';
+    foot.textContent = '未配置 Key';
+  }
+}
+
+async function saveKey() {
+  const key = document.getElementById('apiKey').value.trim();
+  if (!key) { showMsg('请先粘贴 FastMoss client_secret', 'err'); return; }
+  try {
+    const st = await api().fastmoss_save_key(key);
+    document.getElementById('apiKey').value = '';
+    applyStatus(st);
+    showMsg('Key 已保存到本机。可以开始搜索了。', 'ok');
+  } catch (e) {
+    showMsg('保存失败：' + e, 'err');
+  }
+}
+async function clearKey() {
+  try {
+    const st = await api().fastmoss_clear_key();
+    applyStatus(st);
+    showMsg('已清除本机保存的 Key。', '');
+  } catch (e) { showMsg('清除失败：' + e, 'err'); }
+}
+function openDev() { api().open_url('https://developers.fastmoss.com/home.html'); }
+function openFastMoss() { api().open_url('https://www.fastmoss.com/zh/e-commerce/search?region=MY'); }
+
+async function doSearch() {
+  const keywords = document.getElementById('keywords').value.trim();
+  if (!keywords) { document.getElementById('keywords').focus(); showMsg('请输入关键词', 'err'); return; }
+  const region = document.getElementById('region').value;
+  const pagesize = document.getElementById('pagesize').value;
+  const orderby = document.getElementById('orderby').value;
+  const page = document.getElementById('page').value || 1;
+  showMsg('');
+  showLoading('正在调用 FastMoss /product/v1/search …');
+  document.getElementById('searchBtn').disabled = true;
+  try {
+    const res = await api().fastmoss_search(keywords, region, parseInt(pagesize), orderby, parseInt(page));
+    hideLoading();
+    document.getElementById('searchBtn').disabled = false;
+    if (!res || !res.ok) {
+      showMsg((res && res.error) || '搜索失败', 'err');
+      return;
+    }
+    currentProducts = res.products || [];
+    currentKeywords = keywords;
+    renderSummary(res);
+    renderTable(currentProducts);
+  } catch (e) {
+    hideLoading();
+    document.getElementById('searchBtn').disabled = false;
+    showMsg('搜索失败：' + e, 'err');
+  }
+}
+
+function renderSummary(res) {
+  const s = document.getElementById('summary');
+  s.style.display = 'flex';
+  document.getElementById('sumKw').textContent = res.keywords || currentKeywords;
+  document.getElementById('sumTotal').textContent = fmt(res.total);
+  document.getElementById('sumCount').textContent = res.count;
+}
+
+function renderTable(list) {
+  const box = document.getElementById('results');
+  if (!list.length) {
+    box.innerHTML = '<div class="empty"><div class="big">∅</div><h3>没有结果</h3><p>换个关键词，或把地区切到 MY 再试。</p></div>';
+    return;
+  }
+  const rows = list.map((p, i) => {
+    const title = escapeHtml(p['标题'] || '');
+    const pid = escapeHtml(p['商品ID'] || '');
+    const shop = escapeHtml(p['店铺'] || '');
+    const cat = escapeHtml(p['类目'] || '');
+    const price = escapeHtml(p['售价'] || '');
+    const comm = Number(p['佣金比例'] || 0);
+    const sold7 = Number(p['近7天销量'] || 0);
+    const gmv7 = Number(p['近7天销售额'] || 0);
+    const totalSold = Number(p['总销量'] || 0);
+    const creators = Number(p['关联达人数'] || 0);
+    const score = Number(p['选品分'] || 0);
+    const url = escapeHtml(p['商品链接'] || '');
+    return '<tr>' +
+      '<td><div class="title">' + title + '</div><div class="sub">' + pid + ' · <span class="tag">选品分 ' + score.toFixed(1) + '</span></div><div class="sub">' + cat + '</div></td>' +
+      '<td class="money">' + price + '</td>' +
+      '<td class="num">' + comm.toFixed(1) + '%</td>' +
+      '<td class="num">' + fmt(sold7) + '</td>' +
+      '<td class="num">' + fmt(gmv7) + '</td>' +
+      '<td class="num">' + fmt(totalSold) + '</td>' +
+      '<td class="num">' + fmt(creators) + '</td>' +
+      '<td class="muted" style="max-width:150px">' + shop + '</td>' +
+      '<td><button class="btn sm" onclick="openProduct(\'' + url.replace(/'/g, "\\'") + '\')">打开</button></td>' +
+    '</tr>';
+  }).join('');
+  box.innerHTML = '<div class="table-wrap"><table><thead><tr>' +
+    '<th>商品</th><th>售价</th><th>佣金</th><th>近7天销量</th><th>近7天GMV</th><th>总销量</th><th>达人</th><th>店铺</th><th>操作</th>' +
+    '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+
+function openProduct(url) {
+  if (url) api().open_url(url);
+}
+
+async function exportCsv() {
+  if (!currentProducts.length) { showMsg('还没有可导出的数据', 'err'); return; }
+  try {
+    const res = await api().fastmoss_export(currentProducts);
+    if (!res || !res.ok) { showMsg((res && res.error) || '导出失败', 'err'); return; }
+    showMsg('CSV 已保存：' + res.path, 'ok');
+  } catch (e) { showMsg('导出失败：' + e, 'err'); }
+}
+
+document.getElementById('keywords').addEventListener('keydown', e => {
+  if (e.key === 'Enter') doSearch();
+});
+document.getElementById('apiKey').addEventListener('keydown', e => {
+  if (e.key === 'Enter') saveKey();
+});
+
+waitBridge();
+</script>
+</body>
+</html>
