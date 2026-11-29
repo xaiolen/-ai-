@@ -6,24 +6,24 @@
 <title>新标签页</title>
 <style>
   :root{
-    --bg:#6E8087;
-    --bg2:#5E7077;
-    --card:rgba(217,228,231,.74);
-    --card2:rgba(198,213,217,.82);
-    --line:#AEBFC6;
-    --line2:#9FB6BD;
-    --text:#18262D;
-    --sub:#3E535B;
-    --dim:#5A7078;
-    --accent:#2E6E84;
-    --accent2:#245868;
-    --cyan:#1F8FA3;
-    --shadow:0 18px 50px rgba(30,48,54,.22);
+    --bg:#E6E9ED;
+    --bg2:#DCE1E7;
+    --card:rgba(255,255,255,.72);
+    --card2:rgba(240,243,247,.86);
+    --line:#D5DBE2;
+    --line2:#C9D0D8;
+    --text:#12171C;
+    --sub:#5A6672;
+    --dim:#7A8794;
+    --accent:#2C343C;
+    --accent2:#1A2026;
+    --cyan:#8A97A5;
+    --shadow:0 18px 50px rgba(90,102,114,.18);
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%}
   body{
-    background:#5E7077;
+    background:#E6E9ED;
     color:var(--text);
     font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;
     font-size:14px;
@@ -34,10 +34,10 @@
   .bg-photo{
     position:fixed;inset:0;z-index:-2;pointer-events:none;
     background:
-      radial-gradient(120% 80% at 78% -12%, rgba(232,244,248,.55) 0%, rgba(232,244,248,0) 55%),
-      radial-gradient(90% 70% at 6% 108%, rgba(18,38,46,.62) 0%, rgba(18,38,46,0) 62%),
-      radial-gradient(60% 42% at 30% 40%, rgba(150,186,198,.30) 0%, rgba(150,186,198,0) 70%),
-      linear-gradient(158deg,#7A8D94 0%, #5D7077 42%, #40525A 100%);
+      radial-gradient(120% 80% at 78% -12%, rgba(255,255,255,.75) 0%, rgba(255,255,255,0) 58%),
+      radial-gradient(90% 70% at 6% 108%, rgba(150,162,175,.30) 0%, rgba(150,162,175,0) 64%),
+      radial-gradient(60% 42% at 30% 40%, rgba(255,255,255,.44) 0%, rgba(255,255,255,0) 70%),
+      linear-gradient(158deg,#FBFCFD 0%, #E9ECF0 46%, #D3D9E0 100%);
   }
   /* 暗流纹理：几组交错的斜向波纹，让 backdrop-filter 真的有东西可糊 */
   .bg-photo::before{

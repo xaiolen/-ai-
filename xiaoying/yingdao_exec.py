@@ -3610,7 +3610,7 @@ def _web_get_all(ctx, a, b):
     urls = _as_list(_need(a, "urls", "url"))
     out = []
     for u in urls:
-        try: out.append(requests.get(str(u), timeout=30).text)
+        try: out.append(requests.get(str(u, timeout=15), timeout=30).text)
         except Exception as e: out.append(str(e))
     return _store(ctx, b, out)
 

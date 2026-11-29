@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """小莹 CUA 工作室 · 桌面主界面（RPA Studio 形态）。
 
 布局：
@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from PIL import Image, ImageTk
 
-from . import theme, glass, __version__
+from . import theme, glass, activity, __version__
 from .cosmic_ui import AuroraStrip, CosmicFlow
 from . import model_eval
 from .agent import Xiaoying
@@ -286,13 +286,16 @@ class App(tk.Tk):
         from .ollama_manager import OllamaManager
         self.ollama = OllamaManager(self.cfg, self.log)
         threading.Thread(target=self._ensure_ollama, name="ollama-ensure", daemon=True).start()
-        threading.Thread(target=self._auto_clean_cache, name="cache-auto-clean", daemon=True).start()
+        # 后台偷偷干活开关：no_idle_work=True 时，启动不自动清缓存、不自动自检修复
+        if not self._idle_work_off():
+            threading.Thread(target=self._auto_clean_cache, name="cache-auto-clean", daemon=True).start()
 
         self._refresh_status()
         self._banner()
         self._start_startup_checks()
-        threading.Thread(target=self._startup_selfcheck,
-                         name="selfcheck-boot", daemon=True).start()
+        if not self._idle_work_off():
+            threading.Thread(target=self._startup_selfcheck,
+                             name="selfcheck-boot", daemon=True).start()
         self._refresh_model_catalog()
         # OCR 模型加载约 1.5 秒，等主窗口先显示并在后台加载，避免启动顿一下
         self.after(3500, self._start_ocr_probe)
@@ -304,6 +307,11 @@ class App(tk.Tk):
         except Exception:
             pass
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        # 全场统一的"用户在场"时钟：有输入就打时间戳，动画按它决定快跑还是慢跑
+        try:
+            activity.watch(self)
+        except Exception:
+            pass
         self.after(120, self._poll)
 
     def _show_splash(self):
@@ -495,6 +503,14 @@ class App(tk.Tk):
         except Exception:
             pass
         self.destroy()
+
+    def _idle_work_off(self) -> bool:
+        """「不点开始就不干活」：设置里 no_idle_work 默认开。
+        关掉后台自检修复、缓存清理、模型自动下载这类用户没让做的事。"""
+        try:
+            return bool((self.cfg.get("ui") or {}).get("no_idle_work", True))
+        except Exception:
+            return True
 
     def _auto_clean_cache(self):
         try:
@@ -713,9 +729,12 @@ class App(tk.Tk):
                         ids = h.get("models") or []
                         if h.get("ok") and ids:
                             missing = self._missing_profile_models(ids)
-                            if missing:
+                            if missing and not self._idle_work_off():
                                 emit("模型未下载：" + "、".join(missing) + "；已转入后台自动下载", "warn")
                                 self.q.put(("pull_models", missing))
+                            elif missing:
+                                emit("模型未下载：" + "、".join(missing)
+                                     + "；后台下载已关，需要时在设置里点下载", "warn")
                             else:
                                 emit(f"视觉模型就绪：{self.llm.model}", "ok")
                         elif not h.get("ok"):
@@ -1280,7 +1299,8 @@ class App(tk.Tk):
         if d == 0:
             return 0
         n = max(1, int(abs(d) / 120 + 0.5)) if abs(d) >= 120 else 1
-        return -n * 3 if d > 0 else n * 3
+        # 一格滚轮滚动 4 个单位（原来是 3，用户反馈偏迟钝）
+        return -n * 4 if d > 0 else n * 4
 
     def _wheel_text(self, text, event, linux_dir=0):
         """只读 Text（state=disabled）也响应滚轮。"""
@@ -2878,7 +2898,8 @@ class App(tk.Tk):
                 return ball
             from .chat_float import ChatBall
             self.chat_ball = ChatBall(self, on_open_chat=self.open_float_chat,
-                                      on_open_workbench=self.show_workbench)
+                                      on_open_workbench=self.show_workbench,
+                                      on_close_chat=self.close_float_chat)
             return self.chat_ball
         except Exception as e:
             self.log(f"悬浮小球创建失败：{e}", "warn")
@@ -2899,6 +2920,15 @@ class App(tk.Tk):
             cur = "none" if hide else "arrow"
             self.configure(cursor=cur)
             self.option_add("*Cursor", cur)
+        except Exception:
+            pass
+
+    def close_float_chat(self):
+        """右键菜单里的“关闭对话框”：只收起面板，小球留在桌面上。"""
+        try:
+            fc = getattr(self, "float_chat", None)
+            if fc is not None and fc.winfo_exists():
+                fc.withdraw()
         except Exception:
             pass
 
@@ -3197,235 +3227,16 @@ class App(tk.Tk):
             pass
 
     def act_settings(self):
-        C = theme.C
-        from . import model_profiles
-        _names = model_profiles.names(self.cfg)
-        # 父窗挂到可见的工作台主窗：根 App 已 withdraw，transient 到隐藏根窗会让
-        # 弹窗在 Windows 上被抑制成 1×1 不可见；优先用存活的可见主窗做 transient 父。
-        parent = getattr(self, "_workbench", None)
-        if not (parent is not None and getattr(parent, "winfo_exists", lambda: False)()):
-            parent = self
-        win = tk.Toplevel(parent)
-        win.title("设置 · 模型档位与端点")
-        win.configure(bg=C["bg"])
+        """设置：银白玻璃弹窗（左图标导航 + 右行式设置项，见 settings_ui）。"""
         try:
-            parent.update_idletasks()
-            _px, _py = parent.winfo_rootx(), parent.winfo_rooty()
-            _pw, _ph = parent.winfo_width(), parent.winfo_height()
-            _x = _px + max(0, (_pw - 900) // 2)
-            _y = _py + max(0, (_ph - 680) // 3)
-            win.geometry(f"900x680+{_x}+{_y}")
-        except Exception:
-            win.geometry("900x680")
-        win.transient(parent)
-        # grab 容错：上一个弹窗的模态锁若未释放，不在这里抛错卡住主界面
-        try:
-            win.grab_set()
-        except Exception:
-            pass
-        # 保证从 RPA/工作台点“设置”时一定能看到，不被浏览器窗口压住
-        try:
-            win.update_idletasks()
-            win.deiconify()
-            win.lift()
-            win.focus_force()
-            win.attributes("-topmost", True)
-            win.after(600, lambda: win.attributes("-topmost", False))
-        except Exception:
-            pass
-
-        raw_names = model_profiles.names(self.cfg)
-        # 模型库目录是本地文件落盘，放后台做，不阻塞设置弹窗打开
-        threading.Thread(target=self._refresh_model_catalog, daemon=True).start()
-        label_to_key = {PROFILE_TITLES.get(n, n): n for n in raw_names}
-        key_to_label = {n: PROFILE_TITLES.get(n, n) for n in raw_names}
-
-        def selected_key() -> str:
-            shown = prof_var.get()
-            return label_to_key.get(shown, shown)
-
-        tk.Label(win, text="模型档位", bg=C["bg"], fg=C["sub"],
-                 font=(self.th["family"], 10)).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 4))
-        current = str(self.cfg.get("active_profile") or "A")
-        prof_var = tk.StringVar(value=key_to_label.get(current, current))
-        combo = ttk.Combobox(win, textvariable=prof_var, values=list(label_to_key.keys()),
-                             state="readonly", width=26, font=(self.th["family"], 10))
-        combo.grid(row=0, column=1, sticky="w", padx=8, pady=(16, 4))
-        desc = tk.Label(win, text="", bg=C["bg"], fg="#475467", justify="left", wraplength=420,
-                        font=(self.th["family"], 9))
-        desc.grid(row=0, column=2, sticky="w", padx=8, pady=(16, 4))
-        tk.Label(win, text="把鼠标停在档位框上，会显示适用硬件和当前模型。",
-                 bg=C["bg"], fg=C["sub"], font=(self.th["family"], 9)).grid(
-            row=1, column=0, columnspan=3, sticky="w", padx=18, pady=(0, 6))
-
-        vars: Dict[str, tk.StringVar] = {}
-        def add_row(row: int, key: str, label: str, value: str, width: int = 56,
-                    secret: bool = False) -> None:
-            tk.Label(win, text=label, bg=C["bg"], fg="#344054",
-                     font=(self.th["family"], 10)).grid(row=row, column=0, sticky="w", padx=18, pady=5)
-            v = tk.StringVar(value=str(value))
-            vars[key] = v
-            tk.Entry(win, textvariable=v, bg=C["panel2"], fg=C["text"], relief="flat",
-                     insertbackground=C["text"], width=width, show="*" if secret else "",
-                     font=(self.th["family"], 10),
-                     highlightthickness=1, highlightbackground=C["line"],
-                     highlightcolor=C["accent"]).grid(row=row, column=1, columnspan=2,
-                                                       sticky="w", padx=8, pady=5, ipady=5)
-
-        # 三个任务各一条端点：定位、读屏、通用对话
-        for i, task in enumerate(("ground", "vision", "chat"), start=2):
-            add_row(i, f"{task}_url", f"{task} 端点", "")
-            add_row(i + 3, f"{task}_model", f"{task} 模型", "")
-        add_row(8, "api_key", "API Key", "", secret=True)
-        add_row(9, "timeout", "超时(秒)", "")
-        sec = self.cfg.get("_secrets") or {}
-        sec_text = (f"密钥存储：DPAPI 已加密（密文 {sec.get('sealed', 0)} 项，明文 {sec.get('plain', 0)} 项）"
-                    if sec.get("state") == "sealed" else
-                    "密钥存储：未启用（保存后会自动迁移为 DPAPI 密文）")
-        tk.Label(win, text=sec_text, bg=C["bg"], fg=C["ok"], font=(self.th["family"], 9)).grid(
-            row=13, column=0, columnspan=3, sticky="w", padx=18, pady=(4, 0))
-        require_lbl = tk.Label(win, text="", bg=C["bg"], fg=C["sub"],
-                               font=(self.th["family"], 9))
-        require_lbl.grid(row=10, column=0, columnspan=3, sticky="w", padx=18, pady=(2, 0))
-
-        _sel = self.cfg.get("model_selection") or {}
-        auto_var = tk.BooleanVar(value=bool(_sel.get("auto", True)) and not _sel.get("locked", False))
-        auto_chk = tk.Checkbutton(
-            win, text="启动时自动扫描 CPU / 显卡 / 显存 / 内存并选档，缺模型后台下载（取消则锁定手动选择）",
-            variable=auto_var, bg=C["bg"], fg=C["sub"], selectcolor=C["panel2"],
-            activebackground=C["bg"], activeforeground=C["text"],
-            font=(self.th["family"], 10))
-        auto_chk.grid(row=11, column=0, columnspan=3, sticky="w", padx=18, pady=(6, 0))
-
-        _llm0 = self.cfg.get("llm") or {}
-        portable_var = tk.BooleanVar(value=bool(_llm0.get("secret_portable", False)))
-        _ui0 = self.cfg.get("ui") or {}
-        hide_cursor_var = tk.BooleanVar(value=bool(_ui0.get("hide_system_cursor", False)))
-        portable_chk = tk.Checkbutton(
-            win, text="便携密钥模式：云端 Key 明文保存，拷贝 config.json 到其它电脑可直接连接；"
-                      "单机单人使用建议保持关闭（DPAPI 加密）",
-            variable=portable_var, bg=C["bg"], fg=C["sub"], selectcolor=C["panel2"],
-            activebackground=C["bg"], activeforeground=C["text"],
-            font=(self.th["family"], 9))
-        portable_chk.grid(row=15, column=0, columnspan=3, sticky="w", padx=18, pady=(4, 0))
-
-        test_lbl = tk.Label(win, text="", bg=C["bg"], fg=C["sub"], justify="left",
-                            wraplength=760, font=(self.th["family"], 9))
-        test_lbl.grid(row=12, column=0, columnspan=3, sticky="w", padx=18, pady=(8, 0))
-
-        def profile_tip() -> str:
-            name = selected_key()
-            prof = model_profiles.get(self.cfg, name)
-            model = str(prof.get("model") or "")
-            return (f"{key_to_label.get(name, name)}\n"
-                    f"适用硬件：{PROFILE_HARDWARE.get(name, '按当前端点所在机器性能选择。')}\n"
-                    f"当前模型：{model or '未设置'}\n"
-                    f"{str(prof.get('description') or '')}")
-
-        HoverTip(combo, profile_tip)
-
-        def load_profile(*_args) -> None:
-            name = selected_key()
-            prof = model_profiles.get(self.cfg, name)
-            ep = prof.get("endpoints") or {}
-            for task in ("ground", "vision", "chat"):
-                e = ep.get(task) or {}
-                vars[f"{task}_url"].set(str(e.get("base_url") or prof.get("base_url") or ""))
-                vars[f"{task}_model"].set(str(e.get("model") or ""))
-            vars["api_key"].set(str(prof.get("api_key") or ""))
-            vars["timeout"].set(str(prof.get("timeout") or 120))
-            desc.configure(text=str(prof.get("description") or ""))
-            require_lbl.configure(text=("需要 API Key（云端/鉴权端点）" if prof.get("require_api_key")
-                                        else "本地端点可留空 Key；档位自检只访问 /models，不发送数据"))
-            test_lbl.configure(text=str(prof.get("note") or ""))
-
-        combo.bind("<<ComboboxSelected>>", load_profile)
-        load_profile()
-
-        def do_test() -> None:
-            name = selected_key()
-            test_lbl.configure(text="正在检查 /models …", fg=C["warn"])
-            def worker() -> None:
-                try:
-                    out = model_profiles.test_profile(self.cfg, name, timeout=2.5)
-                    text = []
-                    for e in out.get("endpoints", []):
-                        text.append(f"{e.get('task')}: {'OK' if e.get('ok') else 'FAIL'} "
-                                    f"{e.get('url')} {e.get('error') or ''}")
-                    text.append("结论：" + ("全部可访问" if out.get("ok") else "有端点不可访问"))
-                    result = "\n".join(text)
-                except Exception as ex:
-                    result = f"自检失败：{ex}"
-                def ui() -> None:
-                    if win.winfo_exists():
-                        test_lbl.configure(text=result, fg=C["ok"] if "全部可访问" in result else C["warn"])
-                self.after(0, ui)
-            threading.Thread(target=worker, daemon=True).start()
-
-        def save() -> None:
-            name = selected_key()
-            orig_ep = (model_profiles.get(self.cfg, name).get("endpoints") or {})
-            patch: Dict[str, Any] = {"endpoints": {}}
-            for task in ("ground", "vision", "chat"):
-                ep = dict(orig_ep.get(task) or {})
-                ep["base_url"] = vars[f"{task}_url"].get().strip()
-                ep["model"] = vars[f"{task}_model"].get().strip()
-                ep["api_key"] = vars["api_key"].get().strip()
-                try:
-                    ep["timeout"] = float(vars["timeout"].get())
-                except Exception:
-                    ep["timeout"] = 120
-                patch["endpoints"][task] = ep
-            # 保留界面未单独编辑的 complex（云端兜底）独立端点；未配置则随 chat 端点继承。
-            if orig_ep.get("complex"):
-                patch["endpoints"]["complex"] = dict(orig_ep["complex"])
-            chat_ep = patch["endpoints"]["chat"]
-            patch.update({"base_url": chat_ep["base_url"], "model": chat_ep["model"],
-                          "api_key": chat_ep["api_key"], "timeout": chat_ep["timeout"]})
-            model_profiles.update(self.cfg, name, patch, persist=False)
-            model_profiles.activate(self.cfg, name, persist=True)
-            self.cfg.setdefault("llm", {})["secret_portable"] = bool(portable_var.get())
-            self.cfg.setdefault("ui", {})["hide_system_cursor"] = bool(hide_cursor_var.get())
-            self._apply_cursor_policy()
-            # 手动选档：勾选自动则下次启动重新探测，否则锁定当前档位
-            sel = self.cfg.setdefault("model_selection", {})
-            sel["auto"] = bool(auto_var.get())
-            sel["locked"] = not bool(auto_var.get())
-            sel["last_profile"] = name
-            self.llm = LLM(self.cfg)
-            self.ocr = OCR(self.cfg)
-            # 同步刷新助手内部缓存的 LLM 实例，避免对话仍走旧端点
-            self.assistant.refresh_llm(self.cfg)
-            self._refresh_status()
-            self.log(f"已切换到「{key_to_label.get(name, name)}」· {self.llm.model}（重启后仍生效）", "ok")
-            win.destroy()
-
-        tools = tk.Frame(win, bg=C["bg"])
-        tools.grid(row=14, column=0, columnspan=3, sticky="w", padx=18, pady=(12, 0))
-        tk.Checkbutton(
-            tools, text="隐藏系统鼠标指针（叠加的多光标仍显示；只在小莹窗口内生效）",
-            variable=hide_cursor_var, bg=C["bg"], fg=C["sub"], selectcolor=C["panel2"],
-            activebackground=C["bg"], activeforeground=C["text"],
-            font=(self.th["family"], 9)).pack(side="left", padx=(0, 18))
-        self._btn(tools, "打开模型文件夹", self._open_model_library,
-                  kind="primary", small=True).pack(side="left", padx=(0, 8))
-        self._btn(tools, "Excel/WPS 连接器", lambda: self._open_excel_connector(win),
-                  kind="normal", small=True).pack(side="left", padx=(0, 8))
-        self._btn(tools, "利润成本假设", lambda: self._open_profit_settings(win),
-                  kind="normal", small=True).pack(side="left", padx=(0, 8))
-        self._btn(tools, "浏览器连接", lambda: self._open_browser_settings(win),
-                  kind="normal", small=True).pack(side="left", padx=(0, 8))
-        self._btn(tools, "清理缓存", lambda: self._open_cache_cleaner(win),
-                  kind="normal", small=True).pack(side="left")
-
-        footer = tk.Frame(win, bg=C["panel"], height=64)
-        footer.grid(row=16, column=0, columnspan=3, sticky="ew", padx=0, pady=(16, 0))
-        footer.pack_propagate(False)
-        tk.Frame(footer, bg=C["line"], height=1).pack(fill="x", side="top")
-        self._btn(footer, "保存并切换", save, kind="primary").pack(side="right", padx=(8, 18), pady=12)
-        self._btn(footer, "取消", win.destroy, kind="normal", small=True).pack(side="right", padx=4, pady=12)
-        self._btn(footer, "端点自检", do_test, kind="normal", small=True).pack(side="left", padx=18, pady=12)
-
+            from .settings_ui import open_settings
+            return open_settings(self)
+        except Exception as e:
+            try:
+                self.log(f"打开设置失败：{e}", "error")
+            except Exception:
+                pass
+            messagebox.showerror("设置", f"打开失败：{e}")
     def _refresh_model_catalog(self) -> Optional[str]:
         """生成“设置同名档位”的模型库目录，返回路径。"""
         try:
@@ -4220,7 +4031,14 @@ class App(tk.Tk):
     def report_callback_exception(self, exc, val, tb):
         """Tk 回调异常不再只打到控制台，同时写入 crash.log，并把原因告诉用户。"""
         text = "".join(traceback.format_exception(exc, val, tb))
-        path = _write_crash("Tk 回调异常", text)
+        # 窗口销毁后残留的定时器会抛 TclError（invalid command name 等），
+        # 这是收尾噪音，不是用户操作出错：只落盘，不弹提示、不刷界面日志。
+        quiet = isinstance(val, tk.TclError) and any(
+            k in str(val) for k in ("invalid command name", "application has been destroyed",
+                                    "can't invoke", "bad window path"))
+        path = _write_crash("Tk 回调异常", text) if not quiet else ""
+        if quiet:
+            return
         try:
             self.log("界面回调异常：" + str(val) + ("（已写入 " + path + "）" if path else ""), "error")
         except Exception:

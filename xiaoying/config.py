@@ -375,21 +375,46 @@ def apply_active_profile(cfg: Dict[str, Any], name: str | None = None) -> Dict[s
     return cfg
 
 
+# 读取缓存：(路径, mtime_ns, size) -> 已经解封完的配置字典。
+# 以前每次 load_config 都要读盘 + 逐项 DPAPI 解密，界面里几处热路径反复调用会掉帧。
+_CFG_CACHE: Dict[str, Any] = {"key": None, "data": None}
+
+
+def _cfg_cache_key(p: Path) -> tuple:
+    try:
+        st = p.stat()
+        return (str(p), st.st_mtime_ns, st.st_size)
+    except Exception:
+        return (str(p), 0, 0)
+
+
 def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
     p = Path(path) if path else ROOT / "config.json"
+    key = _cfg_cache_key(p)
+    if _CFG_CACHE["key"] == key and _CFG_CACHE["data"] is not None:
+        return copy.deepcopy(_CFG_CACHE["data"])
     cfg = copy.deepcopy(DEFAULTS)
     if p.exists():
         try:
             from . import secret_vault
             n, state = secret_vault.migrate_file(p)
             if n:
-                print(f"[config] 已将 {n} 个明文密钥加密写入 {p.name}（DPAPI）")
+                try:
+                    from . import app_log
+                    app_log.record("info", "config", None,
+                                   f"已将 {n} 个明文密钥加密写入 {p.name}（DPAPI）")
+                except Exception:
+                    pass
             raw = json.loads(p.read_text(encoding="utf-8-sig"))
             cfg = _merge(cfg, raw)
             cfg = secret_vault.unseal_config(cfg)
             cfg["_secrets"] = {"migrated": n, "state": state}
         except Exception as e:  # 配置损坏时不影响启动
-            print(f"[config] 读取失败 {p}: {e}")
+            try:
+                from . import app_log
+                app_log.record("error", "config.load", e, f"配置读取失败 {p}")
+            except Exception:
+                pass
             cfg["_secrets"] = {"migrated": 0, "state": "error", "error": str(e)}
     cfg["_path"] = str(p)
     # v3.10.3：旧配置里的 D 盘共享目录迁移到安装目录，换电脑不再依赖 D 盘。
@@ -405,6 +430,12 @@ def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
         cfg["_perf"] = perf.apply(cfg)
     except Exception as e:
         cfg["_perf"] = {"error": str(e)}
+    # 存一份解封后的结果，下次同文件同 mtime 直接深拷贝返回（省掉逐项 DPAPI 解密）
+    try:
+        _CFG_CACHE["key"] = _cfg_cache_key(p)
+        _CFG_CACHE["data"] = copy.deepcopy(cfg)
+    except Exception:
+        pass
     return cfg
 
 
@@ -418,3 +449,8 @@ def save_config(cfg: Dict[str, Any]) -> None:
     tmp = p.with_suffix(p.suffix + ".tmp")
     tmp.write_text(json.dumps(sealed, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, p)
+    try:
+        _CFG_CACHE["key"] = None
+        _CFG_CACHE["data"] = None
+    except Exception:
+        pass

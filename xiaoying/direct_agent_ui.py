@@ -25,12 +25,12 @@ from .agent import Xiaoying
 from .ops import Ctx
 
 FAM = "Microsoft YaHei UI"
-BG = "#C6D5D9"
-CARD = "#D9E4E7"
-TEXT = "#18262D"
-SUB = "#3E535B"
-MUTED = "#5A7078"
-DARK = "#245868"
+BG = "#EDF0F4"
+CARD = "#F6F7F9"
+TEXT = "#12171C"
+SUB = "#5A6672"
+MUTED = "#6B7783"
+DARK = "#1A2026"
 
 
 def _has(text: str, *words: str) -> bool:
@@ -434,7 +434,7 @@ class DirectAgentWindow(tk.Toplevel):
                  font=(FAM, 18, "bold")).pack(side="left", padx=(24, 8), pady=(18, 0), anchor="n")
         tk.Label(top, text="一句话，直接看屏幕 / 操作界面 / 生成文件", bg=CARD, fg=SUB,
                  font=(FAM, 10)).pack(side="left", pady=(25, 0), anchor="n")
-        tk.Label(top, text="截图只在内存，不落盘", bg=CARD, fg="#168A4A",
+        tk.Label(top, text="截图只在内存，不落盘", bg=CARD, fg="#1F7A4C",
                  font=(FAM, 9, "bold")).pack(side="right", padx=24, pady=(20, 0), anchor="n")
 
         chips = tk.Frame(self, bg=BG)
@@ -459,11 +459,11 @@ class DirectAgentWindow(tk.Toplevel):
                            font=(FAM, 10), wrap="word", padx=16, pady=12,
                            state="disabled", spacing1=3, spacing3=3)
         self.log.pack(fill="both", expand=True)
-        self.log.tag_configure("step", foreground="#2E6E84", font=(FAM, 10, "bold"))
-        self.log.tag_configure("ok", foreground="#168A4A", font=(FAM, 10, "bold"))
-        self.log.tag_configure("warn", foreground="#B97312")
-        self.log.tag_configure("error", foreground="#C23A3A")
-        self.log.tag_configure("ai", foreground="#2E6E84")
+        self.log.tag_configure("step", foreground="#2C343C", font=(FAM, 10, "bold"))
+        self.log.tag_configure("ok", foreground="#1F7A4C", font=(FAM, 10, "bold"))
+        self.log.tag_configure("warn", foreground="#9A6414")
+        self.log.tag_configure("error", foreground="#B03A3A")
+        self.log.tag_configure("ai", foreground="#2C343C")
         self.log.tag_configure("info", foreground=SUB)
 
         self.result = tk.Frame(body, bg=CARD)
@@ -471,7 +471,7 @@ class DirectAgentWindow(tk.Toplevel):
 
         bottom = tk.Frame(self, bg=BG)
         bottom.pack(side="bottom", fill="x", padx=20, pady=(0, 16))
-        self.entry = tk.Text(bottom, height=3, bg="#C6D5D9", fg=TEXT, relief="flat", bd=0,
+        self.entry = tk.Text(bottom, height=3, bg="#EDF0F4", fg=TEXT, relief="flat", bd=0,
                              font=(FAM, 10), wrap="word", padx=12, pady=10,
                              insertbackground=TEXT)
         self.entry.pack(side="left", fill="both", expand=True)
@@ -486,7 +486,7 @@ class DirectAgentWindow(tk.Toplevel):
         self.btn_stop = tk.Button(side, text="停止", command=self._stop,
                                   bg=CARD, fg=SUB, relief="flat", bd=0,
                                   font=(FAM, 9), padx=18, pady=6, cursor="hand2",
-                                  highlightthickness=1, highlightbackground="#AEBFC6")
+                                  highlightthickness=1, highlightbackground="#D5DBE2")
         self.btn_stop.pack(fill="x", pady=(6, 0))
         self.status = tk.Label(self, text="就绪", bg=BG, fg=MUTED, font=(FAM, 9), anchor="w")
         self.status.pack(side="bottom", fill="x", padx=24, pady=(0, 8))
@@ -507,8 +507,8 @@ class DirectAgentWindow(tk.Toplevel):
         self.abort.clear()
         self._clear_result()
         self._log("你：" + text, "step")
-        self.status.configure(text="执行中…", fg="#2E6E84")
-        self.btn_run.configure(state="disabled", bg="#9FB6BD")
+        self.status.configure(text="执行中…", fg="#2C343C")
+        self.btn_run.configure(state="disabled", bg="#C9D0D8")
         router = DirectRouter(self.app, self._emit_thread, self._confirm_from_thread, self.abort)
         self.worker = threading.Thread(target=self._run_worker, args=(router, text), daemon=True)
         self.worker.start()
@@ -522,7 +522,7 @@ class DirectAgentWindow(tk.Toplevel):
 
     def _stop(self):
         self.abort.set()
-        self.status.configure(text="已请求停止", fg="#B97312")
+        self.status.configure(text="已请求停止", fg="#9A6414")
         self._log("已请求停止；当前动作执行完后退出。", "warn")
 
     # ------------------------------------------------------------ 线程通信
@@ -565,7 +565,7 @@ class DirectAgentWindow(tk.Toplevel):
     def _finish(self, r: Dict[str, Any]):
         self.btn_run.configure(state="normal", bg=DARK)
         ok = bool(r.get("ok"))
-        self.status.configure(text="完成" if ok else "未完成", fg="#168A4A" if ok else "#C23A3A")
+        self.status.configure(text="完成" if ok else "未完成", fg="#1F7A4C" if ok else "#B03A3A")
         self._log(("完成：" if ok else "未完成：") + str(r.get("message") or ""), "ok" if ok else "error")
         files = [p for p in (r.get("files") or []) if p]
         if files:
@@ -593,7 +593,7 @@ class DirectAgentWindow(tk.Toplevel):
             tk.Label(row, text=p, bg=CARD, fg=SUB, font=(FAM, 9),
                      anchor="w").pack(side="left", fill="x", expand=True)
             tk.Button(row, text="打开", command=lambda x=p: office_skill.open_path(x),
-                      bg=CARD, fg="#2E6E84", relief="flat", bd=0, font=(FAM, 9, "bold"),
+                      bg=CARD, fg="#2C343C", relief="flat", bd=0, font=(FAM, 9, "bold"),
                       padx=8, cursor="hand2").pack(side="right")
 
 

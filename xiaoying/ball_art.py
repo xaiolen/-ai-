@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
-"""小莹桌面小球的美术资源：按参考（Kimi 桌宠蓝色胶体球）1:1 复刻。
+"""小莹桌面小球：蓝色胶体球 + 银白光晕 + 两种极简表情。
 
-造型要点（对着参考视频逐帧量出来的）：
-- 一颗接近正圆的蓝色胶体球，顶部偏亮 #5BA5FF，中段 #2E8AF7，底部压深 #1B6ED6；
-- 球缘一圈更深的蓝做"厚度"，外面再裹一层很淡的蓝色柔光；
-- 脸上两只白色 "＞ ＜" 眼睛（像眯着笑），中间下面一个小嘴；
-- 整颗球占满画布，不带任何文字和多余装饰。
+口径（按用户指定的参考）：
+- 球身是蓝色胶体，外面裹一圈银白柔光，**不要黑色描边**（旧版那圈黑边最丑）；
+- 表情只有两种：``--``（两条横线，安静/犯困）和 ``><``（挤成两条斜线，嬉闹/被戳）；
+- 中间**不画小圆嘴**，整张脸只留两只眼；
+- 犯困时右上角飘 z，其它时候什么都没有。
+
+性能：球体（渐变 + 银光 + 边光）只渲染一次并缓存；表情层每帧单独画再合成。
 """
 from __future__ import annotations
 
 import math
 
-_CACHE = {}
+_BODY_CACHE: dict = {}
 
 
 def _hex(c: str) -> tuple[int, int, int]:
@@ -19,119 +21,185 @@ def _hex(c: str) -> tuple[int, int, int]:
     return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
 
 
-def _mix(a, b, t) -> tuple[int, int, int]:
-    return (int(a[0] + (b[0] - a[0]) * t),
-            int(a[1] + (b[1] - a[1]) * t),
-            int(a[2] + (b[2] - a[2]) * t))
-
-
-TOP = _hex("5BA5FF")
-MID = _hex("2E8CF8")
-BOT = _hex("1B6ED6")
-RIM = _hex("0C55AE")
+TOP = _hex("6FB2FF")
+MID = _hex("3390F6")
+BOT = _hex("1D70D8")
+DEEP = _hex("14559F")
 EYE = _hex("FFFFFF")
-MOUTH = _hex("69B4FF")
+SILVER = (232, 240, 250)
 
 
-def render(size: int, hover: bool = False):
-    """返回一张 RGBA 图（size×size），带透明背景，可直接塞进 Tk。"""
+# ---------------------------------------------------------------- 球体（缓存）
+def _build_body(size: int, hover: bool):
+    """渲染球体 RGBA（含银白光晕，不含表情），同尺寸/同悬停态只算一次。"""
     key = (size, hover)
-    if key in _CACHE:
-        return _CACHE[key]
+    if key in _BODY_CACHE:
+        return _BODY_CACHE[key]
     try:
         import numpy as np
-        from PIL import Image, ImageDraw, ImageFilter
+        from PIL import Image, ImageDraw
     except Exception:
+        _BODY_CACHE[key] = None
         return None
 
-    ss = 4
-    n = size * ss
+    n = size
     cx = cy = n / 2.0
-    R = n * 0.5 - n * 0.055           # 球半径，四周留一点柔光位置
+    # 球体只占窗口 76%，剩下留给银光晕；光晕不会被 Tk 抠图色裁掉
+    R = n * 0.345
     if hover:
-        R += n * 0.008
+        R += n * 0.006
 
-    # 1) 球体：竖直渐变 + 左上柔和高光
     yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
     dx = (xx - cx) / R
     dy = (yy - cy) / R
     dist = np.sqrt(dx * dx + dy * dy)
-    inside = dist <= 1.0
 
-    t = (yy / n).astype(np.float32)
-    tt = np.clip((t - 0.18) / 0.72, 0.0, 1.0)
-    col = np.zeros((n, n, 3), np.float32)
+
+    # ---- 球体渐变：上亮下深
+    t = (yy / (2 * R) - (cy - R) / (2 * R)).astype(np.float32)
+    tt = np.clip(t, 0.0, 1.0)
     c_top = np.array(TOP, np.float32)
     c_mid = np.array(MID, np.float32)
     c_bot = np.array(BOT, np.float32)
     f = tt[..., None]
-    lower = f <= 0.5
-    col[:] = np.where(lower, c_top + (c_mid - c_top) * (f * 2.0),
-                      c_mid + (c_bot - c_mid) * ((f - 0.5) * 2.0))
+    lower = f <= 0.55
+    col = np.where(lower, c_top + (c_mid - c_top) * (f / 0.55),
+                   c_mid + (c_bot - c_mid) * ((f - 0.55) / 0.45))
 
-    # 左上方高光：偏白偏亮的一块（参考里球顶有块更浅的亮部）
-    hx, hy, hr = -0.34, -0.40, 0.62
+    # 左上主高光
+    hx, hy, hr = -0.36, -0.42, 0.58
     hd = np.sqrt(((dx - hx) ** 2 + (dy - hy) ** 2)) / hr
-    glow = np.clip(1.0 - hd, 0.0, 1.0) ** 2.0
-    col += (np.array([255, 255, 255], np.float32) - col) * (glow[..., None] * 0.42)
+    glow = np.clip(1.0 - hd, 0.0, 1.0) ** 2.2
+    col += (np.array([255, 255, 255], np.float32) - col) * (glow[..., None] * 0.46)
 
-    # 边缘：外圈压深，做出胶体的"厚度"
-    edge = np.clip((dist - 0.62) / 0.38, 0.0, 1.0)[..., None]
-    col = col * (1 - edge * 0.72) + np.array(RIM, np.float32) * (edge * 0.72)
+    # 右下环境反光（银光打进球里，蓝色才不死）
+    rx0, ry0 = 0.42, 0.46
+    rd = np.sqrt(((dx - rx0) ** 2 + (dy - ry0) ** 2)) / 0.52
+    rglow = np.clip(1.0 - rd, 0.0, 1.0) ** 2.6
+    col += (np.array(SILVER, np.float32) - col) * (rglow[..., None] * 0.26)
 
-    # 底部一点点环境反光，别让它看着像死球
-    hi = np.clip((dist - 0.86) / 0.14, 0.0, 1.0) * np.clip((dy - 0.15) / 0.85, 0.0, 1.0)
-    col += (np.array([150, 200, 255], np.float32) - col) * (hi[..., None] * 0.18)
+    # 球缘内侧一圈白光（把球托起来），球本身不用深色收边——边缘不要任何黑
+    rim = np.clip((dist - 0.86) / 0.14, 0.0, 1.0)[..., None]
+    col = col + (np.array(SILVER, np.float32) - col) * (rim * 0.42)
 
-    alpha = np.where(inside, 255.0, 0.0).astype(np.uint8)
-    body = np.dstack([np.clip(col, 0, 255).astype(np.uint8), alpha])
-    ball = Image.fromarray(body, "RGBA")
+    # 球缘最后 3px 往白色收，抗锯齿的半点像素也不会露出深色描边
+    edge = np.clip((dist - 0.94) / 0.06, 0.0, 1.0)[..., None]
+    col = col + (np.full_like(col, 255.0) - col) * (edge ** 1.5 * 0.92)
 
-    # 2) 球缘一圈很细的深蓝描边（参考里球是"描了边"的，不然在深色桌面上糊成一团）
-    sh = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    d = ImageDraw.Draw(sh)
-    d.ellipse([cx - R, cy - R, cx + R, cy + R], outline=(9, 46, 104, 210),
-              width=max(2, int(n * 0.006)))
-    d.ellipse([cx - R * 0.985, cy - R * 0.985, cx + R * 0.985, cy + R * 0.985],
-              outline=(120, 185, 255, 60), width=max(1, int(n * 0.004)))
-    sh.alpha_composite(ball)
-    if hover:
-        # 悬停时球外再裹一层很淡的亮蓝，提示"可以点"
-        ring = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-        ImageDraw.Draw(ring).ellipse(
-            [cx - R - n * 0.012, cy - R - n * 0.012, cx + R + n * 0.012, cy + R + n * 0.012],
-            outline=(150, 205, 255, 150), width=max(2, int(n * 0.008)))
-        ring.alpha_composite(sh)
-        sh = ring
+    # 白色阴影：球外由白到透明的一圈柔光（真正的半透明，靠分层窗口直出）
+    # 起点从球缘内侧 0.97 就开始，盖住抗锯齿那一两像素，否则球缘会漏出一圈深色细线
+    halo = np.clip((dist - 0.97) / 0.42, 0.0, 1.0)
+    halo_a = np.where(dist > 0.97, (1.0 - halo) ** 2.2, 0.0) * (128.0 if hover else 108.0)
 
-    # 3) 表情：两只白色 "＞ ＜" + 小嘴
-    d2 = ImageDraw.Draw(sh)
-    er = R * 0.150                     # 眼睛半宽
-    ey = cy - R * 0.105
-    exl = cx - R * 0.255
-    exr = cx + R * 0.255
-    w = er * 0.86                      # 笔画粗细（参考里是粗体"＞"，不是细箭头）
+    col = np.clip(col, 0, 255)
+    # 球体边缘 2.2px 抗锯齿 + 外侧白柔光
+    body_a = np.clip((1.0 - dist) * R / 2.2, 0.0, 1.0) * 255.0
+    alpha = np.maximum(body_a, halo_a).astype(np.uint8)
+    white = np.full((n, n, 3), 255.0, np.float32)
+    rgb = np.where((dist <= 1.0)[..., None], col, white)
+    img = Image.fromarray(np.dstack([rgb.astype(np.uint8), alpha]), "RGBA")
 
-    def chevron(x, y, flip: bool):
-        """把 ">" / "<" 画成两笔粗线，笔画粗细均匀，末端带圆角。"""
-        s = -1 if flip else 1
-        pts = [(x - er * s, y - er * 0.78), (x + er * s, y), (x - er * s, y + er * 0.78)]
-        d2.line(pts, fill=(18, 66, 138, 235), width=int(w * 1.28), joint="curve")
-        d2.line(pts, fill=EYE + (255,), width=int(w), joint="curve")
+    _BODY_CACHE[key] = img
+    return img
 
-    chevron(exl, ey, flip=False)      # 左眼 "＞"
-    chevron(exr, ey, flip=True)       # 右眼 "＜"
 
-    mw, mh = R * 0.062, R * 0.085
-    d2.ellipse([cx - mw, cy + R * 0.145 - mh, cx + mw, cy + R * 0.145 + mh],
-               fill=MOUTH + (235,))
+# ---------------------------------------------------------------- 表情层
+def _face_layer(size: int, gaze, expr: str, blink: float, bounce: float):
+    """透明 RGBA 表情层：只有 ``--`` / ``><`` 两种眼，没有嘴。"""
+    from PIL import Image, ImageDraw, ImageFont
 
-    out = sh.resize((size, size), Image.LANCZOS)
-    # Tk 的 -transparentcolor 只认"某一个颜色"当透明，不认 alpha：
-    # 所以把球先高质量合成到抠图色 (#010203) 上，再交出去——
-    # 球外全是纯抠图色 → 完全透明；球缘 1~2px 的边缘把抠图色混进来，
-    # 正好就是参考里那圈很细的深色描边，不会出现锯齿，也不会糊出一圈脏光。
-    bg = Image.new("RGB", (size, size), (1, 2, 3))
-    bg.paste(out, (0, 0), out)
-    _CACHE[key] = bg
-    return bg
+    n = size
+    layer = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    cx = cy = n / 2.0
+    R = n * 0.345
+
+    gx = max(-1.0, min(1.0, float(gaze[0])))
+    gy = max(-1.0, min(1.0, float(gaze[1])))
+    blink = max(0.0, min(1.0, float(blink)))
+
+    oy = -math.sin(bounce * math.pi) * R * 0.08
+    ey = cy - R * 0.06 + oy + gy * R * 0.18
+    exl = cx - R * 0.275 + gx * R * 0.22
+    exr = cx + R * 0.275 + gx * R * 0.22
+    half = R * 0.155
+    th = max(2, int(R * 0.075))
+    eye = EYE + (238,)
+
+    def _bar(ex, y, squeeze: float = 0.0):
+        """一条横线：``--``。blink 让它变细变短，squeeze 让它略微内收。"""
+        hh = max(0.10, 0.5 - 0.42 * blink)
+        ln = half * (1.0 - 0.28 * blink) * (1.0 - 0.30 * squeeze)
+        d.line([ex - ln, y - hh, ex + ln, y + hh], fill=eye,
+               width=max(2, int(th * (1.0 - 0.45 * blink))))
+
+    def _chev(ex, y, inward: int):
+        """``><`` 的一半：两笔斜线在靠内一侧相交。"""
+        ln = half * 0.92
+        hh = R * 0.115
+        tipx = ex + inward * ln
+        d.line([ex - inward * ln, y - hh, tipx, y], fill=eye, width=th)
+        d.line([ex - inward * ln, y + hh, tipx, y], fill=eye, width=th)
+
+    if expr == "playful":
+        # >< ：左眼尖朝右，右眼尖朝左，挤在一起像在笑
+        for ex in (exl, exr):
+            _chev(ex, ey, 1 if ex == exl else -1)
+    elif expr == "sleepy":
+        # 犯困：两条横线整体压低，右上飘两个 z
+        sy = ey + R * 0.10
+        for ex in (exl, exr):
+            _bar(ex, sy, squeeze=0.25)
+        try:
+            fz = ImageFont.load_default(size=max(9, int(R * 0.28)))
+        except Exception:
+            fz = ImageFont.load_default()
+        d.text((cx + R * 0.30, cy - R * 0.50), "z", font=fz, fill=EYE + (210,))
+        d.text((cx + R * 0.46, cy - R * 0.68), "Z", font=fz, fill=EYE + (150,))
+    else:
+        # 安静：就是两条横线
+        for ex in (exl, exr):
+            _bar(ex, ey)
+
+    return layer
+
+
+def render_rgba(size: int, hover: bool = False, gaze=(0.0, 0.0),
+                expr: str = "idle", blink: float = 0.0, bounce: float = 0.0):
+    """带 alpha 的整帧：只有分层窗口（UpdateLayeredWindow）能吃，白柔光靠它才显示得出来。"""
+    body = _build_body(size, hover)
+    if body is None:
+        return None
+    out = body.copy()
+    try:
+        out.alpha_composite(_face_layer(size, gaze, expr, blink, bounce))
+    except Exception:
+        pass
+    return out
+
+
+def render_frame(size: int, hover: bool = False, gaze=(0.0, 0.0),
+                 expr: str = "idle", blink: float = 0.0, bounce: float = 0.0):
+    """给 Tk 画布用的 RGB 帧：把半透明像素硬切成 有/无，避免又出现灰黑边。"""
+    out = render_rgba(size, hover=hover, gaze=gaze, expr=expr, blink=blink, bounce=bounce)
+    if out is None:
+        return None
+    try:
+        import numpy as np
+        from PIL import Image
+        a = np.array(out.getchannel("A"))
+        mask = Image.fromarray(((a >= 200) * 255).astype("uint8"), "L")
+        rgb = out.convert("RGB")
+        bg = Image.new("RGB", (size, size), (1, 2, 3))
+        bg.paste(rgb, (0, 0), mask)
+        return bg
+    except Exception:
+        from PIL import Image
+        bg = Image.new("RGB", (size, size), (1, 2, 3))
+        bg.paste(out.convert("RGB"), (0, 0), out.getchannel("A"))
+        return bg
+
+
+def render(size: int, hover: bool = False):
+    """静态默认帧（兼容旧调用）。"""
+    return render_frame(size, hover=hover)

@@ -42,8 +42,8 @@ _SHAPE: Tuple[Tuple[float, float], ...] = (
 _H = 25.0                       # 光标像素高度（尖端到尾巴最下端）
 _FILL = "#F5FAFE"
 _EDGE = "#16232B"
-_TICK_MS = 12                   # 运动中帧间隔（≈83fps）
-_IDLE_TICK_MS = 260             # 待命时低频跑，只做几何跟随
+_TICK_MS = 16                   # 运动中帧间隔（≈60fps，比 83fps 省一成 CPU 且看不出差别）
+_IDLE_TICK_MS = 420             # 待命时低频跑，只做几何跟随
 _STAGGER = 0.035                # 多只光标依次出发的间隔（秒），形成流程感
 _SPEED = 1250.0                 # 目标速度 px/s，用于换算单段补间时长
 _DUR_MIN = 0.065
@@ -107,11 +107,17 @@ class CursorLayer:
         self._enabled = True
         self._count = 8
         self._purpose = ""
-        self._visible = True
+        # 默认不显示覆盖层：只有 AI 代操作演示（fan/burst）时才上图，
+        # 平时桌面上不挂任何透明窗，从根上杜绝"点不到主窗口"。
+        self._visible = False
         self._root_box = None
         self._pending: List[Tuple[float, float, float]] = []  # (x, y, delay)
         self._last_raise = 0.0
         self._done_at = 0.0
+        self._hwnd = None
+        self._ex_style_job = None
+        self._hide_job = None
+        self._ex_check = 0
 
     # ------------------------------------------------------------------ 建窗
     def attach(self, root: tk.Misc, count: int = 8) -> bool:
@@ -135,17 +141,19 @@ class CursorLayer:
                     w.wm_attributes("-transparentcolor", "#010203")
                 except Exception:
                     pass
-                try:
-                    w.wm_attributes("-topmost", True)
-                except Exception:
-                    pass
+                # 注意：不要在这里用 wm_attributes("-topmost", True)。
+                # Tk 切换 topmost 会按它自己维护的 exstyle 重写 GWL_EXSTYLE，
+                # 把下面 Python 侧补的 TRANSPARENT / NOACTIVATE 位冲掉，
+                # 覆盖窗就会变成"不穿透"，把主窗口的点击和拖动全吃掉。
+                # 置顶一律走 Win32 SetWindowPos（见 _raise）。
                 self._cv = tk.Canvas(w, bg="#010203", highlightthickness=0, bd=0)
                 self._cv.pack(fill="both", expand=True)
                 self._root = r
                 self._count = max(1, min(12, int(count or 8)))
                 self._build_cursors()
                 self._sync_geometry()
-                self._click_through(w)
+                self._ensure_exstyle(w)
+                self._win32_top(w)
                 w.update_idletasks()
                 for c in self._cursors:
                     c.x = c.tx = c.sx = float(self._anchor[0])
@@ -161,22 +169,64 @@ class CursorLayer:
                 self._cv = None
                 return False
 
-    def _click_through(self, win: tk.Toplevel) -> None:
-        """透明穿透 + 不抢焦点 + 工具窗，保证不挡真鼠标点击。"""
+    # ------------------------------------------------------------------ Win32
+    @staticmethod
+    def _hwnd_of(win: tk.Toplevel):
         try:
             import ctypes
             from ctypes import wintypes
             u = ctypes.windll.user32
-            hwnd = u.GetParent(win.winfo_id()) or win.winfo_id()
+            return wintypes.HWND(u.GetParent(win.winfo_id()) or win.winfo_id())
+        except Exception:
+            return None
+
+    def _ensure_exstyle(self, win: tk.Toplevel) -> None:
+        """透明穿透 + 不抢焦点 + 工具窗，保证不挡真鼠标点击。
+
+        必须在每一次可能改写 exstyle 的操作之后重新补位；Tk 的 topmost
+        切换会清掉这些位（历史上就是这么把主窗口点击全吞掉的）。
+        """
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            hwnd = self._hwnd_of(win)
+            if not hwnd:
+                return
             GWL_EXSTYLE = -20
             WS_EX_LAYERED = 0x00080000
             WS_EX_TRANSPARENT = 0x00000020
             WS_EX_NOACTIVATE = 0x08000000
             WS_EX_TOOLWINDOW = 0x00000080
-            cur = u.GetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE)
-            u.SetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE,
-                             cur | WS_EX_LAYERED | WS_EX_TRANSPARENT
-                             | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+            WANT = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            cur = u.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if (cur & WANT) != WANT:
+                u.SetWindowLongW(hwnd, GWL_EXSTYLE, cur | WANT)
+                # 改完 exstyle 必须带 FRAMECHANGED，系统才会重算窗口外观/命中测试
+                SWP_NOMOVE = 0x0002
+                SWP_NOSIZE = 0x0001
+                SWP_NOACTIVATE = 0x0010
+                SWP_FRAMECHANGED = 0x0020
+                u.SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+        except Exception:
+            pass
+
+    def _win32_top(self, win: tk.Toplevel) -> None:
+        """用 Win32 把自己排到 topmost 组最前；不经过 Tk 的 topmost 属性切换。"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            hwnd = self._hwnd_of(win)
+            if not hwnd:
+                return
+            HWND_TOPMOST = -1
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOACTIVATE = 0x0010
+            u.SetWindowPos(hwnd, wintypes.HWND(HWND_TOPMOST), 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
         except Exception:
             pass
 
@@ -198,6 +248,12 @@ class CursorLayer:
                 except Exception:
                     pass
                 self._job = None
+            if self._hide_job is not None:
+                try:
+                    self._win.after_cancel(self._hide_job)
+                except Exception:
+                    pass
+                self._hide_job = None
             if self._win is not None:
                 try:
                     self._win.destroy()
@@ -228,10 +284,13 @@ class CursorLayer:
             if box == self._root_box and self._win is not None:
                 return
             self._root_box = box
-            x = box[0] - 40
-            y = box[1] - 40
-            w = max(320, box[2] + 80)
-            h = max(240, box[3] + 80)
+            # 只比客户区大 12px 做描边余量，不再外扩 40px 把主窗口标题栏
+            # 也盖进去（标题栏被盖住就没法拖窗口了）。
+            pad = 12
+            x = box[0] - pad
+            y = box[1] - pad
+            w = max(320, box[2] + pad * 2)
+            h = max(240, box[3] + pad * 2)
             self._origin = (x, y)
             self._size = (w, h)
             # 待命点放在窗口右下角内侧，不压住正文和表格
@@ -246,24 +305,24 @@ class CursorLayer:
             w = self._win
             if w is not None and self._visible and not w.winfo_viewable():
                 w.deiconify()
+                self._ensure_exstyle(w)
+                self._win32_top(w)
                 w.lift()
-                self._raise()
             elif w is not None and not self._visible and w.winfo_viewable():
                 w.withdraw()
         except Exception:
             pass
 
     def _raise(self) -> None:
-        """贴回最顶层：主窗口/选品窗也是 topmost，光靠 lift() 会被盖住。"""
+        """贴回最顶层：全程 Win32，不碰 Tk 的 -topmost 属性（避免被重写 exstyle）。"""
         try:
             w = self._win
             if w is None:
                 return
-            # 先取消再重设 topmost，可以把自己重新排到 topmost 组的最前面
-            w.attributes("-topmost", False)
-            w.attributes("-topmost", True)
+            self._ensure_exstyle(w)
+            self._win32_top(w)
             w.lift()
-            _dbg("raise tk ok")
+            _dbg("raise win32 ok")
         except Exception as exc:
             _dbg("raise fail %r" % (exc,))
 
@@ -282,6 +341,9 @@ class CursorLayer:
                 return
             self._sync_geometry()
             self._purpose = purpose
+            # AI 出手时才把覆盖层显出来；平时它是 withdraw 的，不挡任何点击
+            self._visible = True
+            self._sync_shown()
             _dbg("fan %d pts %s" % (len(pts), pts[:3]))
             self._phase = "active"
             self._last_active = time.time()
@@ -345,6 +407,27 @@ class CursorLayer:
             self._last_active = 0.0
             self._paint()
             self._schedule()
+            # 收工后短暂停留再把覆盖层 withdraw，避免一直压在主窗口上
+            try:
+                if self._hide_job is not None:
+                    self._win.after_cancel(self._hide_job)
+            except Exception:
+                pass
+            if hard:
+                self._visible = False
+                self._sync_shown()
+            else:
+                try:
+                    self._hide_job = self._win.after(1400, self._hide_now)
+                except Exception:
+                    self._hide_job = None
+
+    def _hide_now(self) -> None:
+        self._hide_job = None
+        with self._lock:
+            if self._phase != "active":
+                self._visible = False
+                self._sync_shown()
 
     @property
     def active(self) -> bool:
@@ -382,6 +465,11 @@ class CursorLayer:
         except Exception:
             pass
         now = time.time()
+        # 周期性补回穿透位：防止被系统/其他窗口消息意外清掉 exstyle
+        self._ex_check += 1
+        if self._ex_check >= 20:
+            self._ex_check = 0
+            self._ensure_exstyle(self._win)
         if self._phase == 'active' and now - self._last_raise > 0.3:
             self._last_raise = now
             self._raise()

@@ -31,7 +31,7 @@ except Exception:  # 极少数精简运行库缺少 Pillow 时，主页退回纯
 from . import fastmoss_api, selection_data, selection_store, selection_calibration, theme, __version__
 from . import app_log
 from . import auto_login, mouse_swarm
-from . import imagefetch, glass
+from . import imagefetch, glass, activity
 from .cursor_layer import cursor_layer
 from .browser import browser
 from .config import load_config
@@ -119,13 +119,13 @@ def _round_rect(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float,
 
 # ---------------------------------------------------------------- 电商大屏配色
 DASH = {
-    "bg0": "#0B0B0D", "bg1": "#15161B",
-    "panel": "#1C1D22", "panel2": "#23242B",
-    "line": "#2E2F37", "grid": "#1A1B20",
-    "text": "#F5F5F7", "sub": "#9B9BA2", "dim": "#62636B",
-    "cyan": "#0A84FF", "blue": "#5E5CE6", "violet": "#BF5AF2",
-    "ok": "#30D158", "warn": "#FFD60A", "err": "#FF453A",
-    "gold": "#FFD60A",
+    "bg0": "#03060B", "bg1": "#091722",
+    "panel": "#0A1A24", "panel2": "#0E2029",
+    "line": "#173744", "grid": "#0C1A24",
+    "text": "#EAF6FA", "sub": "#86A6B4", "dim": "#4E6E7C",
+    "cyan": "#37E8CE", "blue": "#3FA9F5", "violet": "#A98BFF",
+    "ok": "#37E39B", "warn": "#FFD166", "err": "#FF6B6B",
+    "gold": "#FF9F45", "glow": "#0A2A33",
 }
 
 # 平台 -> (商品库 platform 键, 大屏标题, 副标口径)
@@ -249,7 +249,7 @@ class RoundChip(tk.Canvas):
                 val = kw.pop(key)
                 if key == "bg":
                     self._fill = val
-                    self._selected = val in ("#245868", "#007AFF", "#007aff",
+                    self._selected = val in ("#1A2026", "#007AFF", "#007aff",
                                              C["accent"], C["accent2"])
                 elif key == "fg":
                     self._fg = val
@@ -660,8 +660,10 @@ class Workbench(tk.Toplevel):
                 self.after_cancel(self._home_draw_job)
             except Exception:
                 pass
-        # 60ms 内的连续缩放只保留最后一次，避免每个像素都跑一遍全量 Canvas
-        self._home_draw_job = self.after(60, self._draw_home_now)
+        # 拖动/缩放期间不重画：连续变化时把重画一路往后推，停手 180ms 才画一次。
+        # 之前 60ms 一画，等于拖动中每帧跑一次全量 Canvas，越拖越卡。
+        self._resize_busy_until = time.monotonic() + 0.18
+        self._home_draw_job = self.after(180, self._draw_home_now)
 
     def _draw_home_now(self) -> None:
         self._home_draw_job = None
@@ -709,7 +711,7 @@ class Workbench(tk.Toplevel):
         except Exception:
             bg_img = None
         if bg_img is None:
-            self._vgrad(0, 0, w, h, "#66797F", "#43525A", tags="home_bg")
+            self._vgrad(0, 0, w, h, "#F4F6F9", "#DCE1E7", tags="home_bg")
             cv.create_oval(w - 430, -170, w + 150, 420, fill="#75878E", outline="", tags="home_bg")
 
         m = self._metrics()
@@ -747,7 +749,7 @@ class Workbench(tk.Toplevel):
 
         section_y = kpi_y + kpi_h + 24
         self._txt(content_x, section_y, "今天先做", 12, C["text"], "bold")
-        self._txt(content_right, section_y + 1, "一个窗口 · 两个入口", 8, "#5A7078", anchor="e")
+        self._txt(content_right, section_y + 1, "一个窗口 · 两个入口", 8, "#6B7783", anchor="e")
         cards_y = section_y + 26
         sel_w = int(content_w * 0.58)
         rpa_w = content_w - sel_w - gap
@@ -964,28 +966,48 @@ class Workbench(tk.Toplevel):
 
     def _dash_card(self, x1: float, y1: float, x2: float, y2: float, title: str,
                    note: str = "", accent: str = "") -> None:
+        """深色玻璃卡：外扩一圈更暗的底做"厚度"，顶边一条亮线压出玻璃高光。"""
         acc = accent or DASH["cyan"]
-        _round_rect(self.home, x1, y1, x2, y2, 16, fill=DASH["panel"],
+        cv = self.home
+        _round_rect(cv, x1 - 1, y1 - 1, x2 + 1, y2 + 1, 17, fill="#061219",
+                    outline="", width=0)
+        _round_rect(cv, x1, y1, x2, y2, 16, fill=DASH["panel"],
                     outline=DASH["line"], width=1)
-        # 左上角一个小色条 + 标题
-        self.home.create_line(x1 + 16, y1 + 17, x1 + 16, y1 + 34,
-                              fill=acc, width=3)
+        # 顶部高光：中间亮、两端淡，像玻璃边缘吃到一道光
+        cv.create_line(x1 + 18, y1 + 1, x1 + (x2 - x1) * 0.55, y1 + 1,
+                       fill="#2C5C6B")
+        # 左上小色条 + 标题
+        cv.create_line(x1 + 16, y1 + 16, x1 + 16, y1 + 34, fill=acc, width=3)
         self._txt(x1 + 26, y1 + 25, title, 11, DASH["text"], "bold")
         if note:
-            self._txt(x2 - 14, y1 + 25, note, 8, DASH["dim"], anchor="e")
+            # 只有真放得下才画右侧小注：卡片窄的时候宁可不画，也不能压到标题上
+            try:
+                tw = _font(11, "bold").measure(title)
+                nw = _font(8).measure(note)
+                fits = (x1 + 26 + tw + 18) < (x2 - 14 - nw)
+            except Exception:
+                fits = True
+            if fits:
+                self._txt(x2 - 14, y1 + 25, note, 8, DASH["dim"], anchor="e")
 
     def _dash_kpi(self, x: float, y: float, cw: float, ch: float, title: str,
                   value: str, note: str, accent: str, icon: str = "") -> None:
-        _round_rect(self.home, x, y, x + cw, y + ch, 16, fill=DASH["panel2"],
+        cv = self.home
+        _round_rect(cv, x - 1, y - 1, x + cw + 1, y + ch + 1, 17, fill="#061219",
+                    outline="", width=0)
+        _round_rect(cv, x, y, x + cw, y + ch, 16, fill=DASH["panel2"],
                     outline=DASH["line"], width=1)
-        self.home.create_line(x + 14, y + 12, x + cw - 14, y + 12,
-                              fill=accent, width=2)
-        self._txt(x + 16, y + 30, title, 9, DASH["sub"])
-        self.home.create_text(x + 16, y + ch * 0.60, text=value, anchor="w",
-                              fill=accent, font=_font(20, "bold"))
-        self._txt(x + 16, y + ch - 18, note, 8, DASH["dim"])
+        cv.create_line(x + 16, y + 1, x + cw * 0.62, y + 1, fill="#2C5C6B")
+        cv.create_line(x + 14, y + 13, x + cw - 14, y + 13, fill=accent, width=2,
+                       stipple="gray50")
+        self._txt(x + 18, y + 32, title, 9, DASH["sub"])
+        cv.create_text(x + 18, y + ch * 0.60, text=value, anchor="w",
+                       fill=accent, font=_font(19, "bold"))
+        self._txt(x + 18, y + ch - 20, note, 8, DASH["dim"])
         if icon:
-            self._txt(x + cw - 16, y + 30, icon, 10, accent, anchor="e")
+            _round_rect(cv, x + cw - 40, y + 20, x + cw - 14, y + 46, 9,
+                        fill="#0B222B", outline="#1D4152", width=1)
+            self._txt(x + cw - 27, y + 33, icon, 10, accent, anchor="center")
 
     # ------------------------------------------------------------ 星野与动效
     def _dash_stars(self, w: int, h: int) -> None:
@@ -1019,23 +1041,44 @@ class Workbench(tk.Toplevel):
             self._star_twinkle = []
 
     def _dash_fx(self, w: int, h: int) -> None:
-        """界面动效层：KPI 扫光、趋势线游标（地球/卫星/星野已随大屏改版去掉）。"""
-        cv = self.home
-        cv.delete("dashfx")
-        t = time.time()
+        """界面动效层：KPI 扫光、趋势线游标（地球/卫星/星野已随大屏改版去掉）。
 
+        性能：光条/游标图元按布局建一次，之后每帧只改坐标（原来每帧 delete + create）。
+        """
+        cv = self.home
+        t = time.time()
+        lines = getattr(self, "_dash_kpi_lines", [])
+        tl = getattr(self, "_dash_trend_line", None)
+        has_tl = bool(tl and len(tl[0]) >= 2)
+        key = (len(lines), round(w, 1), round(h, 1),
+               tuple(x[3] for x in lines) if lines else (),
+               has_tl, tl[1] if has_tl else "")
+        if getattr(self, "_fx_key", None) != key:
+            cv.delete("dashfx")
+            ids = []
+            for _i, (kx1, ky, kx2, col) in enumerate(lines):
+                ids.append(cv.create_line(kx1, ky, kx1, ky, fill=col, width=2,
+                                          stipple="gray50", tags="dashfx"))
+            col = tl[1] if has_tl else DASH["panel"]
+            cur = cv.create_oval(0, 0, 0, 0, fill=col, outline="",
+                                 state="normal" if has_tl else "hidden",
+                                 tags="dashfx")
+            halo = cv.create_oval(0, 0, 0, 0, outline=col, width=1,
+                                  stipple="gray12",
+                                  state="normal" if has_tl else "hidden",
+                                  tags="dashfx")
+            self._fx_ids = (ids, cur, halo)
+            self._fx_key = key
+        ids, cur, halo = self._fx_ids
         # 1) KPI 顶边扫光：一条亮光沿着细线走，四张卡错开相位
-        for i, (kx1, ky, kx2, col) in enumerate(getattr(self, "_dash_kpi_lines", [])):
+        for i, (kx1, ky, kx2, col) in enumerate(lines):
             span = max(1.0, kx2 - kx1)
             frac = (t * 0.42 + i * 0.31) % 1.0
             sx = kx1 + span * frac
-            cv.create_line(sx, ky, min(kx2, sx + 42), ky, fill=col, width=2,
-                           stipple="gray50", tags="dashfx")
-
-        # 4) 趋势线游标：一个亮点沿折线来回走，表示"正在采集中"
-        tl = getattr(self, "_dash_trend_line", None)
-        if tl and len(tl[0]) >= 2:
-            pts, col = tl
+            cv.coords(ids[i], sx, ky, min(kx2, sx + 42), ky)
+        # 2) 趋势线游标：一个亮点沿折线来回走，表示"正在采集中"
+        if has_tl:
+            pts = tl[0]
             n = len(pts) - 1
             pos = (t * 0.34) % 1.0
             pos = pos * 2 if pos <= 0.5 else (1 - pos) * 2
@@ -1044,10 +1087,8 @@ class Workbench(tk.Toplevel):
             k2 = f - i
             x = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * k2
             y = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * k2
-            cv.create_oval(x - 3.4, y - 3.4, x + 3.4, y + 3.4, fill=col,
-                           outline="", tags="dashfx")
-            cv.create_oval(x - 7.5, y - 7.5, x + 7.5, y + 7.5, outline=col,
-                           width=1, stipple="gray12", tags="dashfx")
+            cv.coords(cur, x - 3.4, y - 3.4, x + 3.4, y + 3.4)
+            cv.coords(halo, x - 7.5, y - 7.5, x + 7.5, y + 7.5)
 
     # 雷达五维：名称 + 一句人话解释（直接写在卡片里，别让人猜）
     DASH_RADAR_AXES = (
@@ -1133,41 +1174,57 @@ class Workbench(tk.Toplevel):
 
         以前是一根从圆心射出去的线（用户说"中间这一条线像啥呀"），
         现在改成一片有淡出梯度的扇形：读起来就是雷达在转，不是一根棍子。
+
+        性能：图元建一次、之后只改角度/坐标（不再每帧 delete + create + tag_lower）。
+        Tk 里"重建 + 点阵 stipple"是最贵的一步，复用后单帧从 ~10ms 降到 1–2ms。
         """
         cv = self.home
-        cv.delete("radarsweep")
-        # 1) 扇面：很淡的一层，只用来"打亮"正在扫的那一块，不抢数据面
-        beam = _dash_tint(accent, DASH["panel"], 0.16)
-        cv.create_arc(cx - r, cy - r, cx + r, cy + r,
-                      start=90.0 - (angle + 26.0), extent=26.0,
-                      style="pieslice", fill=beam, outline="",
-                      stipple="gray12", tags="radarsweep")
-        # 2) 外环扫描弧：沿圆边跑的一道光，带渐暗拖尾 —— 一眼就知道在转
+        key = (round(cx, 1), round(cy, 1), round(r, 1), accent)
+        if getattr(self, "_sweep_key", None) != key:
+            cv.delete("radarsweep")
+            beam = _dash_tint(accent, DASH["panel"], 0.16)
+            # 1) 扇面：很淡的一层，只用来"打亮"正在扫的那一块，不抢数据面
+            ids = [cv.create_arc(cx - r, cy - r, cx + r, cy + r,
+                                 start=0, extent=26.0, style="pieslice",
+                                 fill=beam, outline="", tags="radarsweep")]
+            seg = 7.0
+            cols = (accent, accent, _dash_tint(accent, DASH["panel"], 0.45),
+                    _dash_tint(accent, DASH["panel"], 0.45),
+                    _dash_tint(accent, DASH["panel"], 0.80))
+            widths = (3, 2, 2, 1, 1)
+            for i in range(5):
+                ids.append(cv.create_arc(cx - r, cy - r, cx + r, cy + r,
+                                         start=0, extent=seg, style="arc",
+                                         outline=cols[i], width=widths[i],
+                                         tags="radarsweep"))
+            pulse_id = cv.create_oval(cx - 1, cy - 1, cx + 1, cy + 1,
+                                      outline=accent, width=1,
+                                      state="hidden", tags="radarsweep")
+            dot = cv.create_oval(cx - 2.0, cy - 2.0, cx + 2.0, cy + 2.0,
+                                 fill=accent, outline="", tags="radarsweep")
+            self._sweep_ids = (ids, pulse_id, dot)
+            self._sweep_key = key
+            # 光束压到雷达网格下面：数据面永远清晰，扫描只当背景光（只做一次）
+            try:
+                cv.tag_lower("radarsweep", "radarbase")
+            except Exception:
+                pass
+        ids, pulse_id, _dot = self._sweep_ids
+        # 1) 扇面角度
+        cv.itemconfigure(ids[0], start=90.0 - (angle + 26.0))
+        # 2) 外环扫描弧：沿圆边跑的一道光，带渐暗拖尾
         seg = 7.0
-        cols = (accent, accent, _dash_tint(accent, DASH["panel"], 0.45),
-                _dash_tint(accent, DASH["panel"], 0.45),
-                _dash_tint(accent, DASH["panel"], 0.80))
-        widths = (3, 2, 2, 1, 1)
         for i in range(5):
             a = angle - i * seg
-            cv.create_arc(cx - r, cy - r, cx + r, cy + r,
-                          start=90.0 - (a + seg + 0.6), extent=seg,
-                          style="arc", outline=cols[i], width=widths[i],
-                          tags="radarsweep")
-        # 圆心脉冲：一圈从中间扩到边缘再消失，像真的在探测（只留一圈，别看成刻度环）
+            cv.itemconfigure(ids[i + 1], start=90.0 - (a + seg + 0.6), extent=seg)
+        # 3) 圆心脉冲：一圈从中间扩到边缘再消失
         if 0.02 < pulse < 1.0:
             rr = r * pulse
-            st = "gray12" if pulse > 0.5 else "gray25"
-            cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
-                           outline=accent, width=1, stipple=st,
-                           tags="radarsweep")
-        cv.create_oval(cx - 2.0, cy - 2.0, cx + 2.0, cy + 2.0, fill=accent,
-                       outline="", tags="radarsweep")
-        # 光束压到雷达网格下面：数据面永远清晰，扫描只当背景光
-        try:
-            cv.tag_lower("radarsweep", "radarbase")
-        except Exception:
-            pass
+            cv.coords(pulse_id, cx - rr, cy - rr, cx + rr, cy + rr)
+            if cv.itemcget(pulse_id, "state") == "hidden":
+                cv.itemconfigure(pulse_id, state="normal")
+        elif cv.itemcget(pulse_id, "state") != "hidden":
+            cv.itemconfigure(pulse_id, state="hidden")
 
     DASH_LAND_BOXES = (
         (-18, 52, -35, 37),    # 非洲
@@ -1202,7 +1259,7 @@ class Workbench(tk.Toplevel):
             self._txt(right, ry, f"{v * 100:.0f}", 7,
                       accent if v > 0.02 else DASH["dim"], "bold", anchor="e")
             by = ry + 9
-            cv.create_rectangle(x, by, right, by + 4, fill="#23242B", outline="")
+            cv.create_rectangle(x, by, right, by + 4, fill="#0E2029", outline="")
             if v > 0.02:
                 cv.create_rectangle(x, by, x + (right - x) * v, by + 4,
                                     fill=accent, outline="")
@@ -1264,9 +1321,9 @@ class Workbench(tk.Toplevel):
 
         # 外圈两道极细环，压住球体边界
         cv.create_oval(cx - R - 11, cy - R - 11, cx + R + 11, cy + R + 11,
-                       outline="#1F2026", width=1, tags="earth")
+                       outline="#0E2029", width=1, tags="earth")
         cv.create_oval(cx - R - 4, cy - R - 4, cx + R + 4, cy + R + 4,
-                       outline="#2A2B32", width=1, tags="earth")
+                       outline="#173744", width=1, tags="earth")
 
         # 球体：多圈细步长叠出左上高光的哑光渐变（24 圈，基本看不出色带）
         ox, oy = -R * 0.18, -R * 0.22
@@ -1285,16 +1342,16 @@ class Workbench(tk.Toplevel):
             ry = rx * 0.30
             y = cy - R * math.sin(l)
             cv.create_oval(cx - rx, y - ry, cx + rx, y + ry,
-                           outline="#2A2B32", width=1, tags="earth")
+                           outline="#173744", width=1, tags="earth")
         # 经线
         for lon in (-60, -30, 0, 30, 60):
             lo = math.radians(lon)
             rx = R * abs(math.sin(lo)) if lon else 0.0
             if lon == 0:
-                cv.create_line(cx, cy - R, cx, cy + R, fill="#2A2B32", tags="earth")
+                cv.create_line(cx, cy - R, cx, cy + R, fill="#173744", tags="earth")
             else:
                 cv.create_oval(cx - rx, cy - R, cx + rx, cy + R,
-                               outline="#2A2B32", width=1, tags="earth")
+                               outline="#173744", width=1, tags="earth")
 
         # 球面点云：按大陆轮廓取点，远看真像地球；坐标只算一次，每帧只做投影
         dots = getattr(self, "_dash_dots", None)
@@ -1340,6 +1397,10 @@ class Workbench(tk.Toplevel):
         t = str(text or "").strip()
         return t if len(t) <= n else t[:max(1, n - 1)] + "…"
 
+    # ============================================================ 电商数据大屏
+    # 深青蓝玻璃大屏：近黑 navy 底 + 青绿主色 + 金橙点缀。
+    # 口径：数字都能一句话读懂（标题带单位，副标说明怎么来的）；
+    # 销售额与实时订单先留空，等店铺数据接入后再实时填。
     def _draw_ecom_dash(self, w: int, h: int) -> bool:
         cv = self.home
         job = getattr(self, "_dash_anim_job", None)
@@ -1355,258 +1416,296 @@ class Workbench(tk.Toplevel):
         if plat not in DASH_PLATFORMS:
             plat = "选择平台"
         d = self._dash_data(plat)
-        acc = DASH["violet"] if plat == "抖音" else DASH["cyan"]
+        acc = DASH["gold"] if plat == "抖音" else DASH["cyan"]
         now = time.localtime()
+        # 内容网格：超宽屏限宽居中，标题栏也跟着网格走，整页才是一套版
+        max_w = 1900.0
+        gx0 = 22.0 if w <= max_w + 44 else (w - max_w) / 2.0
+        gw = min(w - 44.0, max_w)
 
-        # ---- 底：深空渐变 + 星野 + 两团极淡星云（沿用地球录屏那套背景）
-        # 妙手风深青蓝地图底：去掉原来的深空星野与紫黑洞云
-        self._vgrad(0, 0, w, h, "#071C23", "#0C3340")
-        for nx, ny, nr, col in ((0.28, 0.10, 0.55, "#0E3A47"),
-                                (0.86, 0.78, 0.50, "#0A2A38")):
-            cv.create_oval(w * nx - w * nr, h * ny - h * nr * 0.8,
-                           w * nx + w * nr, h * ny + h * nr * 0.8,
+        # ---- 底：近黑 navy 竖向渐变 + 两团青绿极淡辉光 + 1px 网格
+        self._vgrad(0, 0, w, h, "#03060B", "#091722")
+        for nx, ny, nr, col in ((0.16, -0.05, 0.72, "#0A2A33"),
+                                (0.92, 0.92, 0.62, "#08202C")):
+            cv.create_oval(w * nx - w * nr, h * ny - h * nr * 0.9,
+                           w * nx + w * nr, h * ny + h * nr * 0.9,
                            fill=col, outline="", stipple="gray12")
-        cv.create_line(0, 70, w, 70, fill=DASH["line"])
-        cv.create_line(0, h - 8, w, h - 8, fill=DASH["line"])
+        for gx in range(0, int(w), 64):
+            cv.create_line(gx, 0, gx, h, fill="#0C1A24")
+        for gy in range(0, int(h), 64):
+            cv.create_line(0, gy, w, gy, fill="#0C1A24")
 
-        # ---- 顶部：左上平台选择器 + 标题 + 时钟
-        px1, py1, px2, py2 = 24, 15, 208, 55
-        _round_rect(cv, px1, py1, px2, py2, 10, fill=DASH["panel2"],
+        # ---- 顶部：左平台选择 + 大标题 + 导航胶囊 + 时钟/设置
+        px1, py1, px2, py2 = gx0, 14, gx0 + 184, 54
+        _round_rect(cv, px1, py1, px2, py2, 12, fill=DASH["panel2"],
                     outline=acc, width=1)
         self._txt(px1 + 14, py1 + 20, "◧", 11, acc)
         self._txt(px1 + 34, py1 + 20, d["label"], 11, DASH["text"], "bold")
         self._txt(px2 - 14, py1 + 20, "▾", 11, acc, anchor="e")
         self._home_hits.append((px1, py1, px2, py2, self._dash_open_menu))
 
-        self._txt(226, 27, "小莹 · 电商数据大屏", 19, DASH["text"], "bold")
+        self._txt(gx0 + 204, 22, "电商数据大屏", 17, DASH["text"], "bold")
+        self._txt(gx0 + 204, 44, ("TikTok Shop 跨境 · 当地币口径" if plat == "TK"
+                            else "抖音电商 · 人民币口径" if plat == "抖音"
+                            else "先选平台，数字才有口径"), 8, DASH["sub"])
 
-        # 顶部导航：大屏替代了旧侧栏，入口得留在这里，否则进不去别的页
-        nx = 540
+        # 顶部导航：大屏没有侧栏，别的页面入口就放这里
+        nx = gx0 + 448
         for label, fn in (("半自动选品", self.show_selection),
                           ("商品库", self.show_products),
                           ("利润测算", self.show_profit),
                           ("流量分析", self.show_traffic),
                           ("积木流程", self._to_rpa)):
-            nw = max(74.0, 13.5 * len(label) + 24)
-            if nx + nw > w - 170:
+            nw = max(84.0, 14.0 * len(label) + 26)
+            if nx + nw > gx0 + gw - 280:
                 break
-            _round_rect(cv, nx, 12, nx + nw, 46, 9, fill=DASH["panel2"],
-                        outline=DASH["line"], width=1)
-            self._txt(nx + nw / 2.0, 29, label, 9, DASH["sub"], anchor="center")
+            _round_rect(cv, nx, 12, nx + nw, 46, 10, fill="#0D1C26",
+                        outline="#193443", width=1)
+            self._txt(nx + nw / 2.0, 29, label, 9, "#9FB6C2", anchor="center")
             self._home_hits.append((nx, 12, nx + nw, 46, fn))
             nx += nw + 8
-        # 右侧：设置按钮放在时间左边，时钟相应往左挪
-        set_w = 70
-        sx2 = w - 24
+
+        set_w = 74
+        sx2 = gx0 + gw
         sx1 = sx2 - set_w
-        _round_rect(cv, sx1, 12, sx2, 46, 9, fill=DASH["panel2"],
-                    outline=DASH["line"], width=1)
-        self._txt((sx1 + sx2) / 2.0, 29, "⚙ 设置", 9, DASH["sub"], anchor="center")
+        _round_rect(cv, sx1, 12, sx2, 46, 10, fill="#0D1C26",
+                    outline="#193443", width=1)
+        self._txt((sx1 + sx2) / 2.0, 29, "⚙ 设置", 9, "#9FB6C2", anchor="center")
         self._home_hits.append((sx1, 12, sx2, 46, self.app.act_settings))
-        clock_x = sx1 - 18
-        cv.create_text(clock_x, 26, text=time.strftime("%H:%M:%S", now), anchor="e",
-                       fill=acc, font=_font(16, "bold"), tags="dashclock")
-        self._txt(clock_x, 47,
-                  time.strftime("%Y.%m.%d", now) + " · 星期" + "一二三四五六日"[now.tm_wday]
-                  + "　· 数据源 " + ("示例" if d["sample"] else "本机商品库"),
+        clock_x = sx1 - 20
+        cv.create_text(clock_x, 24, text=time.strftime("%H:%M:%S", now), anchor="e",
+                       fill=acc, font=_font(17, "bold"), tags="dashclock")
+        self._txt(clock_x, 45, time.strftime("%Y.%m.%d", now) + " · 星期"
+                  + "一二三四五六日"[now.tm_wday]
+                  + "　· 数据源 " + ("示例预览" if d["sample"] else "本机商品库"),
                   8, DASH["sub"], anchor="e")
 
-        # ---- KPI 四卡
+        # ---- KPI 四卡（数字大、标题带单位、副标讲算法）
         gap = 14
-        kpi_y, kpi_h = 84, 96
+        kpi_y, kpi_h = 72, 104
         self._dash_kpi_lines = []
         self._dash_trend_line = None
-        kc = max(120.0, (w - 48 - gap * 3) / 4.0)
-        kpis = [
-            ("订单量", _dash_money(d["sales7"]), "TOP 商品合计件数" if d["has"] else "暂无数据 · 先跑一轮选品",
-             DASH["cyan"], "⇅"),
-            ("销售额", _dash_money(d["gmv7"]), "售价 × 销量" if d["has"] else "示例值",
-             DASH["gold"], "¥"),
-            ("商品库总量", f"{d['total']:,}", "已入库商品数" if d["has"] else "暂无数据 · 先跑一轮选品",
-             DASH["blue"], "▤"),
-            ("预估佣金", _dash_money(d["comm"]), "GMV × 佣金率" if d["has"] else "示例值",
-             DASH["ok"], "%"),
-        ]
+        kc = max(120.0, (gw - gap * 3) / 4.0)
+        shop = self._shop_metrics()
         if plat == "选择平台":
-            # 未选平台就是“什么都没有”：数字留空，只留引导
-            kpis = [(t, "—", "先选 TK 或抖音", c, ic) for (t, _v, _n, c, ic) in kpis]
-        elif d["sample"] and not d["has"]:
-            # 图表用示例撑住观感，数字不编造，避免“0 却有曲线”的自相矛盾
-            kpis = [(t, "—", "示例预览 · 采数据后填充", c, ic) for (t, _v, _n, c, ic) in kpis]
+            kpis = [("近 7 天销量", "—", "先选平台", DASH["cyan"], "⇅"),
+                    ("近 7 天销售额", "—", "先选平台", DASH["gold"], "¥"),
+                    ("商品库总量", "—", "先选平台", DASH["blue"], "▤"),
+                    ("预估佣金", "—", "先选平台", DASH["ok"], "%")]
+        else:
+            has = bool(d["has"])
+            kpis = [
+                ("近 7 天销量", (f"{_dash_money(d['sales7'])} 件" if has else "—"),
+                 "入选商品 7 天件数之和" if has else "采一轮数据后自动填",
+                 DASH["cyan"], "⇅"),
+                ("近 7 天销售额",
+                 (f"{d['currency']} {_dash_money(shop['gmv'])}" if shop and shop.get("gmv")
+                  else "—"),
+                 ("店铺真实成交额" if shop and shop.get("gmv")
+                  else "接店铺数据后自动同步"),
+                 DASH["gold"], "¥"),
+                ("商品库总量", f"{d['total']:,} 条" if has else "—",
+                 "已入库、可复用的商品数" if has else "先跑一轮选品",
+                 DASH["blue"], "▤"),
+                ("预估佣金", (f"{d['currency']} {_dash_money(d['comm'])}" if has else "—"),
+                 "按各商品佣金率估算" if has else "采一轮数据后自动算",
+                 DASH["ok"], "%"),
+            ]
         for i, (t, v, n, c, ic) in enumerate(kpis):
-            kx = 24 + i * (kc + gap)
+            kx = gx0 + i * (kc + gap)
             self._dash_kpi(kx, kpi_y, kc, kpi_h, t, v, n, c, ic)
-            # 记下顶边细线的位置，动效层沿着它扫光
-            self._dash_kpi_lines.append((kx + 14, kpi_y + 12, kx + kc - 14, c))
+            self._dash_kpi_lines.append((kx + 18, kpi_y + 14, kx + kc - 18, c))
 
-        # ---- 中段两卡：五维健康度 + 热销 TOP5 合并为一张；右侧区域销售额（地球卡已去掉）
-        mid_y = kpi_y + kpi_h + 16
-        bot_h = max(150, int(h * 0.30))
-        bot_y = h - 44 - bot_h
-        mid_h = max(180, bot_y - 16 - mid_y)
-        usable = w - 48 - gap
+        # ---- 中段：选品健康度（雷达 + 分数条 + 结论） / 区域销售额横条榜
+        mid_y = kpi_y + kpi_h + 14
+        bot_h = max(176, int(h * 0.30))
+        bot_y = h - 42 - bot_h
+        mid_h = max(190, bot_y - 14 - mid_y)
+        usable = gw - gap
         c1w = int(usable * 0.56)
         c3w = usable - c1w
 
-        # 左：五维健康度雷达 + 热销单品 TOP5（合并在同一张卡里）
-        x1 = 24
-        self._dash_card(x1, mid_y, x1 + c1w, mid_y + mid_h, "五维健康度 · 热销单品",
-                        "0–100 · 越靠外越好", acc)
-        self._txt(x1 + 26, mid_y + 46, "五项打分：比同类强在哪、弱在哪",
-                  8, DASH["dim"])
-        cx = x1 + c1w * 0.27
-        cy = mid_y + mid_h * 0.55 + 4
-        r = max(34.0, min(c1w * 0.16, mid_h * 0.20))
+        x1 = gx0
+        self._dash_card(x1, mid_y, x1 + c1w, mid_y + mid_h, "选品健康度 · 五维打分",
+                        "每项 0–100，越靠外越强", acc)
+        self._txt(x1 + 26, mid_y + 46,
+                  "回答「这批货好不好卖、值不值得跟」", 8, DASH["dim"])
+        cx = x1 + c1w * 0.25
+        cy = mid_y + mid_h * 0.55 + 8
+        r = max(46.0, min(c1w * 0.20, mid_h * 0.30))
         labels = [a[0] for a in self.DASH_RADAR_AXES]
         rvals = list(d["radar"]) if (d["has"] and plat != "选择平台") else None
         ang = getattr(self, "_dash_angle", 210.0)
         self._dash_geo = (cx, cy, r, rvals, labels, acc, DASH_BASELINE, ang)
-        self._dash_radar_static(cx, cy, r, rvals, labels, acc,
-                                baseline=DASH_BASELINE)
+        self._dash_radar_static(cx, cy, r, rvals, labels, acc, baseline=DASH_BASELINE)
         self._dash_radar_sweep(cx, cy, r, ang, acc)
         if plat == "选择平台":
             self._txt(cx, cy + 4, "先选平台再看分数", 9, DASH["dim"], anchor="center")
         elif not d["has"]:
             self._txt(cx, cy + 4, "采集一轮后出分", 9, DASH["dim"], anchor="center")
-        # 左半五项分数条
-        self._dash_radar_bars(x1 + c1w * 0.52, mid_y + 86,
-                              x1 + c1w - 20, mid_h - 148, rvals, acc)
-        self._dash_radar_note(x1 + 24, min(mid_y + mid_h - 58, cy + r + 44),
-                              c1w * 0.48, rvals, acc)
+        self._dash_radar_bars(x1 + c1w * 0.50, mid_y + 84,
+                              x1 + c1w - 22, mid_h - 150, rvals, acc)
+        self._dash_radar_note(x1 + 24, min(mid_y + mid_h - 58, cy + r + 46),
+                              c1w * 0.46, rvals, acc)
 
-        # 右：区域销售额（排行榜：第一名是卖得最多的地区/城市）
         x3 = x1 + c1w + gap
         note = ("更新 " + d["updated"]) if d.get("updated") else "近 7 天"
-        self._dash_card(x3, mid_y, x3 + c3w, mid_y + mid_h, "区域销售额", note, acc)
+        self._dash_card(x3, mid_y, x3 + c3w, mid_y + mid_h,
+                        "区域销售额 · 钱从哪来", note, acc)
         self._dash_region_card(x3, mid_y, c3w, mid_h, d, acc, plat)
 
-        # ---- 底段：品类结构 / 单品销售额 TOP5 / 采集趋势
-        low_usable = w - 48 - gap * 2
-        b1w = int(low_usable * 0.33)
-        b2w = int(low_usable * 0.41)
+        # ---- 底段：品类结构 / 实时订单（空态） / 采集趋势
+        low_usable = gw - gap * 2
+        b1w = int(low_usable * 0.30)
+        b2w = int(low_usable * 0.36)
         b3w = low_usable - b1w - b2w
 
-        # 品类销售额结构（环形）
-        bx1 = 24
+        bx1 = gx0
         self._dash_card(bx1, bot_y, bx1 + b1w, bot_y + bot_h, "品类销售额结构",
-                        "近 7 天占比", acc)
+                        "近 7 天金额占比", acc)
         self._dash_donut_card(bx1, bot_y, b1w, bot_h, d, acc, plat)
 
-        # 订单流水（仿妙手底部三列表：地区 / 买家 / 下单金额），原热销榜挪进上方合并卡
         bx2 = bx1 + b1w + gap
-        self._dash_card(bx2, bot_y, bx2 + b2w, bot_y + bot_h, "实时订单",
-                        ("更新 " + d["updated"]) if d.get("updated") else "近 7 天",
-                        acc)
-        top = d["top"] or []
-        cur = d.get("currency") or "RM"
-        # 表头
-        hx1, hx2, hx3 = bx2 + 16, bx2 + int(b2w * 0.44), bx2 + b2w - 14
-        hy = bot_y + 36
-        self._txt(hx1, hy, "地区", 9, DASH["sub"], "bold")
-        self._txt(hx2, hy, "买家", 9, DASH["sub"], "bold")
-        self._txt(hx3, hy, "下单金额", 9, DASH["sub"], "bold", anchor="e")
-        cv.create_line(bx2 + 14, hy + 12, bx2 + b2w - 14, hy + 12,
-                       fill=DASH["line"])
-        row_h = min(30.0, (bot_h - 74) / max(1, len(top)))
-        for idx, it in enumerate(top):
-            ry = hy + 26 + idx * row_h
-            shop = str(it.get("shop") or "").strip()
-            buyer = (shop[0] + "***" + shop[-1]) if len(shop) >= 2 else ("a***z" if not shop else shop)
-            money = float(it.get("gmv") or 0)
-            val = f"{cur} {_dash_money(money)}" if money > 0 else f"{_dash_money(it['sales'])} 件"
-            self._txt(hx1, ry, self._dash_cut(str(it.get("region") or "—"), 8), 9, DASH["text"])
-            self._txt(hx2, ry, self._dash_cut(buyer, 10), 9, DASH["sub"])
-            self._txt(hx3, ry, val, 9, acc, "bold", anchor="e")
-        if not top:
-            self._txt(bx2 + b2w / 2, bot_y + bot_h / 2, "还没有订单数据", 10,
-                      DASH["dim"], anchor="center")
+        self._dash_card(bx2, bot_y, bx2 + b2w, bot_y + bot_h,
+                        "实时订单", "接店铺数据后逐笔进", acc)
+        self._dash_orders_empty(bx2, bot_y, b2w, bot_h, d, acc)
 
-        # 采集趋势
         bx3 = bx2 + b2w + gap
         self._dash_card(bx3, bot_y, bx3 + b3w, bot_y + bot_h, "近 7 天采集趋势",
-                        "每日入库条数", acc)
-        trend = [float(v) for v in (d["trend"] or [0] * 7)]
-        px_0, px_1 = bx3 + 40, bx3 + b3w - 20
-        py_0, py_1 = bot_y + 62, bot_y + bot_h - 34
-        tpeak = max(trend + [1.0])
-        for k in range(1, 5):
-            gy = py_1 - (py_1 - py_0) * k / 4.0
-            cv.create_line(px_0, gy, px_1, gy, fill="#23242A")
-        pts = []
-        for i, v in enumerate(trend):
-            x = px_0 + (px_1 - px_0) * i / max(1, len(trend) - 1)
-            y = py_1 - (py_1 - py_0) * (v / tpeak)
-            pts.append((x, y))
-        if pts:
-            poly = [pts[0][0], py_1]
-            for (x, y) in pts:
-                poly.extend((x, y))
-            poly.extend([pts[-1][0], py_1])
-            cv.create_polygon(poly, fill="#23242B", outline="")
-            cv.create_line([c for p in pts for c in p], fill=acc, width=2,
-                           smooth=True)
-            for i, (x, y) in enumerate(pts):
-                cv.create_oval(x - 3, y - 3, x + 3, y + 3, fill=acc, outline="")
-                label = time.strftime("%m.%d", time.localtime(time.time() - (6 - i) * 86400))
-                self._txt(x, py_1 + 14, label, 8, DASH["dim"], anchor="center")
-            self._txt(pts[-1][0], pts[-1][1] - 16, _dash_money(trend[-1]), 9, acc,
-                      "bold", anchor="e")
-            self._dash_trend_line = (pts, acc)
-        if plat == "选择平台":
-            self._txt((px_0 + px_1) / 2, (py_0 + py_1) / 2 - 8,
-                      "选平台后显示", 9, DASH["dim"], anchor="center")
+                        "每天入库多少条", acc)
+        self._dash_trend_chart(bx3, bot_y, b3w, bot_h, d, acc, plat)
 
-        # 底部一行口径（替代原来的整块说明卡，省出空间给图表）
-        foot = "口径：TK = 跨境 · 当地币；抖音 = 国内 · CNY ｜ 销量只认榜单近 7 天 ｜ "
+        # ---- 底部口径一行
+        foot = "口径：TK＝跨境·当地币 ｜ 抖音＝国内·CNY ｜ 销量只认榜单近 7 天 ｜ "
         if d["has"]:
-            foot += f"共 {d['total']} 条 · 今日新增 {d['today']} 条 · 采集 {d['runs']} 轮"
+            foot += f"共 {d['total']} 条 · 今日新增 {d['today']} 条 · 已采 {d['runs']} 轮"
         else:
-            foot += "图表为示例预览，采集后自动替换"
-        self._txt(24, h - 24, foot, 8, DASH["dim"])
+            foot += "图表为示例预览，采完数据自动替换"
+        self._txt(gx0, h - 20, foot, 8, DASH["dim"])
 
         self._dash_live = True
         self._dash_sig = self._dash_data_sig()
         self._dash_angle = (getattr(self, "_dash_angle", 210.0) + 4) % 360
-        self._dash_tick_gap = 80
-        # 光标层要用的锚点：每块卡片的中心，散开时就是奔这些地方去
+        # 大屏动效跑满 60fps：一帧只是删/重画十来个图元，实测 0.75ms，
+        # 真正花不起的是"每帧重烘整屏"，那部分早就改成只在数据变化时触发。
+        self._dash_tick_gap = 16
         self._dash_fan_pts = [
             (cx, cy),
             (x3 + c3w * 0.5, mid_y + mid_h * 0.42),
             (bx1 + b1w / 2.0, bot_y + bot_h * 0.5),
             (bx2 + b2w / 2.0, bot_y + bot_h * 0.55),
             (bx3 + b3w / 2.0, bot_y + bot_h * 0.5),
-            (24 + kc * 0.5, kpi_y + kpi_h * 0.5),
+            (22 + kc * 0.5, kpi_y + kpi_h * 0.5),
         ]
         try:
             self._dash_fx(w, h)
         except Exception:
             pass
-        # 数据刚变过（采完一轮 / 换了平台）：让光标去"读"这些图，动作有目的性
         if getattr(self, "_dash_wake", False):
             self._dash_wake = False
             self._cursor_fan(self._dash_fan_pts, purpose="刷新大屏")
             self._cursor_idle_soon(4200)
         self._dash_anim_job = self.after(self._dash_tick_gap, self._dash_tick)
 
-        # 下拉摊开在画布最上层，热区就在行上，点击一定命中
+        # 下拉摊在画布最上层，热区就在行上，点了一定命中
         if getattr(self, "_dash_menu_open", False):
-            mx1, my1, mx2 = 24, 60, 214
+            mx1, my1, mx2 = 22, 58, 212
             rows = (("TK · 跨境", "TK"), ("抖音 · 国内", "抖音"))
-            my2 = my1 + 8 + len(rows) * 36
-            _round_rect(cv, mx1, my1, mx2, my2, 8, fill=DASH["panel2"],
+            my2 = my1 + 8 + len(rows) * 38
+            _round_rect(cv, mx1, my1, mx2, my2, 10, fill="#0E1E29",
                         outline=acc, width=1)
             for idx, (label, key) in enumerate(rows):
-                ry = my1 + 5 + idx * 36
-                cv.create_rectangle(mx1 + 5, ry, mx2 - 5, ry + 32,
-                                    fill=DASH["panel"], outline="#2E2F37")
-                self._txt(mx1 + 18, ry + 16, label, 10, DASH["text"])
-                self._home_hits.append((mx1 + 5, ry, mx2 - 5, ry + 32,
+                ry = my1 + 5 + idx * 38
+                cv.create_rectangle(mx1 + 5, ry, mx2 - 5, ry + 34,
+                                    fill="#122732", outline="#1D4152")
+                self._txt(mx1 + 18, ry + 17, label, 10, DASH["text"])
+                self._home_hits.append((mx1 + 5, ry, mx2 - 5, ry + 34,
                                         (lambda k=key: self._dash_pick(k))))
 
         self._draw_kb_focus()
         return True
 
-    DASH_CAT_COLORS = ("#0A84FF", "#BF5AF2", "#30D158", "#FFD60A", "#FF9F0A")
+    def _shop_metrics(self) -> Dict[str, Any]:
+        """店铺成交数据：接了店铺就有，没接返回空 dict（大屏对应位置留空）。"""
+        try:
+            from . import config as _cfg
+            shop = (_cfg.load_config().get("shop") or {})
+            if isinstance(shop, dict) and shop.get("gmv"):
+                return shop
+        except Exception:
+            pass
+        return {}
+
+    def _dash_orders_empty(self, x: float, y: float, w: float, h: float,
+                           d: Dict[str, Any], acc: str) -> None:
+        """实时订单：表头 + 三行虚线占位 + 一句人话说明（等店铺数据接入）。"""
+        cv = self.home
+        hy = y + 56
+        hx1, hx2, hx3 = x + 18, x + int(w * 0.42), x + w - 16
+        self._txt(hx1, hy, "订单号", 8, DASH["sub"], "bold")
+        self._txt(hx2, hy, "商品 / 店铺", 8, DASH["sub"], "bold")
+        self._txt(hx3, hy, "金额", 8, DASH["sub"], "bold", anchor="e")
+        cv.create_line(x + 16, hy + 12, x + w - 16, hy + 12, fill="#1B3440")
+        for i in range(3):
+            ry = hy + 40 + i * 34
+            cv.create_line(x + 16, ry + 18, x + w - 16, ry + 18,
+                           fill="#132A34", dash=(3, 5))
+            self._txt(x + 18, ry, "—", 9, "#3D5560")
+            self._txt(x + w - 16, ry, "—", 9, "#3D5560", anchor="e")
+        self._txt(x + w / 2.0, y + h - 46, "还没有店铺成交数据", 10, DASH["sub"],
+                  "bold", anchor="center")
+        self._txt(x + w / 2.0, y + h - 26,
+                  "在商品库里绑定店铺后，这里逐笔实时进来", 8, DASH["dim"],
+                  anchor="center")
+
+    def _dash_trend_chart(self, x: float, y: float, w: float, h: float,
+                          d: Dict[str, Any], acc: str, plat: str) -> None:
+        """近 7 天采集趋势：发光面积线 + 峰值标注 + 每点日期。"""
+        cv = self.home
+        trend = [float(v) for v in (d["trend"] or [0] * 7)]
+        px0, px1 = x + 26, x + w - 22
+        py0, py1 = y + 66, y + h - 38
+        tpeak = max(trend + [1.0])
+        for k in range(1, 5):
+            gy = py1 - (py1 - py0) * k / 4.0
+            cv.create_line(px0, gy, px1, gy, fill="#142833")
+            self._txt(px0 - 6, gy, f"{int(tpeak * k / 4)}", 7, "#456A78", anchor="e")
+        pts = []
+        for i, v in enumerate(trend):
+            ppx = px0 + (px1 - px0) * i / max(1, len(trend) - 1)
+            ppy = py1 - (py1 - py0) * (v / tpeak)
+            pts.append((ppx, ppy))
+        if pts:
+            poly = [pts[0][0], py1]
+            for (ppx, ppy) in pts:
+                poly.extend((ppx, ppy))
+            poly.extend([pts[-1][0], py1])
+            cv.create_polygon(poly, fill="#0C2C32", outline="")
+            flat = [c for p in pts for c in p]
+            cv.create_line(flat, fill="#0B6B70", width=6, smooth=True,
+                           stipple="gray25")
+            cv.create_line(flat, fill=acc, width=3, smooth=True, stipple="gray50")
+            cv.create_line(flat, fill=acc, width=2, smooth=True)
+            for i, (ppx, ppy) in enumerate(pts):
+                cv.create_oval(ppx - 3, ppy - 3, ppx + 3, ppy + 3, fill="#04121A",
+                               outline=acc, width=1)
+                label = time.strftime("%m.%d",
+                                      time.localtime(time.time() - (6 - i) * 86400))
+                self._txt(ppx, py1 + 14, label, 7, "#4C6D7B", anchor="center")
+            hx, hy = pts[-1]
+            self._txt(min(hx, x + w - 26), hy - 16,
+                      f"{_dash_money(trend[-1])} 条", 9, acc, "bold", anchor="e")
+            best = max(range(len(trend)), key=lambda i: trend[i])
+            self._txt(x + 20, y + 46,
+                      "峰值 " + time.strftime("%m.%d", time.localtime(
+                          time.time() - (6 - best) * 86400))
+                      + f" · {_dash_money(trend[best])} 条", 8, DASH["dim"])
+            self._dash_trend_line = (pts, acc)
+        if plat == "选择平台":
+            self._txt((px0 + px1) / 2, (py0 + py1) / 2 - 6,
+                      "选平台后显示", 9, DASH["dim"], anchor="center")
+
+    DASH_CAT_COLORS = ("#37E8CE", "#FF9F45", "#3FA9F5", "#A98BFF", "#37E39B")
 
     def _dash_region_card(self, x: float, y: float, w: float, h: float,
                           d: Dict[str, Any], acc: str, plat: str) -> None:
@@ -1629,15 +1728,17 @@ class Workbench(tk.Toplevel):
         gx1, gy1 = x + 16, y + 52
         gx2 = x + w - 16
         dominant = len(regs) < 3
-        gh = 168 if dominant else 96
-        _round_rect(cv, gx1, gy1, gx2, gy1 + gh, 12, fill="#23242B", outline="")
+        gh = 168 if dominant else 116
+        _round_rect(cv, gx1, gy1, gx2, gy1 + gh, 12, fill="#0E2029", outline="")
         _round_rect(cv, gx1 + 12, gy1 + 16, gx1 + 58, gy1 + 34, 9, fill=acc, outline="")
         self._txt(gx1 + 35, gy1 + 25, "TOP1", 8, "#0B0B0D", "bold", anchor="center")
         self._txt(gx1 + 68, gy1 + 26, self._dash_cut(top["name"], 9), 15,
                   DASH["text"], "bold")
         self._txt(gx2 - 14, gy1 + 24, f"占 {top['share'] * 100:.0f}%", 8,
                   DASH["sub"], anchor="e")
-        self._txt(gx1 + 68, gy1 + 58, f"{cur} {_dash_money(top['money'])}", 24,
+        self._txt(gx1 + 68, gy1 + (58 if dominant else 54),
+                  f"{cur} {_dash_money(top['money'])}" if dominant else
+                  f"{cur} {_dash_money(top['money'])}", 24 if dominant else 17,
                   acc, "bold")
         if dominant:
             chips = [f"{int(top.get('count') or 0)} 件商品",
@@ -1647,13 +1748,13 @@ class Workbench(tk.Toplevel):
             for c in chips:
                 tw = max(52.0, 7.2 * len(c) + 16)
                 _round_rect(cv, cx0, gy1 + 96, cx0 + tw, gy1 + 116, 9,
-                            fill="#2C2D35", outline="")
+                            fill="#102631", outline="#1D4152")
                 self._txt(cx0 + tw / 2.0, gy1 + 106, c, 7, DASH["sub"], anchor="center")
                 cx0 += tw + 8
         bar_w = gx2 - gx1 - 28
         bar_y = gy1 + gh - 22
         cv.create_rectangle(gx1 + 14, bar_y, gx1 + 14 + bar_w, bar_y + 8,
-                            fill="#2E2F37", outline="")
+                            fill="#173744", outline="")
         cv.create_rectangle(gx1 + 14, bar_y,
                             gx1 + 14 + max(3.0, bar_w * top["share"]), bar_y + 8,
                             fill=acc, outline="")
@@ -1661,7 +1762,7 @@ class Workbench(tk.Toplevel):
         rest = regs[1:5]
         peak = max([r["money"] for r in rest] + [1.0])
         avail = (y + h - 20) - (gy1 + gh + 12)
-        row_h = min(46.0, avail / max(1, len(rest)))
+        row_h = max(40.0, min(84.0, avail / max(1, len(rest))))
         for idx, r in enumerate(rest):
             ry = gy1 + gh + 16 + idx * row_h
             self._txt(x + 18, ry, f"{idx + 2:02d}", 8, DASH["dim"])
@@ -1703,8 +1804,8 @@ class Workbench(tk.Toplevel):
                       else "还没有品类数据", 10, DASH["dim"], anchor="center")
             return
         total = sum(float(v) for _n, v in items) or 1.0
-        r = max(34.0, min(h * 0.30, w * 0.22))
-        dcx, dcy = x + 22 + r, y + 58 + r
+        r = max(40.0, min(h * 0.36, w * 0.24))
+        dcx, dcy = x + 26 + r, y + h * 0.5 + 4
         start = 90.0
         for idx, (name, money) in enumerate(items):
             col = self.DASH_CAT_COLORS[idx % len(self.DASH_CAT_COLORS)]
@@ -1715,26 +1816,54 @@ class Workbench(tk.Toplevel):
         self._txt(dcx, dcy - 6, cur, 7, DASH["dim"], anchor="center")
         self._txt(dcx, dcy + 10, _dash_money(total), 11, DASH["text"], "bold",
                   anchor="center")
-        lx = dcx + r + 20
+        lx = dcx + r + 22
+        top_y = dcy - (len(items) * 24) / 2.0 + 10
         for idx, (name, money) in enumerate(items):
             col = self.DASH_CAT_COLORS[idx % len(self.DASH_CAT_COLORS)]
-            ly = y + 58 + idx * 22
+            ly = top_y + idx * 24
             cv.create_oval(lx - 3, ly - 3, lx + 3, ly + 3, fill=col, outline="")
             self._txt(lx + 8, ly, self._dash_cut(name, 8), 8, DASH["sub"])
             self._txt(x + w - 14, ly, f"{float(money) / total * 100:.0f}%", 8,
                       DASH["sub"], anchor="e")
 
     def _dash_data_sig(self):
-        """商品库的轻量指纹（条数 + 最新采集时间），用来判断要不要刷新大屏。"""
+        """商品库的轻量指纹（条数 + 最新采集时间）。同步版只在建首页时算一次。"""
         plat = getattr(self, "_dash_platform", "")
         info = DASH_PLATFORMS.get(plat)
         if not info:
             return None
         try:
-            rows = selection_store.latest_rows(info[0], limit=400) or []
+            rows = selection_store.latest_rows(info[0], limit=200) or []
             return (len(rows), max([str(r.get("采集时间") or "") for r in rows] + [""]))
         except Exception:
             return None
+
+    def _dash_sig_pull(self):
+        """运行期用这个：主线程只读缓存，到点在后台线程查库，避免每 2.4 秒卡一下。"""
+        now = time.monotonic()
+        if (not getattr(self, "_dash_sig_busy", False)) \
+                and now - getattr(self, "_dash_sig_t0", 0.0) > 6.0:
+            self._dash_sig_t0 = now
+            self._dash_sig_busy = True
+            plat = getattr(self, "_dash_platform", "")
+
+            def work():
+                try:
+                    info = DASH_PLATFORMS.get(plat)
+                    if info:
+                        rows = selection_store.latest_rows(info[0], limit=200) or []
+                        self._dash_sig_next = (len(rows),
+                                               max([str(r.get("采集时间") or "") for r in rows] + [""]))
+                except Exception:
+                    pass
+                finally:
+                    self._dash_sig_busy = False
+
+            try:
+                threading.Thread(target=work, daemon=True).start()
+            except Exception:
+                self._dash_sig_busy = False
+        return getattr(self, "_dash_sig_next", None)
 
     def _dash_tick(self) -> None:
         """动效帧：雷达扫扇 + 地球自转 + 星光/卫星/扫光/游标。
@@ -1743,13 +1872,32 @@ class Workbench(tk.Toplevel):
         卡片、文字、星野这些静态层一次画好就不再碰。
         """
         self._dash_anim_job = None
+        _t_frame = time.perf_counter()
         if not getattr(self, "home", None) or not self.home.winfo_exists():
             return
         if not getattr(self, "_dash_live", False) or self._home_dirty:
             return
-        self._dash_angle = (getattr(self, "_dash_angle", 0.0) + 3.4) % 360
-        self._dash_earth_rot = getattr(self, "_dash_earth_rot", 0.0) - 0.38
-        self._dash_pulse = (getattr(self, "_dash_pulse", 0.0) + 0.006) % 1.0
+        # 拖动/缩放窗口期间让出主线程：不跑动效帧，等停手了再继续，拖起来顺手
+        if time.monotonic() < getattr(self, "_resize_busy_until", 0.0) \
+                or not self.home.winfo_ismapped():
+            self._dash_anim_job = self.after(220, self._dash_tick)
+            return
+        # 窗口切到后台（焦点不在小莹上）时把动效帧降到 1/3，省电也不影响观感
+        try:
+            self._dash_focused = bool(self.focus_displayof())
+        except Exception:
+            self._dash_focused = True
+        # 动画相位按"真实时间"推进，而不是"按帧数"推进。
+        # 这样即使为了省 CPU 把帧率降到 2.5fps，雷达转速、脉冲节奏、扫光速度都和别人看到的一模一样，
+        # 只是少了中间的采样点 —— 省算力不改观感。
+        _now = time.monotonic()
+        dt = _now - getattr(self, "_dash_t_last", _now)
+        dt = max(0.004, min(0.5, dt))
+        self._dash_t_last = _now
+        k = dt / 0.016
+        self._dash_angle = (getattr(self, "_dash_angle", 0.0) + 3.4 * k) % 360
+        self._dash_earth_rot = getattr(self, "_dash_earth_rot", 0.0) - 0.38 * k
+        self._dash_pulse = (getattr(self, "_dash_pulse", 0.0) + 0.006 * k) % 1.0
         try:
             w = self.home.winfo_width()
             h = self.home.winfo_height()
@@ -1761,12 +1909,19 @@ class Workbench(tk.Toplevel):
             if eg:
                 self._dash_earth(eg[0], eg[1], eg[2], self._dash_earth_rot, eg[3])
             self._dash_fx(w, h)
-            self.home.itemconfigure("dashclock", text=time.strftime("%H:%M:%S"))
+            # 时钟走字每帧都改一次文字是白费：一秒变一次就够
+            clock_txt = time.strftime("%H:%M:%S")
+            if clock_txt != getattr(self, "_dash_clock_txt", None):
+                self._dash_clock_txt = clock_txt
+                self.home.itemconfigure("dashclock", text=clock_txt)
         except Exception:
             pass
         ticks = getattr(self, "_dash_ticks", 0) + 1
         self._dash_ticks = ticks
-        if ticks % 30 == 0 and self._dash_data_sig() != getattr(self, "_dash_sig", None):
+        sig = self._dash_sig_pull() if ticks % 30 == 0 else getattr(self, "_dash_sig", None)
+        if ticks % 30 == 0 and sig is not None and sig != getattr(self, "_dash_sig", None):
+            # 关键：先记住新指纹再重画，否则数据一变就每 2.4 秒整屏重画一次，越跑越卡
+            self._dash_sig = sig
             self._home_dirty = True
             self._dash_wake = True
             try:
@@ -1774,8 +1929,37 @@ class Workbench(tk.Toplevel):
             except Exception:
                 pass
             return
-        self._dash_anim_job = self.after(getattr(self, "_dash_tick_gap", 80),
-                                         self._dash_tick)
+        gap = getattr(self, "_dash_tick_gap", 16)
+        # 窗口不在前台就降到 15fps：看不见的动画没必要烧 CPU
+        if not getattr(self, "_dash_focused", True):
+            gap = max(gap * 4, 66)
+        # 本帧真实代价 = Python 计算 + Tk 实际重绘（update_idletasks 会把这一帧真的画上屏）
+        try:
+            self.home.update_idletasks()
+        except Exception:
+            pass
+        cost_ms = (time.perf_counter() - _t_frame) * 1000.0
+        # 算力按"用户是否在场"分级（每秒允许的动效算力）：
+        #   正在操作 / 刚动过鼠标 3 秒内 → 70ms（帧率拉满，手感最滑）
+        #   人还在看但手停了        → 20ms（帧率降下来，但相位按真实时间推进，转速一点不慢）
+        #   窗口失焦                → 6ms （纯背景，几乎不动）
+        try:
+            idle_s = activity.idle_seconds()
+        except Exception:
+            idle_s = 0.0
+        if not getattr(self, "_dash_focused", True):
+            budget_ms_per_sec = 6.0
+            gap_cap = 600
+        elif idle_s < 3.0:
+            budget_ms_per_sec = 70.0
+            gap_cap = 220
+        else:
+            budget_ms_per_sec = 20.0
+            gap_cap = 600
+        self._dash_fps_budget = gap
+        need_gap = int(round(cost_ms * 1000.0 / budget_ms_per_sec)) if cost_ms > 0 else gap
+        gap = max(16, min(gap_cap, need_gap))
+        self._dash_anim_job = self.after(gap, self._dash_tick)
 
     def _dash_close_menu(self) -> None:
         w = getattr(self, "_dash_menu", None)
@@ -1874,17 +2058,17 @@ class Workbench(tk.Toplevel):
         self._draw_cosmic_total(content_x, kpi_y, hero_w, kpi_h, m)
         x = content_x + hero_w + gap
         self._draw_cosmic_metric(x, kpi_y, small_w, kpi_h, "今日新增", m["today"],
-                                 "今天首次入库", "#168A4A")
+                                 "今天首次入库", "#1F7A4C")
         x += small_w + gap
         self._draw_cosmic_metric(x, kpi_y, small_w, kpi_h, "待核数据", m["review"],
-                                 "风险 / 缺失字段", "#B97312")
+                                 "风险 / 缺失字段", "#9A6414")
         x += small_w + gap
         self._draw_cosmic_metric(x, kpi_y, small_w, kpi_h, "异常提醒", m["abnormal"],
                                  "异常数字 / 校验失败", "#FB7185")
 
         section_y = kpi_y + kpi_h + 14
         self._txt(content_x, section_y, "今天先做", 10, "#F5F1FF", "bold")
-        self._txt(right, section_y + 1, "一个窗口 · 两个入口", 7, "#3E535B", anchor="e")
+        self._txt(right, section_y + 1, "一个窗口 · 两个入口", 7, "#5A6672", anchor="e")
         cards_y = section_y + 22
         action_h = max(116, min(162, int(h * 0.165)))
         sel_w = int(content_w * 0.58)
@@ -1954,11 +2138,11 @@ class Workbench(tk.Toplevel):
         self._cosmic_panel(x, y, x + w, y + h, 24, "#0B0720", "#33255C")
         # logo
         _round_rect(self.home, x + 18, y + 16, x + 58, y + 56, 13,
-                    fill="#245868", outline="#AEBFC6", width=1)
+                    fill="#1A2026", outline="#D5DBE2", width=1)
         self.home.create_text(x + 38, y + 36, text="莹", fill="#FFFFFF",
                               font=_font(16, "bold"))
         self._txt(x + 70, y + 30, "小莹", 14, "#F5F1FF", "bold")
-        self._txt(x + 70, y + 48, "智能选品系统", 7, "#3E535B", "bold")
+        self._txt(x + 70, y + 48, "智能选品系统", 7, "#5A6672", "bold")
         self.home.create_line(x + 18, y + 78, x + w - 18, y + 78,
                               fill="#2A1E4D")
         self._txt(x + 20, y + 98, "主菜单", 7, "#8F82BB", "bold")
@@ -1977,7 +2161,7 @@ class Workbench(tk.Toplevel):
             active = kind == "home"
             if active:
                 _round_rect(self.home, x + 12, item_y, x + w - 12, item_y + 42, 12,
-                            fill="#245868", outline="#AEBFC6", width=1)
+                            fill="#1A2026", outline="#D5DBE2", width=1)
             color = "#FFFFFF" if active else "#C7B9F2"
             self._nav_icon(x + 26, item_y + 12, kind, color)
             self.home.create_text(x + 50, item_y + 21, text=label, anchor="w",
@@ -1985,19 +2169,19 @@ class Workbench(tk.Toplevel):
             self._home_hits.append((x + 12, item_y, x + w - 12, item_y + 42, cmd))
             item_y += 46
 
-        self._dot(x + 20, y + h - 112, 6, "#168A4A" if fm_ok else "#B97312")
+        self._dot(x + 20, y + h - 112, 6, "#1F7A4C" if fm_ok else "#9A6414")
         self._txt(x + 34, y + h - 118,
                   "FastMoss · API" if fm_ok else "FastMoss · 网页",
                   8, "#B9A6F5", "bold")
         bw = w - 36
         self._pill(x + 18, y + h - 58, bw, 36, "打开浏览器   Ctrl+B",
-                   "#245868", "#FFFFFF", key=self._open_browser, size=8)
+                   "#1A2026", "#FFFFFF", key=self._open_browser, size=8)
 
     def _draw_cosmic_topbar(self, x: float, right: float, content_w: float,
                             date_text: str, fm_ok: bool) -> None:
-        self._txt(x, 36, "XIAOYING AI  /  WORKSPACE", 7, "#3E535B", "bold")
+        self._txt(x, 36, "XIAOYING AI  /  WORKSPACE", 7, "#5A6672", "bold")
         self._txt(x, 62, "今天，先做最值钱的一步。", 15, "#F5F1FF", "bold")
-        self._txt(right - 90, 36, date_text, 8, "#3E535B", anchor="e")
+        self._txt(right - 90, 36, date_text, 8, "#5A6672", anchor="e")
         # 设置固定在右上角
         self._pill(right - 78, 14, 78, 28, "⚙ 设置", "#120D2B", "#C9BDF0",
                    "#2C3852", key=self._open_settings, size=8)
@@ -2005,12 +2189,12 @@ class Workbench(tk.Toplevel):
         browser_w = 154
         px = right - browser_w
         self._pill(px, 54, browser_w, 34, "浏览器   Ctrl+B",
-                   "#245868", "#FFFFFF", key=self._open_browser, size=9)
+                   "#1A2026", "#FFFFFF", key=self._open_browser, size=9)
         status_w = 136
         px -= status_w + 10
         _round_rect(self.home, px, 54, px + status_w, 88, 17,
                     fill="#120D2B", outline="#2C3852", width=1)
-        self._dot(px + 14, 67, 6, "#168A4A" if fm_ok else "#B97312")
+        self._dot(px + 14, 67, 6, "#1F7A4C" if fm_ok else "#9A6414")
         self.home.create_text(px + 26, 71, anchor="w",
                               text="FastMoss · API" if fm_ok else "FastMoss · 网页",
                               fill="#B9A6F5", font=_font(8, "bold"))
@@ -2022,7 +2206,7 @@ class Workbench(tk.Toplevel):
         for rr, col in ((int(h * 0.48), "#1B0E3C"), (int(h * 0.35), "#2A155D")):
             self.home.create_oval(cx - rr, cy - rr * 0.72, cx + rr, cy + rr * 0.72,
                                   outline=col, width=1)
-        self.home.create_line(cx, y + 8, cx, y + 22, fill="#AEBFC6", width=2)
+        self.home.create_line(cx, y + 8, cx, y + 22, fill="#D5DBE2", width=2)
         self._txt(cx, y + 28, "✦  精准 · 速度 · 智能", 8, "#C4B5FD",
                   "bold", anchor="center")
 
@@ -2033,7 +2217,7 @@ class Workbench(tk.Toplevel):
         self.home.create_text(cx, brand_y, text="小莹", fill="#FFFFFF",
                               font=_font(brand_size, "bold"))
         self._txt(cx, brand_y + int(brand_size * 0.62), "X I A O Y I N G   A I",
-                  8, "#AEBFC6", "bold", anchor="center")
+                  8, "#D5DBE2", "bold", anchor="center")
 
         tag_y = y + int(h * 0.62)
         self._txt(cx, tag_y, "不再猜，开始选。", max(13, min(18, int(h * 0.065))),
@@ -2045,7 +2229,7 @@ class Workbench(tk.Toplevel):
         bw, sw, bgap = 174, 140, 12
         bx = cx - (bw + sw + bgap) / 2
         self._pill(bx, cta_y, bw, 34, "进入半自动选品  →",
-                   "#245868", "#FFFFFF", outline="#AEBFC6",
+                   "#1A2026", "#FFFFFF", outline="#D5DBE2",
                    key=self.show_selection, size=9)
         self._pill(bx + bw + bgap, cta_y, sw, 34, "积木流程",
                    "#140D2F", "#C3D0E6", "#46337A", key=self._to_rpa, size=8)
@@ -2079,7 +2263,7 @@ class Workbench(tk.Toplevel):
     def _draw_cosmic_selection_card(self, x: float, y: float, w: float, h: float) -> None:
         self._cosmic_panel(x, y, x + w, y + h, 20, "#23124E", "#56349A")
         _round_rect(self.home, x + 18, y + 16, x + 56, y + 54, 12,
-                    fill="#245868", outline="#AEBFC6", width=1)
+                    fill="#1A2026", outline="#D5DBE2", width=1)
         self.home.create_text(x + 37, y + 35, text="选", fill="#FFFFFF",
                               font=_font(14, "bold"))
         self._txt(x + 68, y + 26, "半自动选品", 16, "#FFFFFF", "bold")
@@ -2089,10 +2273,10 @@ class Workbench(tk.Toplevel):
             self._cosmic_chip(x + 150, y + 88, "飞瓜", 56)
             self._cosmic_chip(x + 212, y + 88, "智能评分", 68)
         self._pill(x + 18, y + h - 40, 130, 32, "TikTok选品  →",
-                   "#245868", "#FFFFFF", outline="#AEBFC6",
+                   "#1A2026", "#FFFFFF", outline="#D5DBE2",
                    key=lambda: self.show_selection("fastmoss"), size=8)
         self._pill(x + 156, y + h - 40, 130, 32, "抖音选品  →",
-                   "#2E6E84", "#FFFFFF", outline="#AEBFC6",
+                   "#2C343C", "#FFFFFF", outline="#D5DBE2",
                    key=lambda: self.show_selection("feigua"), size=8)
 
     def _draw_cosmic_rpa_card(self, x: float, y: float, w: float, h: float) -> None:
@@ -2143,16 +2327,16 @@ class Workbench(tk.Toplevel):
                             m: Dict[str, int], fm_ok: bool) -> None:
         self._cosmic_panel(x, y, x + w, y + h, 20)
         self._txt(x + 20, y + 18, "运行状态", 10, "#F5F1FF", "bold")
-        self._dot(x + w - 44, y + 21, 5, "#168A4A")
+        self._dot(x + w - 44, y + 21, 5, "#1F7A4C")
         self._txt(x + w - 20, y + 18, "实时", 7, "#8F82BB", anchor="e")
         self.home.create_line(x + 20, y + 38, x + w - 20, y + 38,
                               fill="#2A1E4D")
         rows = (
             ("商品库", f"{int(m['total']):,} 条" if m["total"] else "暂无数据",
-             "#168A4A" if m["total"] else "#4B3C78"),
+             "#1F7A4C" if m["total"] else "#4B3C78"),
             ("FastMoss", "API 已配置" if fm_ok else "网页模式",
-             "#168A4A" if fm_ok else "#B97312"),
-            ("榜单平台", "FastMoss / 郑和 / 飞瓜", "#AEBFC6"),
+             "#1F7A4C" if fm_ok else "#9A6414"),
+            ("榜单平台", "FastMoss / 郑和 / 飞瓜", "#D5DBE2"),
         )
         row_h = max(22.0, (h - 58 - (54 if h >= 190 else 0)) / max(1, len(rows)))
         for i, (label, value, color) in enumerate(rows):
@@ -2193,11 +2377,44 @@ class Workbench(tk.Toplevel):
 
     def _vgrad(self, x1: int, y1: int, x2: int, y2: int, c1: str, c2: str,
                tags: str = "") -> None:
-        span = max(1, y2 - y1)
-        # 4 像素一条色带，肉眼几乎无差，Canvas 调用量降到原来的 1/4
-        step = 4
-        for y in range(y1, y2, step):
-            self.home.create_line(x1, y, x2, y, width=min(step, y2 - y),
+        """竖向渐变：烘一张 1px 宽的渐变再拉伸，整块色只占 1 个 Canvas 图元。
+
+        以前是每 4px 画一条线（1440 高就是 360 个图元），拖动窗口时全量重画很卡；
+        现在按尺寸缓存成 PhotoImage，同尺寸复用，重画只贴一张图。
+        """
+        w, h = int(x2 - x1), int(y2 - y1)
+        if w < 2 or h < 2:
+            return
+        cache = getattr(self, "_vgrad_cache", None)
+        if cache is None:
+            cache = self._vgrad_cache = {}
+        key = (w, h, c1, c2)
+        photo = cache.get(key)
+        if photo is None:
+            try:
+                from PIL import Image, ImageTk
+                t = tuple(int(c1.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+                b = tuple(int(c2.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+                col = Image.new("RGB", (1, h))
+                px = col.load()
+                for y in range(h):
+                    k = y / max(1, h - 1)
+                    px[0, y] = (int(t[0] + (b[0] - t[0]) * k),
+                                int(t[1] + (b[1] - t[1]) * k),
+                                int(t[2] + (b[2] - t[2]) * k))
+                im = col.resize((w, h), Image.BILINEAR)
+                photo = ImageTk.PhotoImage(im, master=self.home)
+                if len(cache) > 16:
+                    cache.clear()
+                cache[key] = photo
+            except Exception:
+                photo = None
+        if photo is not None:
+            self.home.create_image(x1, y1, anchor="nw", image=photo, tags=tags)
+            return
+        span = max(1, h)
+        for y in range(y1, y2, 4):
+            self.home.create_line(x1, y, x2, y, width=min(4, y2 - y),
                                   fill=_mix_hex(c1, c2, (y - y1) / span), tags=tags)
 
     def _panel(self, x1: float, y1: float, x2: float, y2: float, r: int,
@@ -2261,7 +2478,7 @@ class Workbench(tk.Toplevel):
             self._home_hits.append((x, y, x + pw, y + ph, key))
 
     def _chip(self, x: float, y: float, text: str, w: float = 62,
-              fill: str = "#FFFFFF", outline: str = "#AEBFC6") -> None:
+              fill: str = "#FFFFFF", outline: str = "#D5DBE2") -> None:
         try:
             img, pad = glass.pill(int(w), 24, C["panel"], alpha=0.96)
             if img is not None:
@@ -2278,16 +2495,16 @@ class Workbench(tk.Toplevel):
                               font=_font(8))
 
     def _draw_sidebar(self, x: float, y: float, w: float, h: float, fm_ok: bool) -> None:
-        self._panel(x, y, x + w, y + h, 24, "#D9E4E7", "#AEBFC6")
+        self._panel(x, y, x + w, y + h, 24, "#F6F7F9", "#D5DBE2")
         # 黑色圆角 logo，和参考图的深色主按钮呼应
         _round_rect(self.home, x + 18, y + 16, x + 58, y + 56, 12,
-                    fill="#245868", outline="")
+                    fill="#1A2026", outline="")
         self.home.create_text(x + 38, y + 36, text="莹", fill="#FFFFFF",
                               font=_font(16, "bold"))
         self._txt(x + 70, y + 30, "小莹", 14, C["text"], "bold")
-        self._txt(x + 70, y + 48, "智能选品系统", 7, "#5A7078", "bold")
-        self.home.create_line(x + 18, y + 78, x + w - 18, y + 78, fill="#AEBFC6")
-        self._txt(x + 20, y + 98, "主菜单", 7, "#5A7078", "bold")
+        self._txt(x + 70, y + 48, "智能选品系统", 7, "#6B7783", "bold")
+        self.home.create_line(x + 18, y + 78, x + w - 18, y + 78, fill="#D5DBE2")
+        self._txt(x + 20, y + 98, "主菜单", 7, "#6B7783", "bold")
 
         nav = (
             ("home", "工作台", self._noop),
@@ -2303,8 +2520,8 @@ class Workbench(tk.Toplevel):
             active = kind == "home"
             if active:
                 _round_rect(self.home, x + 12, item_y, x + w - 12, item_y + 42, 12,
-                            fill="#245868", outline="")
-            color = "#FFFFFF" if active else "#3E535B"
+                            fill="#1A2026", outline="")
+            color = "#FFFFFF" if active else "#5A6672"
             self._nav_icon(x + 26, item_y + 12, kind, color)
             self.home.create_text(x + 50, item_y + 21, text=label, anchor="w",
                                   fill=color, font=_font(10, "bold" if active else "normal"))
@@ -2315,43 +2532,43 @@ class Workbench(tk.Toplevel):
         self._dot(x + 20, y + h - 112, 6, C["ok"] if fm_ok else C["accent"])
         self._txt(x + 34, y + h - 118,
                   "FastMoss · API" if fm_ok else "FastMoss · 网页",
-                  8, "#3E535B", "bold")
+                  8, "#5A6672", "bold")
 
         bw = w - 36
         self._pill(x + 18, y + h - 58, bw, 36, "打开浏览器   Ctrl+B",
-                   "#245868", "#FFFFFF", key=self._open_browser, size=8)
+                   "#1A2026", "#FFFFFF", key=self._open_browser, size=8)
 
     def _draw_topbar(self, x: float, right: float, content_w: float,
                      greeting: str, date_text: str, fm_ok: bool) -> None:
-        self._txt(x, 38, "小莹工作台", 8, "#5A7078", "bold")
+        self._txt(x, 38, "小莹工作台", 8, "#6B7783", "bold")
         self._txt(x, 68, f"{greeting}，欢迎回来", 26, C["text"], "bold")
         self._txt(x, 100, "选品、积木流程和浏览器都在一个窗口里。今天从哪一步开始？",
                   9, C["sub"])
-        self._txt(right, 112, "Tab 选择 · Enter 打开", 7, "#5A7078", anchor="e")
-        self._txt(right, 38, date_text, 8, "#5A7078", anchor="e")
+        self._txt(right, 112, "Tab 选择 · Enter 打开", 7, "#6B7783", anchor="e")
+        self._txt(right, 38, date_text, 8, "#6B7783", anchor="e")
         # 设置固定在主页右上角，不再藏进流程自动化页
-        self._pill(right - 74, 16, 74, 28, "⚙ 设置", "#D9E4E7", "#3E535B",
-                   "#AEBFC6", key=self._open_settings, size=8)
+        self._pill(right - 74, 16, 74, 28, "⚙ 设置", "#F6F7F9", "#5A6672",
+                   "#D5DBE2", key=self._open_settings, size=8)
 
         browser_w = 154
         status_w = 138
         px = right - browser_w
         self._pill(px, 54, browser_w, 34, "浏览器   Ctrl+B",
-                   "#245868", "#FFFFFF", key=self._open_browser, size=9)
+                   "#1A2026", "#FFFFFF", key=self._open_browser, size=9)
         px -= status_w + 10
         _round_rect(self.home, px, 54, px + status_w, 54 + 34, 17,
-                    fill="#D9E4E7", outline="#AEBFC6", width=1)
+                    fill="#F6F7F9", outline="#D5DBE2", width=1)
         self._dot(px + 14, 66, 6, C["ok"] if fm_ok else C["accent"])
         self.home.create_text(px + 26, 71, anchor="w",
                               text="FastMoss · API" if fm_ok else "FastMoss · 网页",
-                              fill="#3E535B", font=_font(8, "bold"))
+                              fill="#5A6672", font=_font(8, "bold"))
 
     def _draw_kpi_hero(self, x: float, y: float, w: float, h: float, m: Dict[str, int]) -> None:
         self._gradient_card(x, y, x + w, y + h, 22, "#EDF4FF", "#F9FBFF",
-                            border="#AEBFC6")
+                            border="#D5DBE2")
         # 装饰圆环，不承载任何虚构数据
         cx, cy = x + w - 44, y + h * 0.56
-        for rr, col in ((74, "#9FB6BD"), (54, "#AEBFC6"), (34, "#C6D5D9")):
+        for rr, col in ((74, "#C9D0D8"), (54, "#D5DBE2"), (34, "#EDF0F4")):
             self.home.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
                                   outline=col, width=1)
         self._dot(cx - 6, cy - 6, 12, C["accent"])
@@ -2368,49 +2585,49 @@ class Workbench(tk.Toplevel):
 
     def _draw_metric_card(self, x: float, y: float, w: float, h: float,
                           label: str, value: int, foot: str, color: str) -> None:
-        self._panel(x, y, x + w, y + h, 20, "#D9E4E7", "#AEBFC6")
-        self._dot(x + 18, y + 20, 7, color if value else "#AEBFC6")
+        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", "#D5DBE2")
+        self._dot(x + 18, y + 20, 7, color if value else "#D5DBE2")
         self._txt(x + 32, y + 16, label, 9, C["sub"], "bold")
         self.home.create_text(x + 18, y + 46, anchor="nw", text=f"{int(value):,}",
-                              fill=color if value else "#5A7078",
+                              fill=color if value else "#6B7783",
                               font=_font(27, "bold"))
-        self._txt(x + 18, y + h - 26, foot, 8, "#5A7078")
+        self._txt(x + 18, y + h - 26, foot, 8, "#6B7783")
 
     def _draw_selection_card(self, x: float, y: float, w: float, h: float) -> None:
         self._gradient_card(x, y, x + w, y + h, 20, "#EDF4FF", "#F9FBFF",
-                            border="#AEBFC6")
+                            border="#D5DBE2")
         _round_rect(self.home, x + 20, y + 18, x + 62, y + 60, 12,
-                    fill="#2E6E84", outline="")
+                    fill="#2C343C", outline="")
         self.home.create_text(x + 41, y + 39, text="选", fill="#FFFFFF",
                               font=_font(15, "bold"))
         self._txt(x + 76, y + 31, "半自动选品", 18, C["text"], "bold")
         if h >= 180:
-            self._chip(x + 20, y + 108, "FastMoss", 68, "#D9E4E7", "#AEBFC6")
-            self._chip(x + 96, y + 108, "郑和", 58, "#D9E4E7", "#AEBFC6")
-            self._chip(x + 162, y + 108, "飞瓜", 58, "#D9E4E7", "#AEBFC6")
-            self._chip(x + 228, y + 108, "智能评分", 66, "#D9E4E7", "#AEBFC6")
+            self._chip(x + 20, y + 108, "FastMoss", 68, "#F6F7F9", "#D5DBE2")
+            self._chip(x + 96, y + 108, "郑和", 58, "#F6F7F9", "#D5DBE2")
+            self._chip(x + 162, y + 108, "飞瓜", 58, "#F6F7F9", "#D5DBE2")
+            self._chip(x + 228, y + 108, "智能评分", 66, "#F6F7F9", "#D5DBE2")
         self._pill(x + 20, y + h - 44, 132, 34, "TikTok选品  →",
-                   "#245868", "#FFFFFF", key=lambda: self.show_selection("fastmoss"), size=9)
+                   "#1A2026", "#FFFFFF", key=lambda: self.show_selection("fastmoss"), size=9)
         self._pill(x + 162, y + h - 44, 132, 34, "抖音选品  →",
-                   "#2E6E84", "#FFFFFF", outline="#AEBFC6",
+                   "#2C343C", "#FFFFFF", outline="#D5DBE2",
                    key=lambda: self.show_selection("feigua"), size=9)
 
     def _draw_rpa_card(self, x: float, y: float, w: float, h: float) -> None:
-        self._panel(x, y, x + w, y + h, 20, "#D9E4E7", "#AEBFC6")
+        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", "#D5DBE2")
         _round_rect(self.home, x + 20, y + 18, x + 62, y + 60, 12,
-                    fill="#245868", outline="")
+                    fill="#1A2026", outline="")
         self.home.create_text(x + 41, y + 39, text="流", fill="#FFFFFF",
                               font=_font(15, "bold"))
         self._txt(x + 76, y + 31, "积木流程", 17, C["text"], "bold")
         self._pill(x + 20, y + h - 44, 124, 34, "进入自动化  →",
-                   "#D9E4E7", "#245868", outline="#AEBFC6", key=self._to_rpa, size=8)
+                   "#F6F7F9", "#1A2026", outline="#D5DBE2", key=self._to_rpa, size=8)
 
     def _draw_rules(self, x: float, y: float, w: float, h: float) -> None:
-        self._panel(x, y, x + w, y + h, 20, "#D9E4E7", "#AEBFC6")
+        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", "#D5DBE2")
         self._txt(x + 22, y + 18, "流水线规则", 11, C["text"], "bold")
-        self._txt(x + 112, y + 19, "自动执行 · 只读", 8, "#5A7078")
-        self._txt(x + w - 22, y + 18, "风控优先", 8, "#5A7078", anchor="e")
-        self.home.create_line(x + 22, y + 38, x + w - 22, y + 38, fill="#AEBFC6")
+        self._txt(x + 112, y + 19, "自动执行 · 只读", 8, "#6B7783")
+        self._txt(x + w - 22, y + 18, "风控优先", 8, "#6B7783", anchor="e")
+        self.home.create_line(x + 22, y + 38, x + w - 22, y + 38, fill="#D5DBE2")
 
         rules = (
             "按榜单名次 1 → N 逐条进详情，不并发、不跳过。",
@@ -2427,12 +2644,12 @@ class Workbench(tk.Toplevel):
             row = i // cols
             ix = x + 22 + col * (col_w + 12)
             iy = y + 50 + row * row_h
-            self._txt(ix, iy - 1, f"0{i + 1}", 8, "#9FB6BD", "bold", anchor="nw")
-            self._txt(ix + 24, iy - 2, text, 8, "#3E535B", width=int(col_w - 28),
+            self._txt(ix, iy - 1, f"0{i + 1}", 8, "#C9D0D8", "bold", anchor="nw")
+            self._txt(ix + 24, iy - 2, text, 8, "#5A6672", width=int(col_w - 28),
                       anchor="nw")
         if h >= 260:
             self.home.create_line(x + 22, y + h - 94, x + w - 22, y + h - 94,
-                                  fill="#AEBFC6")
+                                  fill="#D5DBE2")
             foot = (
                 ("缺失字段", "留空不补 0"),
                 ("异常数字", "单独标待核"),
@@ -2440,21 +2657,21 @@ class Workbench(tk.Toplevel):
             fw = (w - 44) / 2
             for i, (label, value) in enumerate(foot):
                 fx = x + 22 + i * fw
-                self._txt(fx, y + h - 76, label, 7, "#5A7078", "bold")
-                self._txt(fx, y + h - 59, value, 8, "#3E535B")
+                self._txt(fx, y + h - 76, label, 7, "#6B7783", "bold")
+                self._txt(fx, y + h - 59, value, 8, "#5A6672")
         if h >= 220:
             self._txt(x + 22, y + h - 20, "数据缺失留空，不估算；异常字段单独标出。",
-                      7, "#9FB6BD")
+                      7, "#C9D0D8")
 
     def _draw_status_panel(self, x: float, y: float, w: float, h: float,
                            m: Dict[str, int], fm_ok: bool) -> None:
-        self._panel(x, y, x + w, y + h, 20, "#D9E4E7", "#AEBFC6")
+        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", "#D5DBE2")
         self._txt(x + 20, y + 18, "运行状态", 11, C["text"], "bold")
-        self._txt(x + w - 20, y + 19, "实时", 8, "#5A7078", anchor="e")
-        self.home.create_line(x + 20, y + 38, x + w - 20, y + 38, fill="#AEBFC6")
+        self._txt(x + w - 20, y + 19, "实时", 8, "#6B7783", anchor="e")
+        self.home.create_line(x + 20, y + 38, x + w - 20, y + 38, fill="#D5DBE2")
         rows = (
             ("商品库", f"{int(m['total']):,} 条" if m["total"] else "暂无数据",
-             C["accent"] if m["total"] else "#AEBFC6"),
+             C["accent"] if m["total"] else "#D5DBE2"),
             ("FastMoss", "API 已配置" if fm_ok else "网页模式",
              C["ok"] if fm_ok else C["accent"]),
             ("榜单平台", "FastMoss / 郑和 / 飞瓜", C["accent"]),
@@ -2463,14 +2680,14 @@ class Workbench(tk.Toplevel):
         for i, (label, value, color) in enumerate(rows):
             iy = y + 48 + i * row_h
             self._dot(x + 22, iy + 4, 6, color)
-            self._txt(x + 36, iy, label, 8, "#5A7078")
+            self._txt(x + 36, iy, label, 8, "#6B7783")
             self._txt(x + w - 20, iy, value, 9, C["text"], "bold", anchor="e")
             if i < len(rows) - 1:
                 self.home.create_line(x + 20, iy + row_h - 8, x + w - 20,
-                                      iy + row_h - 8, fill="#AEBFC6")
+                                      iy + row_h - 8, fill="#D5DBE2")
         if h >= 230:
             self._pill(x + 20, y + h - 52, w - 40, 32, "打开选品页  →",
-                       "#F8FAFC", "#245868", outline="#AEBFC6",
+                       "#F8FAFC", "#1A2026", outline="#D5DBE2",
                        key=self.show_selection, size=8)
 
     def _nav_icon(self, x: float, y: float, kind: str, color: str,
@@ -2540,7 +2757,7 @@ class Workbench(tk.Toplevel):
                 return
             x1, y1, x2, y2, _cmd = self._home_hits[self._kb_index]
             self.home.create_rectangle(x1 - 3, y1 - 3, x2 + 3, y2 + 3,
-                                       outline="#AEBFC6", width=2, tags="kbfocus")
+                                       outline="#D5DBE2", width=2, tags="kbfocus")
         except Exception:
             pass
 
@@ -2887,7 +3104,7 @@ class Workbench(tk.Toplevel):
                     str(r.get("排名") or "") or "—",
                     self._fit_text(r.get("标题"), self._prod_widths["title"] - 12, self._prod_font),
                     self._fit_text(link_text, self._prod_widths["link"] - 12, self._prod_font),
-                    "1688搜款" if has_img else "无图",
+                    "1688主页" if has_img else "无图",
                     self._fit_text(r.get("类目"), self._prod_widths["category"] - 12, self._prod_font),
                     price_text, ship_text, commission,
                     self._fmt(r.get("总销量")) or "—",
@@ -2936,8 +3153,8 @@ class Workbench(tk.Toplevel):
             im = Image.new("RGB", (44, 44), "#EEF2F7")
             d = ImageDraw.Draw(im)
             d.rectangle([0, 0, 43, 43], outline="#D8E0EA")
-            d.polygon([(7, 33), (18, 17), (26, 26), (32, 20), (37, 33)], fill="#AEBFC6")
-            d.ellipse([9, 7, 15, 13], fill="#AEBFC6")
+            d.polygon([(7, 33), (18, 17), (26, 26), (32, 20), (37, 33)], fill="#D5DBE2")
+            d.ellipse([9, 7, 15, 13], fill="#D5DBE2")
             self._thumb_placeholder = ImageTk.PhotoImage(im, master=master or self)
         except Exception:
             self._thumb_placeholder = None
@@ -2964,17 +3181,20 @@ class Workbench(tk.Toplevel):
             q = getattr(self, "_prod_thumb_q", None)
             if q is not None:
                 q.put((iid, gen, im, url))
+                self._prod_thumb_idle = 0
         except Exception:
             pass
 
     def _pump_prod_thumbs(self) -> None:
+        did = 0
         q = getattr(self, "_prod_thumb_q", None)
         if q is not None:
-            for _ in range(24):
+            for _ in range(12):
                 try:
                     payload = q.get_nowait()
                 except queue.Empty:
                     break
+                did += 1
                 try:
                     iid, gen, im = payload[0], payload[1], payload[2]
                     url = payload[3] if len(payload) > 3 else ""
@@ -2996,8 +3216,11 @@ class Workbench(tk.Toplevel):
                 except Exception as exc:
                     app_log.warn("商品库缩略图挂载", exc)
                     continue
+        # 只有真挂了图才保持快档；空闲退避到 480ms，别在没人看图时每 80ms 醒一次
+        n = 0 if did else min(3, getattr(self, "_prod_thumb_idle", 0) + 1)
+        self._prod_thumb_idle = n
         try:
-            self.after(80, self._pump_prod_thumbs)
+            self.after(min(480, 80 * (2 ** n)), self._pump_prod_thumbs)
         except Exception:
             pass
 
@@ -3040,39 +3263,76 @@ class Workbench(tk.Toplevel):
         self.log(f"已重新尝试加载 {len(failed)} 张缺失主图。", "info")
 
     def _export_products_csv(self) -> None:
-        """把当前商品库可见行导出为 CSV（带表头，UTF-8 BOM，Excel 可直接打开）。"""
+        """把商品库可见行导出为 CSV：写盘放到后台线程，几万行也不会把界面卡住。"""
         rows = list(self._products_rows.values())
         if not rows:
             messagebox.showinfo("没有数据", "商品库当前没有可导出的商品。", parent=self)
             return
-        try:
-            import csv as _csv
-            stamp = time.strftime("%Y%m%d_%H%M%S")
-            out_dir = selection_data.OUTPUT_DIR
-            out_dir.mkdir(parents=True, exist_ok=True)
-            path = out_dir / f"商品库_可见导出_{stamp}.csv"
-            fields = selection_data.FIELDS
-            with path.open("w", encoding="utf-8-sig", newline="") as f:
-                writer = _csv.DictWriter(f, fieldnames=fields)
-                writer.writeheader()
-                for r in rows:
-                    writer.writerow({k: selection_data.csv_cell(r.get(k, "")) for k in fields})
-            self.log(f"商品库已导出 CSV：{path}", "ok")
-            messagebox.showinfo("已导出", f"已导出 {len(rows)} 个商品：\n{path}", parent=self)
-        except Exception as exc:
-            app_log.error("商品库导出 CSV", exc)
-            messagebox.showerror("导出失败", f"导出 CSV 失败：{exc}", parent=self)
+        if getattr(self, "_exporting_csv", False):
+            self.log("正在导出，稍等，别重复点。", "warn")
+            return
+        self._exporting_csv = True
+        self.log(f"开始导出 {len(rows)} 个商品…（后台进行，界面可继续用）", "info")
+        rows_snapshot = rows
+
+        def done(ok: bool, path_or_err, n: int):
+            self._exporting_csv = False
+            if ok:
+                self.log(f"商品库已导出 CSV：{path_or_err}", "ok")
+                messagebox.showinfo("已导出", f"已导出 {n} 个商品：\n{path_or_err}", parent=self)
+            else:
+                self.log(f"导出失败：{path_or_err}", "error")
+                messagebox.showerror("导出失败", f"导出 CSV 失败：{path_or_err}", parent=self)
+
+        def work():
+            try:
+                import csv as _csv
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                out_dir = selection_data.OUTPUT_DIR
+                out_dir.mkdir(parents=True, exist_ok=True)
+                path = out_dir / f"商品库_可见导出_{stamp}.csv"
+                fields = selection_data.FIELDS
+                with path.open("w", encoding="utf-8-sig", newline="") as f:
+                    writer = _csv.DictWriter(f, fieldnames=fields)
+                    writer.writeheader()
+                    for r in rows_snapshot:
+                        writer.writerow({k: selection_data.csv_cell(r.get(k, "")) for k in fields})
+                self.after(0, lambda: done(True, path, len(rows_snapshot)))
+            except Exception as exc:
+                app_log.error("商品库导出 CSV", exc)
+                self.after(0, lambda e=str(exc): done(False, e, 0))
+
+        threading.Thread(target=work, daemon=True, name="export-products-csv").start()
 
     def _backup_database(self) -> None:
-        """整库备份到 runtime/selection/backup，防止选品数据损坏或重装丢失。"""
-        try:
-            path = selection_store.backup_database()
-            size_mb = selection_store.database_size() / 1024 / 1024
-            self.log(f"数据库已备份：{path}（当前库 {size_mb:.1f} MB）", "ok")
-            messagebox.showinfo("备份完成", f"选品库已备份到：\n{path}", parent=self)
-        except Exception as exc:
-            app_log.error("数据库备份", exc)
-            messagebox.showerror("备份失败", f"备份失败：{exc}", parent=self)
+        """整库备份到 runtime/selection/backup；拷库放后台，大库也不冻界面。"""
+        if getattr(self, "_backing_up", False):
+            self.log("正在备份，稍等，别重复点。", "warn")
+            return
+        self._backing_up = True
+        self.log("正在备份选品库…（后台进行）", "info")
+
+        def done(ok: bool, info: str) -> None:
+            self._backing_up = False
+            if ok:
+                self.log(f"数据库已备份：{info}", "ok")
+                messagebox.showinfo("备份完成", f"选品库已备份到：\n{info}", parent=self)
+            else:
+                self.log(f"备份失败：{info}", "error")
+                messagebox.showerror("备份失败", f"备份失败：{info}", parent=self)
+
+        def work():
+            try:
+                path = selection_store.backup_database()
+                size_mb = selection_store.database_size() / 1024 / 1024
+                msg = f"{path}（当前库 {size_mb:.1f} MB）"
+                self.after(0, lambda: done(True, msg))
+            except Exception as exc:
+                app_log.error("数据库备份", exc)
+                e = str(exc)
+                self.after(0, lambda: done(False, e))
+
+        threading.Thread(target=work, daemon=True, name="backup-db").start()
 
     def _restore_database(self) -> None:
         """从备份 db 恢复；恢复前会自动先备份当前库作为安全网。"""
@@ -3134,23 +3394,108 @@ class Workbench(tk.Toplevel):
             app_log.warn("商品库点击动作", exc)
 
     def _image_search_1688_product(self, iid: str) -> None:
-        """商品库：拿该行主图去 1688 以图搜款；公网主图直拼 imageUrl，本地图提示先看大图。"""
-        row = self._products_rows.get(iid) or {}
-        img = str(row.get("主图") or "").strip()
-        if not img:
-            messagebox.showinfo("没有主图", "这条商品没有主图，无法以图搜款；登录后重跑可补全。", parent=self)
-            return
-        self._open_1688_by_image(img)
+        """商品库：点「1688搜款」→ 直接开 1688 主页（不再拼 imageUrl）。"""
+        self._open_1688()
 
     def _open_1688_by_image(self, img: str) -> None:
-        """按主图发起 1688 以图搜款：公网图拼 imageUrl；本地/无图给兜底提示。"""
-        if img.lower().startswith("http"):
-            import urllib.parse
-            url = "https://s.1688.com/youyuan/index.htm?imageUrl=" + urllib.parse.quote(img, safe="")
-            self._open_url(url)
-            self.log("已用主图在 1688 发起以图搜款。", "ok")
-        else:
-            messagebox.showinfo("本地主图", "主图是本地文件，1688 图搜需要公网图片地址；可先看大图确认款式。", parent=self)
+        """以图搜款：打开 1688 图搜页，并把这张图真的传上去。
+
+        分工（按你说的口径）：
+        - 点「1688搜款」→ 只跳 1688 主页；
+        - 点「以图搜款」→ 打开图搜页 + 上传这一行/这一条的主图。
+        主图是本地文件就直接传；是公网链接就先落盘再传。
+
+        注意：整段（下载主图 / 起浏览器 / 注入文件 / 剪贴板兜底）都可能耗时几秒到二十秒，
+        一律放后台线程，主线程只更新状态文字，绝不冻界面。
+        """
+        self.log("正在准备主图并打开 1688 图搜页…", "info")
+        threading.Thread(target=self._image_search_worker, args=(img,),
+                         name="img-search-1688", daemon=True).start()
+
+    def _image_search_worker(self, img: str) -> None:
+        """后台线程：下载主图 → 起浏览器 → 注入上传；失败退回剪贴板兜底。"""
+
+        def post(level: str, msg: str) -> None:
+            try:
+                self.after(0, lambda: self.log(msg, level))
+            except Exception:
+                pass
+
+        local = self._localize_image(img)
+        if not local:
+            try:
+                self.after(0, lambda: messagebox.showinfo(
+                    "没有主图", "这条商品没有可上传的主图。", parent=self))
+            except Exception:
+                pass
+            return
+        try:
+            b = browser()
+            r = b.start("https://s.1688.com/youyuan/index.htm")
+            if r.get("ok"):
+                b.show()
+                b.call("upload_files", {"files": [local]}, timeout=10)
+                # 页面上的 file input 一点就会弹文件选择框，壳子把待注入的文件塞进去
+                js = ("var i=document.querySelector('input[type=file]');"
+                      "if(!i){var f=document.querySelectorAll('iframe');"
+                      "for(var k=0;k<f.length;k++){try{var j=f[k].contentDocument;"
+                      "if(j){i=j.querySelector('input[type=file]');break;}}catch(e){}}}"
+                      "if(i){i.click();'clicked'}else{'none'}")
+                b.call("eval", {"js": js}, timeout=10)
+                post("ok", "已打开 1688 图搜页并上传主图。")
+                return
+            post("warn", f"内置浏览器没起来：{r.get('error')}，改用系统浏览器")
+        except Exception as exc:
+            post("warn", f"上传 1688 图搜失败：{exc}")
+
+        # 兜底：系统浏览器开图搜页 + 把图片放进剪贴板，手动 Ctrl+V 也能搜
+        try:
+            import webbrowser
+            webbrowser.open("https://s.1688.com/youyuan/index.htm")
+            self._copy_image_to_clipboard(local)
+            post("ok", "已打开 1688 图搜页，主图已复制到剪贴板（页面里 Ctrl+V 即可）。")
+        except Exception as exc:
+            post("warn", f"以图搜款打开失败：{exc}")
+
+    def _localize_image(self, img: str) -> str:
+        """把主图变成本地绝对路径：本地文件直接用，http 链接先下载到缓存目录。"""
+        img = str(img or "").strip()
+        if not img:
+            return ""
+        if not img.lower().startswith("http"):
+            return img if os.path.exists(img) else ""
+        try:
+            import hashlib
+            import urllib.request
+            cache = os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "runtime", "cache", "img_search")
+            os.makedirs(cache, exist_ok=True)
+            ext = os.path.splitext(img.split("?")[0])[1].lower() or ".jpg"
+            if ext not in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+                ext = ".jpg"
+            dst = os.path.join(cache, hashlib.md5(img.encode("utf-8")).hexdigest() + ext)
+            if os.path.exists(dst) and os.path.getsize(dst) > 1024:
+                return dst
+            req = urllib.request.Request(img, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=12) as resp, open(dst, "wb") as f:
+                f.write(resp.read())
+            return dst if os.path.getsize(dst) > 1024 else ""
+        except Exception as exc:
+            # 这里可能跑在后台线程，不能直接动 Tk 控件，只记日志
+            app_log.warn("主图落盘", exc, img[:120])
+            return ""
+
+    def _copy_image_to_clipboard(self, path: str) -> None:
+        """把本地图片放到系统剪贴板（失败静默，不影响主流程）。"""
+        try:
+            ps = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+                  "$i=[System.Drawing.Image]::FromFile('" + path.replace("'", "''") + "');"
+                  "[System.Windows.Forms.Clipboard]::SetImage($i)")
+            subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
+                           capture_output=True, timeout=20,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception:
+            pass
 
     def _open_product_link(self, event=None) -> None:
         try:
@@ -3267,18 +3612,33 @@ class Workbench(tk.Toplevel):
                 return
         if not getattr(event, "delta", 0):
             return
-        # 滚轮灵敏度：每格 120 对应 3 行，比默认 1 行更跟手；节流 8ms 防撕裂。
-        now = time.monotonic()
-        if now - getattr(self, "_wheel_last", 0.0) < 0.008:
-            return
-        self._wheel_last = now
+        # 滚轮：把一次滚动里连发的多个 delta 累计起来，16ms 内只落一次地。
+        # 以前是"8ms 内直接丢掉"，快滚时会丢行程、一卡一跳；现在是累计后整帧应用，
+        # 滚轮手感是一格一格连着走，既顺又不重复滚。
         try:
-            steps = max(1, round(abs(event.delta) / 120)) * 3
-            self.page_canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
+            self._wheel_acc = getattr(self, "_wheel_acc", 0) + int(event.delta or 0)
         except Exception:
-            pass
+            return "break"
+        if getattr(self, "_wheel_job", None) is None:
+            try:
+                self._wheel_job = self.after(16, self._apply_wheel)
+            except Exception:
+                self._wheel_job = None
         # 阻断工作台那层 bind_all 再滚一次，避免一次滚动跑两倍
         return "break"
+
+    def _apply_wheel(self) -> None:
+        """把累计的滚轮量一次滚完：每格 120 对应 3 行，跟手且不丢行程。"""
+        self._wheel_job = None
+        acc = getattr(self, "_wheel_acc", 0)
+        self._wheel_acc = 0
+        if not acc:
+            return
+        try:
+            steps = max(1, round(abs(acc) / 120)) * 3
+            self.page_canvas.yview_scroll(-steps if acc > 0 else steps, "units")
+        except Exception:
+            pass
 
     def _build_selection_rail(self) -> None:
         """选品页左侧导航：和工作台同一套流动星云 + 暗玻璃。"""
@@ -3345,7 +3705,7 @@ class Workbench(tk.Toplevel):
             if active:
                 _round_rect(rail, 10, item_y, w - 10, item_y + 42, 12,
                             fill=C["accent"], outline=C["line"], width=1, tags="rail_ui")
-            color = "#FFFFFF" if active else "#3E535B"
+            color = "#FFFFFF" if active else "#5A6672"
             if expanded:
                 before = set(rail.find_all())
                 self._nav_icon(24, item_y + 12, kind, color, canvas=rail)
@@ -3391,10 +3751,10 @@ class Workbench(tk.Toplevel):
         except Exception:
             fm_ok = False
         rail.create_oval(17, h - 35, 23, h - 29,
-                         fill="#168A4A" if fm_ok else "#B97312", outline="", tags="rail_ui")
+                         fill="#1F7A4C" if fm_ok else "#9A6414", outline="", tags="rail_ui")
         if expanded:
             rail.create_text(31, h - 32, text="FastMoss 在线" if fm_ok else "FastMoss 待配置",
-                             anchor="w", fill="#3E535B", font=_font(7), tags="rail_ui")
+                             anchor="w", fill="#5A6672", font=_font(7), tags="rail_ui")
 
     def _rail_click(self, event) -> None:
         for x1, y1, x2, y2, cmd in getattr(self, "_rail_hits", []):
@@ -3640,7 +4000,7 @@ class Workbench(tk.Toplevel):
         self._toggle_page_mode()
 
         self.start_btn = tk.Button(range_actions, text="开始选品", command=self._start_pipeline,
-                                   bd=0, bg="#245868", fg="#ffffff", activebackground=C["accent2"],
+                                   bd=0, bg="#1A2026", fg="#ffffff", activebackground=C["accent2"],
                                    font=_font(10, "bold"), padx=18, pady=8, cursor="hand2")
         self.start_btn.pack(side="right", padx=(10, 0))
         self.select_all_btn = tk.Button(range_actions, text="全选", command=self._select_all,
@@ -3714,7 +4074,7 @@ class Workbench(tk.Toplevel):
                                      bg=C["panel2"], fg=C["text"], relief="flat",
                                      insertbackground="#101828", font=_font(9),
                                      highlightthickness=1, highlightbackground=C["line"],
-                                     highlightcolor="#2E6E84", width=24)
+                                     highlightcolor="#2C343C", width=24)
         self.search_entry.pack(side="left", padx=(10, 6), ipady=4)
         tk.Label(table_head, text="商品名 / 店铺 / 类目 / 建议", bg=C["panel"], fg=C["sub"],
                  font=_font(8)).pack(side="left")
@@ -4108,11 +4468,15 @@ class Workbench(tk.Toplevel):
             self._ui_q.put(fn)
         except Exception:
             pass
+        # 一有活就把心跳恢复成快档（下面空转时会自动退避到 480ms）
+        self._ui_q_idle = 0
 
     def _drain_ui_q(self) -> None:
+        did = 0
         try:
             for _ in range(40):
                 fn = self._ui_q.get_nowait()
+                did += 1
                 try:
                     fn()
                 except Exception:
@@ -4123,8 +4487,12 @@ class Workbench(tk.Toplevel):
             pass
         finally:
             if getattr(self, "_ui_q_alive", False):
+                # 空闲退避：空转一次翻一倍，封顶 480ms；有活立刻回 60ms。省唤醒、省电、省 CPU
+                n = 0 if did else min(3, getattr(self, "_ui_q_idle", 0) + 1)
+                self._ui_q_idle = n
+                gap = min(480, 60 * (2 ** n))
                 try:
-                    self.after(60, self._drain_ui_q)
+                    self.after(gap, self._drain_ui_q)
                 except Exception:
                     pass
 
@@ -4342,7 +4710,7 @@ class Workbench(tk.Toplevel):
 
         foot = tk.Frame(win, bg=C["bg"])
         foot.pack(fill="x", padx=14, pady=(0, 12))
-        tk.Button(foot, text="导出 CSV", command=export, bg="#245868", fg="#FFFFFF",
+        tk.Button(foot, text="导出 CSV", command=export, bg="#1A2026", fg="#FFFFFF",
                   bd=0, font=_font(9), padx=14, pady=6).pack(side="left")
         tk.Button(foot, text="移出清单", command=remove, bg=C["panel"], fg=C["err"],
                   bd=1, relief="solid", font=_font(9), padx=14, pady=6).pack(side="left", padx=8)
@@ -4429,7 +4797,7 @@ class Workbench(tk.Toplevel):
         for key, btn in self.platform_buttons.items():
             active = key == platform
             btn.configure(bg=C["accent2"] if active else C["panel2"],
-                          fg="#FFFFFF" if active else "#3E535B",
+                          fg="#FFFFFF" if active else "#5A6672",
                           activebackground=C["accent2"] if active else "#EEF4FF")
         self.filter_title.configure(text=f"{self.meta['name']} 筛选")
         self.platform_hint.configure(text=self.meta.get("subtitle", ""))
@@ -4624,7 +4992,7 @@ class Workbench(tk.Toplevel):
         for btns, var in groups:
             for text, b in btns.items():
                 b.configure(bg=C["accent2"] if text == var.get() else C["panel2"],
-                            fg="#FFFFFF" if text == var.get() else "#3E535B")
+                            fg="#FFFFFF" if text == var.get() else "#5A6672")
 
     def _pick_rank(self, value: str) -> None:
         self.rank_var.set(value)
@@ -4670,7 +5038,7 @@ class Workbench(tk.Toplevel):
         for key, btn in self.mode_buttons.items():
             active = key == mode
             btn.configure(bg=C["accent2"] if active else C["panel2"],
-                          fg="#FFFFFF" if active else "#3E535B")
+                          fg="#FFFFFF" if active else "#5A6672")
         st = fastmoss_api.status()
         if mode == "web":
             self.quota_status.configure(text="仅网页 · 不消耗额度", fg=C["ok"])
@@ -5054,7 +5422,7 @@ class Workbench(tk.Toplevel):
             self._clear_resume()
         else:
             self._save_resume(self._last_rank, self._run_done, self._run_total)
-        self.start_btn.configure(state="normal", bg="#245868")
+        self.start_btn.configure(state="normal", bg="#1A2026")
         self.pause_btn.configure(text="暂停", bg=C["hover"], fg=C["accent"])
         self._all_rows = list(self.rows)
         self._refresh_tree()
@@ -5341,6 +5709,7 @@ class Workbench(tk.Toplevel):
             if q is None:
                 return
             q.put((iid, gen, im))
+            self._thumb_idle = 0
         except Exception:
             try:
                 q = getattr(self, "_thumb_q", None)
@@ -5353,12 +5722,14 @@ class Workbench(tk.Toplevel):
     def _pump_thumbs(self) -> None:
         """主线程把队列里的缩略图挂到行上；单帧限量，避免几百行同时建图卡界面。"""
         q = getattr(self, "_thumb_q", None)
+        did = 0
         if q is not None:
-            for _ in range(24):
+            for _ in range(12):
                 try:
                     iid, gen, im = q.get_nowait()
                 except queue.Empty:
                     break
+                did += 1
                 try:
                     # 刷新/清空后旧代的图直接丢弃，避免把上一次的结果挂到新行
                     if gen != getattr(self, "_thumb_generation", 0):
@@ -5376,8 +5747,11 @@ class Workbench(tk.Toplevel):
                     self.tree.item(iid, image=photo)
                 except Exception:
                     continue
+        # 空闲退避：没图可挂就把心跳拉长到 480ms，有图立刻回 80ms
+        n = 0 if did else min(3, getattr(self, "_thumb_idle", 0) + 1)
+        self._thumb_idle = n
         try:
-            self._thumb_job = self.after(80, self._pump_thumbs)
+            self._thumb_job = self.after(min(480, 80 * (2 ** n)), self._pump_thumbs)
         except Exception:
             self._thumb_job = None
 
@@ -5758,7 +6132,7 @@ class Workbench(tk.Toplevel):
         canvas.pack(fill="x", padx=14, pady=(0, 8))
         if not history:
             canvas.create_text(380, 110, text="还没有历史观测；同一商品至少跑两次后生成趋势。",
-                               fill="#5A7078", font=_font(10))
+                               fill="#6B7783", font=_font(10))
         else:
             sales = [selection_data.num(x.get("近7天销量")) for x in history]
             ranks = [selection_data.num(x.get("排名")) for x in history]
@@ -5769,16 +6143,16 @@ class Workbench(tk.Toplevel):
                 x = pad + (w - pad * 2) * (i / max(1, len(history) - 1))
                 y = h - pad - (h - pad * 2) * (val / scale if scale else 0)
                 return x, y
-            canvas.create_line(pad, h - pad, w - pad, h - pad, fill="#AEBFC6")
+            canvas.create_line(pad, h - pad, w - pad, h - pad, fill="#D5DBE2")
             canvas.create_text(pad, 10, text=f"近7天销量（最高 {max_sales:.0f}）",
-                               anchor="w", fill="#2E6E84", font=_font(8))
+                               anchor="w", fill="#2C343C", font=_font(8))
             pts = [pt(i, sales[i], 0, max_sales) for i in range(len(sales))]
             if len(pts) > 1:
-                canvas.create_line(*[c for p in pts for c in p], fill="#2E6E84", width=2, smooth=True)
+                canvas.create_line(*[c for p in pts for c in p], fill="#2C343C", width=2, smooth=True)
             for i, (x, y) in enumerate(pts):
-                canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#2E6E84", outline="")
+                canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#2C343C", outline="")
                 if i in (0, len(pts) - 1):
-                    canvas.create_text(x, y - 10, text=f"{sales[i]:.0f}", fill="#245868",
+                    canvas.create_text(x, y - 10, text=f"{sales[i]:.0f}", fill="#1A2026",
                                        font=_font(8), anchor="s")
             # 名次曲线
             rank_pts = []
@@ -5787,9 +6161,9 @@ class Workbench(tk.Toplevel):
                 y = 30 + (h - 60) * ((rv - min_rank) / max(1, max_rank - min_rank))
                 rank_pts.append((x, y))
             if len(rank_pts) > 1:
-                canvas.create_line(*[c for p in rank_pts for c in p], fill="#B97312", width=1, dash=(3, 3))
+                canvas.create_line(*[c for p in rank_pts for c in p], fill="#9A6414", width=1, dash=(3, 3))
             canvas.create_text(w - pad, 10, text="名次（越小越靠前）", anchor="e",
-                               fill="#B97312", font=_font(8))
+                               fill="#9A6414", font=_font(8))
         text = tk.Text(win, bg=C["panel"], fg=C["sub"], font=("Consolas", 9), height=10,
                        relief="flat", highlightthickness=1, highlightbackground=C["line"])
         text.pack(fill="both", expand=True, padx=14, pady=(0, 12))
@@ -6024,12 +6398,12 @@ class Workbench(tk.Toplevel):
             e = tk.Entry(form, textvariable=var, bg=C["panel2"], fg=C["text"],
                          relief="flat", font=_font(9), insertbackground="#101828",
                          highlightthickness=1, highlightbackground=C["line"],
-                         highlightcolor="#2E6E84")
+                         highlightcolor="#2C343C")
             add_row(r, label, e, hint)
         note = tk.Entry(form, textvariable=note_var, bg=C["panel2"], fg=C["text"],
                         relief="flat", font=_font(9), insertbackground="#101828",
                         highlightthickness=1, highlightbackground=C["line"],
-                        highlightcolor="#2E6E84")
+                        highlightcolor="#2C343C")
         add_row(7, "备注", note, "例如：出单 12 件 / 亏在运费")
 
         tk.Label(win, text="至少回填 20 条、成功/失败各 6 条，AI校准才生效；"
@@ -6042,7 +6416,7 @@ class Workbench(tk.Toplevel):
         tk.Button(foot, text="取消", command=win.destroy, bd=0, bg=C["panel"],
                   fg=C["sub"], activebackground=C["hover"], font=_font(9),
                   padx=16, pady=7, cursor="hand2").pack(side="right")
-        save_btn = tk.Button(foot, text="保存结果", bd=0, bg="#245868", fg="#FFFFFF",
+        save_btn = tk.Button(foot, text="保存结果", bd=0, bg="#1A2026", fg="#FFFFFF",
                              activebackground=C["accent2"], font=_font(9, "bold"),
                              padx=18, pady=7, cursor="hand2")
         save_btn.pack(side="right", padx=(0, 8))
@@ -6157,7 +6531,7 @@ class Workbench(tk.Toplevel):
             reload()
             self._refresh_calibration_label()
 
-        tk.Button(foot, text="导出 CSV", command=export, bd=0, bg="#245868",
+        tk.Button(foot, text="导出 CSV", command=export, bd=0, bg="#1A2026",
                   fg="#FFFFFF", activebackground=C["accent2"], font=_font(9),
                   padx=16, pady=7, cursor="hand2").pack(side="right", padx=(0, 8))
         tk.Button(foot, text="删除选中", command=remove, bd=0, bg=C["danger_bg"],
@@ -6249,7 +6623,7 @@ class Workbench(tk.Toplevel):
             s = str(v or "").strip()
             return s if s else default
 
-        def card(master, title: str, accent: str = "#245868") -> tk.Frame:
+        def card(master, title: str, accent: str = "#1A2026") -> tk.Frame:
             f = tk.Frame(master, bg=C["panel"], highlightthickness=1,
                          highlightbackground=C["line"], bd=0)
             f.pack(fill="x", pady=(0, 10))
@@ -6298,7 +6672,7 @@ class Workbench(tk.Toplevel):
                 messagebox.showinfo("没有链接", "这条商品没有可打开的 TikTok / 商品链接。", parent=win)
 
         tk.Button(btns, text="打开 TikTok 商品主页", command=open_tk,
-                  bg="#245868", fg="#FFFFFF", activebackground=C["accent2"],
+                  bg="#1A2026", fg="#FFFFFF", activebackground=C["accent2"],
                   activeforeground="#FFFFFF", bd=0, font=_font(9), padx=12, pady=6,
                   cursor="hand2").pack(side="left", padx=(0, 8))
         tk.Button(btns, text="投流分析", command=lambda: self._open_ad_analysis(row, win),
@@ -6346,7 +6720,7 @@ class Workbench(tk.Toplevel):
         right_col.pack_propagate(False)
 
         # 人气 / 销量 / GMV
-        kf = card(left, "核心指标 · 详情页实际值", "#2E6E84")
+        kf = card(left, "核心指标 · 详情页实际值", "#2C343C")
         grid = tk.Frame(kf, bg=C["panel"])
         grid.pack(fill="x", padx=10, pady=(0, 10))
         # 估算利润：历史库无此字段时显示 —，不臆造。
@@ -6384,11 +6758,11 @@ class Workbench(tk.Toplevel):
                      anchor="w").pack(fill="x", padx=10, pady=(0, 7))
 
         # 成交渠道
-        ch = card(left, "成交渠道占比 · 商品卡 / 店铺自营 / 达人分销", "#245868")
+        ch = card(left, "成交渠道占比 · 商品卡 / 店铺自营 / 达人分销", "#1A2026")
         shares = (
-            ("商品卡", selection_data.num(row.get("商品卡占比")), "#2E6E84"),
-            ("店铺自营", selection_data.num(row.get("店铺自营占比")), "#245868"),
-            ("达人分销", selection_data.num(row.get("达人分销占比")), "#B97312"),
+            ("商品卡", selection_data.num(row.get("商品卡占比")), "#2C343C"),
+            ("店铺自营", selection_data.num(row.get("店铺自营占比")), "#1A2026"),
+            ("达人分销", selection_data.num(row.get("达人分销占比")), "#9A6414"),
         )
         total_share = sum(v for _, v, _ in shares)
         if str(row.get("成交占比可信")) == "0" or total_share <= 0:
@@ -6489,7 +6863,7 @@ class Workbench(tk.Toplevel):
         note_lbl.pack(fill="x", padx=12, pady=(0, 8))
         win._comment_labels = (good_lbl, bad_lbl, note_lbl)  # type: ignore[attr-defined]
 
-        risk = card(right_col, "数据可信度 / 风险", "#B97312")
+        risk = card(right_col, "数据可信度 / 风险", "#9A6414")
         risk_text = text(row.get("风险提示"), "无风险提示")
         tk.Label(risk, text=risk_text, bg=C["panel"], fg=C["sub"], font=_font(9),
                  anchor="w", justify="left", wraplength=320).pack(fill="x", padx=12)
@@ -6552,23 +6926,32 @@ class Workbench(tk.Toplevel):
         threading.Thread(target=work, daemon=True).start()
 
     def _open_url(self, url: str) -> None:
-        """打开外链：优先内置浏览器；内置不可用再退回系统浏览器，避免静默打不开。"""
+        """打开外链：后台线程起内置浏览器（首启 2~4 秒不再冻界面），失败退系统浏览器。"""
         url = str(url or "").strip()
         if not url:
             messagebox.showinfo("没有链接", "这条商品没有可打开的链接。", parent=self)
             return
-        try:
-            browser().open(url, wait=18)
-            return
-        except Exception as exc:
-            self.log(f"内置浏览器打开失败，改用系统浏览器：{exc}", "warn")
-        try:
-            import webbrowser
-            webbrowser.open(url)
-            self.log("已用系统浏览器打开链接。", "ok")
-        except Exception as exc2:
-            self.log(f"打开网页失败：{exc2}", "warn")
-            app_log.error("外链打开", exc2, url)
+
+        def work():
+            err = None
+            try:
+                r = browser().open(url, wait=18)
+                if r.get("ok"):
+                    self.after(0, lambda: self.log("已用内置浏览器打开链接。", "ok"))
+                    return
+                err = str(r.get("error") or "内置浏览器没起来")
+            except Exception as exc:
+                err = str(exc)
+            try:
+                import webbrowser
+                webbrowser.open(url)
+                self.after(0, lambda: self.log("内置浏览器不可用，已用系统浏览器打开。", "warn"))
+            except Exception as exc2:
+                app_log.error("外链打开", exc2, url)
+                e2 = str(exc2)
+                self.after(0, lambda: self.log(f"打开网页失败：{e2}（内置：{err}）", "warn"))
+
+        threading.Thread(target=work, daemon=True, name="open-url").start()
 
     def _open_1688(self) -> None:
         """右上角 1688 入口：用系统浏览器打开 1688 官网（保留采购站登录态）。"""

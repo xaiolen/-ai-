@@ -292,15 +292,6 @@ class ProfitPage(tk.Frame):
                  bg=C["panel"], fg=C["sub"], font=_font(10)).pack(anchor="w", pady=(4, 0))
         right = tk.Frame(head, bg=C["panel"])
         right.pack(side="right", padx=(10, 22), pady=(18, 12))
-        # “选择平台”挪到标题栏右侧：TK=跨境（外币口径），抖音=国内（人民币口径）
-        tk.Label(right, text="选择平台", bg=C["panel"], fg=C["sub"],
-                 font=_font(10)).pack(side="left", padx=(0, 6))
-        combo = ttk.Combobox(right, textvariable=self.platform_var,
-                             values=PLATFORM_VALUES, state="readonly",
-                             width=10, font=_font(10))
-        combo.pack(side="left", padx=(0, 10))
-        combo.bind("<<ComboboxSelected>>", self._on_platform_pick)
-        self.platform_combo = combo
         if self.on_back:
             tk.Button(right, text="←  返回选品", command=self.on_back, bd=0,
                       bg=C["panel"], fg=C["accent"], activebackground=C["hover"],
@@ -309,6 +300,20 @@ class ProfitPage(tk.Frame):
                   bg=C["panel2"], fg=C["sub"], activebackground=C["hover"],
                   font=_font(10), padx=10, pady=5, cursor="hand2",
                   highlightthickness=1, highlightbackground=C["line"]).pack(side="left")
+
+        # “选择平台”放左边、紧贴标题：右手不用跨半个屏幕去点
+        pick = tk.Frame(left, bg=C["panel"])
+        pick.pack(anchor="w", pady=(8, 0))
+        tk.Label(pick, text="平台", bg=C["panel"], fg=C["sub"],
+                 font=_font(10, "bold")).pack(side="left", padx=(0, 6))
+        combo = ttk.Combobox(pick, textvariable=self.platform_var,
+                             values=PLATFORM_VALUES, state="readonly",
+                             width=12, font=_font(11))
+        combo.pack(side="left")
+        combo.bind("<<ComboboxSelected>>", self._on_platform_pick)
+        self.platform_combo = combo
+        tk.Label(pick, text="TK＝跨境外币 · 抖音＝国内人民币", bg=C["panel"],
+                 fg=C["sub"], font=_font(9)).pack(side="left", padx=(10, 0))
 
         tk.Frame(self, bg=C["line"], height=1).pack(fill="x")
 
