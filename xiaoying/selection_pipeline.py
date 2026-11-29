@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urljoin
 
 from . import fastmoss_api, selection_store
+from . import imagefetch
 from .browser import browser
 from .config import ROOT
 from .selection_adaptive import get_rules
@@ -1879,21 +1880,10 @@ class SelectionPipeline:
                 return ""
             path = image_path(rank, product_id, url)
             referer = FASTMOSS_BASE + "/" if self.platform == "fastmoss" else ZHENGHE_BASE + "/"
-            req = urllib.request.Request(url, headers={"User-Agent": IMAGE_UA, "Referer": referer})
-            max_bytes = 8 * 1024 * 1024
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                ctype = str(resp.headers.get("Content-Type") or "").lower()
-                if ctype and not ctype.startswith("image/"):
-                    return ""
-                length = str(resp.headers.get("Content-Length") or "")
-                if length.isdigit() and int(length) > max_bytes:
-                    self.log(f"第 {rank} 名主图超过 8MB，已跳过。", "warn")
-                    return ""
-                data = resp.read(max_bytes + 1)
-            if len(data) > max_bytes or len(data) < 1000:
-                return ""
-            path.write_bytes(data)
-            return str(path)
+            # FASTmoss 图床对 Python TLS 指纹回 567，统一用 imagefetch（curl 优先）
+            if imagefetch.save(url, path, timeout=15, referer=referer):
+                return str(path)
+            return ""
         except Exception:
             return ""
 

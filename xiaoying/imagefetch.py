@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+"""图片下载：优先走系统 curl，失败再退回 urllib。
+
+为什么要绕这一道
+----------------
+FastMoss 图床（s.500fd.com）对 Python 的 TLS 指纹会直接返回
+`HTTP 567 Unknown Status`（字节跳动 CDN 的拦截码），同一张图用 curl
+却能 200 拿到。所以主图、贴图一律先调 curl，拿不到字节再退回 urllib，
+并且按 magic bytes 判断是不是真图片，不把 HTML 错误页当图片存。
+
+对外接口
+--------
+    from . import imagefetch
+    data = imagefetch.fetch_bytes(url)
+    ok = imagefetch.save(url, path)          # 成功返回 True
+"""
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+from pathlib import Path
+from typing import Optional
+
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+_MAGIC = (b"\xff\xd8\xff", b"\x89PNG", b"RIFF", b"GIF8", b"BM")
+
+
+def _curl_bin() -> Optional[str]:
+    exe = shutil.which("curl") or shutil.which("curl.exe")
+    if exe:
+        return exe
+    for p in (r"C:\Windows\System32\curl.exe", r"C:\Windows\SysWOW64\curl.exe"):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def looks_like_image(data: bytes) -> bool:
+    if not data or len(data) < 512:
+        return False
+    head = data[:8]
+    if head.startswith(_MAGIC[:4]) or head.startswith(b"\x89PNG") or head.startswith(b"RIFF") \
+            or head.startswith(b"GIF8") or head.startswith(b"BM"):
+        return True
+    return False
+
+
+def _via_curl(url: str, timeout: int, referer: str, max_bytes: int) -> Optional[bytes]:
+    exe = _curl_bin()
+    if not exe:
+        return None
+    fd, tmp = tempfile.mkstemp(suffix=".img")
+    os.close(fd)
+    try:
+        cmd = [exe, "-sS", "--noproxy", "*", "-L", "--max-time", str(int(timeout)),
+               "-A", BROWSER_UA, "-e", referer, "-o", tmp, "-w", "%{http_code}", url]
+        flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+        out = subprocess.run(cmd, capture_output=True, timeout=timeout + 6,
+                             creationflags=flags)
+        code = (out.stdout or b"").decode("utf-8", "ignore").strip()
+        if not code.isdigit() or int(code) >= 400:
+            return None
+        size = os.path.getsize(tmp)
+        if size <= 0 or size > max_bytes:
+            return None
+        with open(tmp, "rb") as fh:
+            data = fh.read(max_bytes)
+        return data if looks_like_image(data) else None
+    except Exception:
+        return None
+    finally:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+
+
+def _via_urllib(url: str, timeout: int, referer: str, max_bytes: int) -> Optional[bytes]:
+    try:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": BROWSER_UA,
+            "Referer": referer,
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        })
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            return None
+        return data if looks_like_image(data) else None
+    except Exception:
+        return None
+
+
+def fetch_bytes(url: str, timeout: int = 10,
+                referer: str = "https://www.fastmoss.com/",
+                max_bytes: int = 8 * 1024 * 1024) -> Optional[bytes]:
+    """下载图片字节；curl 拿不到再退回 urllib，都失败返回 None。"""
+    url = str(url or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return None
+    data = _via_curl(url, timeout, referer, max_bytes)
+    if data:
+        return data
+    return _via_urllib(url, timeout, referer, max_bytes)
+
+
+def save(url: str, path, timeout: int = 10,
+         referer: str = "https://www.fastmoss.com/",
+         max_bytes: int = 8 * 1024 * 1024) -> bool:
+    """把图片存到 path；成功返回 True，失败不留半截图。"""
+    data = fetch_bytes(url, timeout=timeout, referer=referer, max_bytes=max_bytes)
+    if not data:
+        return False
+    try:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return True
+    except Exception:
+        return False
+
+
+def open_image(url: str, timeout: int = 10,
+               referer: str = "https://www.fastmoss.com/"):
+    """下载并解码成 PIL.Image；失败返回 None。"""
+    try:
+        from PIL import Image
+    except Exception:
+        return None
+    data = fetch_bytes(url, timeout=timeout, referer=referer)
+    if not data:
+        return None
+    try:
+        im = Image.open(io.BytesIO(data))
+        im.load()
+        return im.convert("RGB")
+    except Exception:
+        return None

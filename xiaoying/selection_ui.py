@@ -19,7 +19,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import font as tkfont, messagebox, simpledialog, ttk, filedialog
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     from PIL import Image, ImageTk, ImageOps
@@ -31,6 +31,8 @@ except Exception:  # 极少数精简运行库缺少 Pillow 时，主页退回纯
 from . import fastmoss_api, selection_data, selection_store, selection_calibration, theme, __version__
 from . import app_log
 from . import auto_login, mouse_swarm
+from . import imagefetch
+from .cursor_layer import cursor_layer
 from .browser import browser
 from .config import load_config
 from .cosmic_ui import CosmicFlow, LIGHT_THEME
@@ -423,6 +425,9 @@ class Workbench(tk.Toplevel):
         # 快捷键直达商品库 / 流量分析
         self.bind("<Control-Key-5>", lambda _e: self.show_products())
         self.bind("<Control-Key-6>", lambda _e: self.show_traffic())
+        # Ctrl+Alt+M：手动演示一次屏幕光标散开 → 收拢
+        self.bind("<Control-Alt-m>", lambda _e: self._cursor_demo())
+        self.bind("<Control-Alt-M>", lambda _e: self._cursor_demo())
         self.bind("<Escape>", self._on_escape)
         # 禁止 Ctrl + 滚轮缩放界面（Tk 在部分机器上会把内容整体压扁/放大）
         self.bind("<Control-MouseWheel>", lambda _e: "break")
@@ -441,6 +446,10 @@ class Workbench(tk.Toplevel):
         self.lift()
         # 后台线程 → 主线程的消息泵
         self.after(80, self._drain_ui_q)
+        # 屏幕上的多光标层：等窗口坐标稳定后再贴上去，失败也只是不显示
+        self.after(600, self._attach_cursor_layer)
+        if os.environ.get("XY_CURSOR_DEMO"):
+            self.after(2200, self._cursor_demo_loop)
         # 蜂群鼠标：按配置初始化，默认 1 只
         try:
             cfg = load_config() or {}
@@ -451,6 +460,119 @@ class Workbench(tk.Toplevel):
             self._paint_swarm()
         except Exception:
             pass
+
+    # ------------------------------------------------------------ 光标层
+    def _attach_cursor_layer(self) -> None:
+        """把可见光标层贴到窗口上；只负责"好看 + 有目的性"，出错不报。"""
+        try:
+            if cursor_layer.attached():
+                return
+            n = 8
+            try:
+                n = max(4, min(12, int((load_config() or {}).get("cursor_agents") or 8)))
+            except Exception:
+                n = 8
+            if cursor_layer.attach(self, count=n):
+                self._cursor_fan(self._dash_anchor_pts(), purpose="待命")
+            # 主窗口失焦就藏起箭头，回到本窗口再显出来
+            try:
+                self.bind("<FocusIn>", lambda _e: cursor_layer.set_visible(True), add="+")
+                self.bind("<FocusOut>", lambda _e: cursor_layer.set_visible(False), add="+")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _cursor_screen(self, x: float, y: float):
+        try:
+            return (self.home.winfo_rootx() + int(x), self.home.winfo_rooty() + int(y))
+        except Exception:
+            return None
+
+    def _cursor_fan(self, pts: List[Tuple[float, float]], purpose: str = "") -> None:
+        """pts 是画布坐标，这里换算成屏幕坐标交给覆盖层。"""
+        try:
+            if not cursor_layer.attached():
+                return
+            scr = []
+            for x, y in pts:
+                p = self._cursor_screen(x, y)
+                if p:
+                    scr.append(p)
+            if scr:
+                cursor_layer.fan(scr, purpose=purpose)
+                self._cursor_last_active = time.time()
+        except Exception:
+            pass
+
+    def _cursor_fan_widgets(self, names: Sequence[str], purpose: str = "") -> None:
+        """按控件名取屏幕坐标：光标落在真实的按钮/表格上，不是随便乱飞。"""
+        try:
+            if not cursor_layer.attached():
+                return
+            scr = []
+            for n in names:
+                wdg = getattr(self, n, None)
+                if wdg is None:
+                    continue
+                try:
+                    wx = wdg.winfo_rootx() + wdg.winfo_width() * 0.5
+                    wy = wdg.winfo_rooty() + wdg.winfo_height() * 0.5
+                    scr.append((wx, wy))
+                except Exception:
+                    continue
+            if scr:
+                cursor_layer.fan(scr, purpose=purpose)
+                self._cursor_last_active = time.time()
+        except Exception:
+            pass
+
+    def _cursor_demo(self) -> None:
+        """Ctrl+Alt+M：手动看一次光标散开/收拢（不调也能看，方便验收）。"""
+        try:
+            self._attach_cursor_layer()
+            pts = self._dash_anchor_pts()
+            if not pts:
+                return
+            self._cursor_fan(pts, purpose="演示")
+            self._cursor_idle_soon(4000)
+        except Exception:
+            pass
+
+    def _cursor_demo_loop(self) -> None:
+        """调试/演示用：每 7 秒散开一次又收拢（只有设了 XY_CURSOR_DEMO 才会跑）。"""
+        self._cursor_demo()
+        try:
+            self.after(7000, self._cursor_demo_loop)
+        except Exception:
+            pass
+
+    def _cursor_idle_soon(self, ms: int = 3600) -> None:
+        job = getattr(self, "_cursor_idle_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        try:
+            self._cursor_idle_job = self.after(
+                ms, lambda: (setattr(self, "_cursor_idle_job", None),
+                             cursor_layer.idle()))
+        except Exception:
+            self._cursor_idle_job = None
+
+    def _dash_anchor_pts(self) -> List[Tuple[float, float]]:
+        """默认落到大屏几块图上：没干活时就在这些锚点之间待命式游走。"""
+        pts = list(getattr(self, "_dash_fan_pts", None) or [])
+        if pts:
+            return pts
+        try:
+            w = self.home.winfo_width()
+            h = self.home.winfo_height()
+            return [(w * 0.20, h * 0.18), (w * 0.50, h * 0.40),
+                    (w * 0.80, h * 0.30), (w * 0.68, h * 0.72)]
+        except Exception:
+            return []
 
     # ------------------------------------------------------------ 主页
     def _open_browser(self) -> None:
@@ -555,10 +677,12 @@ class Workbench(tk.Toplevel):
                 self._home_size = (w, h)
                 self._home_dirty = False
                 return
-        except Exception:
-            pass
-
-        # 深紫宇宙首页：一张全幅星云/行星背景 + 暗玻璃面板，保留原来的业务入口。
+        except Exception as exc:
+            # 大屏画崩了不能整页空白，退回宇宙首页，同时把原因写进日志
+            try:
+                app_log.warn("电商大屏绘制", exc)
+            except Exception:
+                pass
         try:
             if self._draw_cosmic_home(w, h):
                 self._home_size = (w, h)
@@ -848,6 +972,93 @@ class Workbench(tk.Toplevel):
         if icon:
             self._txt(x + cw - 16, y + 30, icon, 10, accent, anchor="e")
 
+    # ------------------------------------------------------------ 星野与动效
+    def _dash_stars(self, w: int, h: int) -> None:
+        """星野：按窗口大小生成一次，缩窗口就重算，平时不参与重绘。"""
+        cv = self.home
+        key = (int(w // 50), int(h // 50))
+        if getattr(self, "_star_key", None) != key:
+            rng = random.Random(20261129)
+            cnt = max(200, int(w * h / 2600))
+            stars: List[Tuple[float, float, float, str]] = []
+            for _ in range(cnt):
+                x = rng.uniform(2, w - 2)
+                y = rng.uniform(2, h - 2)
+                r = rng.choice((0.8, 0.9, 1.0, 1.2, 1.4, 1.7, 2.0))
+                c = rng.choice(("#B6C8E0", "#D7E3F4", "#FFFFFF", "#9AB0CC",
+                                "#C3D2E8", "#8FA3C0"))
+                stars.append((x, y, r, c))
+            self._star_key = key
+            self._stars = stars
+        for x, y, r, c in getattr(self, "_stars", []):
+            cv.create_oval(x - r, y - r, x + r, y + r, fill=c, outline="",
+                           tags=("star",))
+        # 挑十几颗做闪烁（数量少，itemconfigure 才不心疼）
+        try:
+            all_ids = cv.find_withtag("star")
+            rng = random.Random(7788)
+            picks = all_ids[:]
+            rng.shuffle(picks)
+            self._star_twinkle = picks[:16]
+        except Exception:
+            self._star_twinkle = []
+
+    def _dash_fx(self, w: int, h: int) -> None:
+        """界面动效层：星光闪烁、地球卫星绕飞、KPI 扫光、趋势线游标。"""
+        cv = self.home
+        cv.delete("dashfx")
+        t = time.time()
+
+        # 1) 星光呼吸
+        for k, iid in enumerate(getattr(self, "_star_twinkle", None) or []):
+            ph = (t * 1.5 + k * 0.63) % 1.0
+            try:
+                cv.itemconfigure(iid, fill=("#FFFFFF" if ph < 0.26 else
+                                            ("#AFC3DE" if ph < 0.62 else "#5E6C86")))
+            except Exception:
+                pass
+
+        # 2) 地球轨道卫星：两颗，一正一反，带一圈淡光
+        eg = getattr(self, "_dash_earth_geo", None)
+        if eg:
+            cx, cy, R = float(eg[0]), float(eg[1]), float(eg[2])
+            for rr, sq, sp, ph, col in ((1.10, 0.26, 0.85, 0.0, "#64D2FF"),
+                                        (1.16, 0.20, -0.52, 1.9, "#BF5AF2")):
+                a = t * sp + ph
+                ex = cx + math.cos(a) * R * rr
+                ey = cy + math.sin(a) * R * rr * sq
+                front = math.sin(a) >= 0
+                col2 = col if front else _dash_tint(col, "#0B1020", 0.55)
+                cv.create_oval(ex - 4.0, ey - 4.0, ex + 4.0, ey + 4.0,
+                               outline=col2, width=1, stipple="gray12", tags="dashfx")
+                cv.create_oval(ex - 1.9, ey - 1.9, ex + 1.9, ey + 1.9,
+                               fill=col2, outline="", tags="dashfx")
+
+        # 3) KPI 顶边扫光：一条亮光沿着细线走，四张卡错开相位
+        for i, (kx1, ky, kx2, col) in enumerate(getattr(self, "_dash_kpi_lines", [])):
+            span = max(1.0, kx2 - kx1)
+            frac = (t * 0.42 + i * 0.31) % 1.0
+            sx = kx1 + span * frac
+            cv.create_line(sx, ky, min(kx2, sx + 42), ky, fill=col, width=2,
+                           stipple="gray50", tags="dashfx")
+
+        # 4) 趋势线游标：一个亮点沿折线来回走，表示"正在采集中"
+        tl = getattr(self, "_dash_trend_line", None)
+        if tl and len(tl[0]) >= 2:
+            pts, col = tl
+            n = len(pts) - 1
+            pos = (t * 0.34) % 1.0
+            pos = pos * 2 if pos <= 0.5 else (1 - pos) * 2
+            f = pos * n
+            i = int(min(n - 1, f))
+            k2 = f - i
+            x = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * k2
+            y = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * k2
+            cv.create_oval(x - 3.4, y - 3.4, x + 3.4, y + 3.4, fill=col,
+                           outline="", tags="dashfx")
+            cv.create_oval(x - 7.5, y - 7.5, x + 7.5, y + 7.5, outline=col,
+                           width=1, stipple="gray12", tags="dashfx")
+
     # 雷达五维：名称 + 一句人话解释（直接写在卡片里，别让人猜）
     DASH_RADAR_AXES = (
         ("销量热度", "近 7 天卖得多不多"),
@@ -891,16 +1102,16 @@ class Workbench(tk.Toplevel):
         for i in range(n):
             x, y = pt(i, 1.0)
             cv.create_line(cx, cy, x, y, fill="#26272E", tags="radarbase")
-        # 轴名
+        # 轴名（贴着环外一点点，别飘到卡片边缘）
         for i in range(n):
-            lx, ly = pt(i, 1.38)
+            lx, ly = pt(i, 1.24)
             anchor = "center"
             if lx < cx - 6:
                 anchor = "e"
             elif lx > cx + 6:
                 anchor = "w"
             cv.create_text(lx, ly, text=labels[i], anchor=anchor,
-                           fill=DASH["sub"], font=_font(8, "bold"), tags="radarbase")
+                           fill=DASH["sub"], font=_font(7, "bold"), tags="radarbase")
 
         # 同类基线（虚线）
         if base and len(base) == n:
@@ -918,41 +1129,55 @@ class Workbench(tk.Toplevel):
             poly.extend((x, y))
         if len(poly) >= n * 2:
             cv.create_polygon(poly, outline=accent,
-                              fill=_dash_tint(accent, DASH["panel"], 0.22),
-                              width=2, tags="radarbase")
+                              fill=_dash_tint(accent, DASH["panel"], 0.20),
+                              stipple="gray50", width=2, tags="radarbase")
             for i, v in enumerate(vals[:n]):
                 vv = max(0.04, min(1.0, float(v)))
                 x, y = pt(i, vv)
-                cv.create_oval(x - 3, y - 3, x + 3, y + 3, fill=accent, outline="",
-                               tags="radarbase")
-                tx, ty = pt(i, min(1.18, vv + 0.13))
-                cv.create_text(tx, ty, text=f"{int(round(vv * 100))}", anchor="center",
-                               fill=accent, font=_font(7, "bold"), tags="radarbase")
+                cv.create_oval(x - 2.6, y - 2.6, x + 2.6, y + 2.6, fill=accent,
+                               outline="", tags="radarbase")
 
     def _dash_radar_sweep(self, cx: float, cy: float, r: float, angle: float,
-                          accent: str) -> None:
-        """扫描扇形：多层虚化拖尾，比原来一根线更像真雷达。"""
+                          accent: str, pulse: float = 0.0) -> None:
+        """扫描扇 + 呼吸脉冲环。
+
+        以前是一根从圆心射出去的线（用户说"中间这一条线像啥呀"），
+        现在改成一片有淡出梯度的扇形：读起来就是雷达在转，不是一根棍子。
+        """
         cv = self.home
         cv.delete("radarsweep")
-        ang0 = -90.0
-        for i in range(18):
-            a = math.radians(ang0 + angle - i * 3.6)
-            if i < 3:
-                st = "gray75"
-            elif i < 7:
-                st = "gray50"
-            elif i < 12:
-                st = "gray25"
-            else:
-                st = "gray12"
-            cv.create_line(cx, cy, cx + math.cos(a) * r, cy + math.sin(a) * r,
-                           fill=accent, width=2 if i < 3 else 1, stipple=st,
+        # 1) 扇面：很淡的一层，只用来"打亮"正在扫的那一块，不抢数据面
+        beam = _dash_tint(accent, DASH["panel"], 0.16)
+        cv.create_arc(cx - r, cy - r, cx + r, cy + r,
+                      start=90.0 - (angle + 26.0), extent=26.0,
+                      style="pieslice", fill=beam, outline="",
+                      stipple="gray12", tags="radarsweep")
+        # 2) 外环扫描弧：沿圆边跑的一道光，带渐暗拖尾 —— 一眼就知道在转
+        seg = 7.0
+        cols = (accent, accent, _dash_tint(accent, DASH["panel"], 0.45),
+                _dash_tint(accent, DASH["panel"], 0.45),
+                _dash_tint(accent, DASH["panel"], 0.80))
+        widths = (3, 2, 2, 1, 1)
+        for i in range(5):
+            a = angle - i * seg
+            cv.create_arc(cx - r, cy - r, cx + r, cy + r,
+                          start=90.0 - (a + seg + 0.6), extent=seg,
+                          style="arc", outline=cols[i], width=widths[i],
+                          tags="radarsweep")
+        # 圆心脉冲：一圈从中间扩到边缘再消失，像真的在探测（只留一圈，别看成刻度环）
+        if 0.02 < pulse < 1.0:
+            rr = r * pulse
+            st = "gray12" if pulse > 0.5 else "gray25"
+            cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
+                           outline=accent, width=1, stipple=st,
                            tags="radarsweep")
-        a2 = math.radians(ang0 + angle)
-        cv.create_line(cx, cy, cx + math.cos(a2) * r, cy + math.sin(a2) * r,
-                       fill=accent, width=2, tags="radarsweep")
-        cv.create_oval(cx - 2.5, cy - 2.5, cx + 2.5, cy + 2.5, fill=accent,
+        cv.create_oval(cx - 2.0, cy - 2.0, cx + 2.0, cy + 2.0, fill=accent,
                        outline="", tags="radarsweep")
+        # 光束压到雷达网格下面：数据面永远清晰，扫描只当背景光
+        try:
+            cv.tag_lower("radarsweep", "radarbase")
+        except Exception:
+            pass
 
     DASH_LAND_BOXES = (
         (-18, 52, -35, 37),    # 非洲
@@ -973,11 +1198,79 @@ class Workbench(tk.Toplevel):
                 return True
         return False
 
+    def _dash_radar_bars(self, x: float, y: float, right: float, h: float,
+                         vals: Optional[List[float]], accent: str) -> None:
+        """五项分数条：雷达看形状，这里给具体数值，卡片不空。"""
+        cv = self.home
+        n = len(self.DASH_RADAR_AXES)
+        rowh = max(26.0, min(38.0, h / n))
+        for i, (name, _tip) in enumerate(self.DASH_RADAR_AXES):
+            ry = y + i * rowh
+            v = float(vals[i]) if (vals and i < len(vals)) else 0.0
+            v = max(0.0, min(1.0, v))
+            self._txt(x, ry, name, 7, DASH["sub"])
+            self._txt(right, ry, f"{v * 100:.0f}", 7,
+                      accent if v > 0.02 else DASH["dim"], "bold", anchor="e")
+            by = ry + 9
+            cv.create_rectangle(x, by, right, by + 4, fill="#23242B", outline="")
+            if v > 0.02:
+                cv.create_rectangle(x, by, x + (right - x) * v, by + 4,
+                                    fill=accent, outline="")
+
+    def _dash_radar_note(self, x: float, y: float, w: float,
+                         vals: Optional[List[float]], accent: str) -> None:
+        """用一句人话告诉用户：哪项最弱、哪项最强，省得自己对着网格算。"""
+        if not vals:
+            return
+        names = [a[0] for a in self.DASH_RADAR_AXES]
+        pairs = [(float(v), names[i]) for i, v in enumerate(vals[:len(names)])]
+        if not pairs:
+            return
+        lo = min(pairs)
+        hi = max(pairs)
+        self.home.create_rectangle(x, y - 3, x + 8, y + 3, fill=DASH["err"], outline="")
+        self._txt(x + 14, y, f"短板 · {lo[1]} {lo[0] * 100:.0f}", 8, DASH["sub"])
+        self.home.create_rectangle(x, y + 16 - 3, x + 8, y + 16 + 3,
+                                   fill=DASH["ok"], outline="")
+        self._txt(x + 14, y + 16, f"强项 · {hi[1]} {hi[0] * 100:.0f}", 8, DASH["sub"])
+
     def _dash_earth(self, cx: float, cy: float, R: float, rot_deg: float,
                     accent: str) -> None:
-        """伪 3D 地球：哑光球体 + 经纬网 + 点云，只自转，不挂任何文字。"""
+        """真实地球：Blue Marble 日面 + 城市夜灯 + 晨昏线 + 大气辉光。
+
+        优先用贴图逐像素渲染（earth_render）；万一贴图缺失/渲染失败，
+        自动退回原来的点云球，绝不给用户一个空白圆。
+        """
         cv = self.home
         cv.delete("earth")
+        done = False
+        try:
+            from .earth_render import renderer
+            size = int(max(96, min(720, R * 2.32)))
+            img = renderer.frame(rot_deg, size)
+            if img is not None:
+                key = (size, int(round(float(rot_deg) / 1.2)))
+                photo = getattr(self, "_earth_photo", None)
+                if photo is None or getattr(self, "_earth_photo_key", None) != key:
+                    from PIL import ImageTk
+                    photo = ImageTk.PhotoImage(img, master=self.home)
+                    self._earth_photo = photo
+                    self._earth_photo_key = key
+                cv.create_image(cx, cy, image=photo, tags="earth")
+                # 轨道圈贴在球缘附近（不能超出卡片，免得压到隔壁的卡片上）
+                for rr, sq in ((1.10, 0.26), (1.16, 0.20)):
+                    cv.create_oval(cx - R * rr, cy - R * rr * sq,
+                                   cx + R * rr, cy + R * rr * sq,
+                                   outline="#26344A", width=1, stipple="gray12",
+                                   tags="earth")
+                done = True
+        except Exception:
+            done = False
+        if not done:
+            self._dash_earth_dots(cx, cy, R, rot_deg, accent)
+
+    def _dash_earth_dots(self, cx: float, cy: float, R: float, rot_deg: float,
+                         accent: str) -> None:
 
         # 外圈两道极细环，压住球体边界
         cv.create_oval(cx - R - 11, cy - R - 11, cx + R + 11, cy + R + 11,
@@ -1075,14 +1368,14 @@ class Workbench(tk.Toplevel):
         acc = DASH["violet"] if plat == "抖音" else DASH["cyan"]
         now = time.localtime()
 
-        # ---- 底：柔和深色渐变 + 极淡网格（苹果风，克制留白）
-        self._vgrad(0, 0, w, h, DASH["bg0"], DASH["bg1"])
-        cv.create_oval(w * 0.26, -h * 0.62, w * 0.80, h * 0.44, fill="#131419", outline="")
-        cv.create_oval(w * 0.70, h * 0.52, w * 1.18, h * 1.22, fill="#101115", outline="")
-        for gx in range(0, w + 1, 72):
-            cv.create_line(gx, 0, gx, h, fill=DASH["grid"])
-        for gy in range(0, h + 1, 72):
-            cv.create_line(0, gy, w, gy, fill=DASH["grid"])
+        # ---- 底：深空渐变 + 星野 + 两团极淡星云（沿用地球录屏那套背景）
+        self._vgrad(0, 0, w, h, "#05070D", "#0B1020")
+        for nx, ny, nr, col in ((0.28, 0.10, 0.55, "#14213D"),
+                                (0.86, 0.78, 0.50, "#1B1436")):
+            cv.create_oval(w * nx - w * nr, h * ny - h * nr * 0.8,
+                           w * nx + w * nr, h * ny + h * nr * 0.8,
+                           fill=col, outline="", stipple="gray12")
+        self._dash_stars(w, h)
         cv.create_line(0, 70, w, 70, fill=DASH["line"])
         cv.create_line(0, h - 8, w, h - 8, fill=DASH["line"])
 
@@ -1122,6 +1415,8 @@ class Workbench(tk.Toplevel):
         # ---- KPI 四卡
         gap = 14
         kpi_y, kpi_h = 84, 96
+        self._dash_kpi_lines = []
+        self._dash_trend_line = None
         kc = max(120.0, (w - 48 - gap * 3) / 4.0)
         kpis = [
             ("商品库总量", f"{d['total']:,}", "已入库商品数" if d["has"] else "暂无数据 · 先跑一轮选品",
@@ -1140,7 +1435,10 @@ class Workbench(tk.Toplevel):
             # 图表用示例撑住观感，数字不编造，避免“0 却有曲线”的自相矛盾
             kpis = [(t, "—", "示例预览 · 采数据后填充", c, ic) for (t, _v, _n, c, ic) in kpis]
         for i, (t, v, n, c, ic) in enumerate(kpis):
-            self._dash_kpi(24 + i * (kc + gap), kpi_y, kc, kpi_h, t, v, n, c, ic)
+            kx = 24 + i * (kc + gap)
+            self._dash_kpi(kx, kpi_y, kc, kpi_h, t, v, n, c, ic)
+            # 记下顶边细线的位置，动效层沿着它扫光
+            self._dash_kpi_lines.append((kx + 14, kpi_y + 12, kx + kc - 14, c))
 
         # ---- 中段三卡：五维健康度 / 自转地球 / 区域销售额
         mid_y = kpi_y + kpi_h + 16
@@ -1158,9 +1456,10 @@ class Workbench(tk.Toplevel):
                         "0–100 · 越靠外越好", acc)
         self._txt(x1 + 26, mid_y + 46, "五项打分：比同类强在哪、弱在哪",
                   8, DASH["dim"])
-        cx = x1 + c1w / 2.0
-        cy = mid_y + mid_h * 0.50 + 4
-        r = max(46.0, min(c1w * 0.26, mid_h * 0.25))
+        cx = x1 + c1w * 0.31
+        cy = mid_y + mid_h * 0.55 + 4
+        # 雷达缩一圈：原来占卡片一半，看着压抑；右边空出来的地方放五项明细条
+        r = max(34.0, min(c1w * 0.185, mid_h * 0.20))
         labels = [a[0] for a in self.DASH_RADAR_AXES]
         rvals = list(d["radar"]) if (d["has"] and plat != "选择平台") else None
         ang = getattr(self, "_dash_angle", 210.0)
@@ -1172,6 +1471,12 @@ class Workbench(tk.Toplevel):
             self._txt(cx, cy + 4, "先选平台再看分数", 9, DASH["dim"], anchor="center")
         elif not d["has"]:
             self._txt(cx, cy + 4, "采集一轮后出分", 9, DASH["dim"], anchor="center")
+        # 右半边：五项分数条，雷达看形状，这里看具体分
+        self._dash_radar_bars(x1 + c1w * 0.66, mid_y + 86,
+                              x1 + c1w - 20, mid_h - 148, rvals, acc)
+        # 雷达下方一句话结论，别让人自己算
+        self._dash_radar_note(x1 + 24, min(mid_y + mid_h - 58, cy + r + 44),
+                              c1w - 40, rvals, acc)
 
         # 图例 + 数据完整度小环（放雷达卡里，地球卡保持干净）
         lg_y = mid_y + mid_h - 22
@@ -1194,7 +1499,7 @@ class Workbench(tk.Toplevel):
                         "缓慢左转", acc)
         ecx = x2 + c2w / 2.0
         ecy = mid_y + mid_h * 0.50 + 6
-        er = max(56.0, min(c2w * 0.42, mid_h * 0.40))
+        er = max(54.0, min(c2w * 0.42, mid_h * 0.38))
         self._dash_earth_geo = (ecx, ecy, er, acc, mid_h)
         self._dash_earth_rot = getattr(self, "_dash_earth_rot", 0.0)
         self._dash_earth(ecx, ecy, er, self._dash_earth_rot, acc)
@@ -1275,6 +1580,7 @@ class Workbench(tk.Toplevel):
                 self._txt(x, py_1 + 14, label, 8, DASH["dim"], anchor="center")
             self._txt(pts[-1][0], pts[-1][1] - 16, _dash_money(trend[-1]), 9, acc,
                       "bold", anchor="e")
+            self._dash_trend_line = (pts, acc)
         if plat == "选择平台":
             self._txt((px_0 + px_1) / 2, (py_0 + py_1) / 2 - 8,
                       "选平台后显示", 9, DASH["dim"], anchor="center")
@@ -1291,6 +1597,25 @@ class Workbench(tk.Toplevel):
         self._dash_sig = self._dash_data_sig()
         self._dash_angle = (getattr(self, "_dash_angle", 210.0) + 4) % 360
         self._dash_tick_gap = 80
+        # 光标层要用的锚点：每块卡片的中心，散开时就是奔这些地方去
+        self._dash_fan_pts = [
+            (cx, cy),
+            (ecx, ecy),
+            (x3 + c3w * 0.5, mid_y + mid_h * 0.42),
+            (bx1 + b1w / 2.0, bot_y + bot_h * 0.5),
+            (bx2 + b2w / 2.0, bot_y + bot_h * 0.55),
+            (bx3 + b3w / 2.0, bot_y + bot_h * 0.5),
+            (24 + kc * 0.5, kpi_y + kpi_h * 0.5),
+        ]
+        try:
+            self._dash_fx(w, h)
+        except Exception:
+            pass
+        # 数据刚变过（采完一轮 / 换了平台）：让光标去"读"这些图，动作有目的性
+        if getattr(self, "_dash_wake", False):
+            self._dash_wake = False
+            self._cursor_fan(self._dash_fan_pts, purpose="刷新大屏")
+            self._cursor_idle_soon(4200)
         self._dash_anim_job = self.after(self._dash_tick_gap, self._dash_tick)
 
         # 下拉摊开在画布最上层，热区就在行上，点击一定命中
@@ -1442,21 +1767,30 @@ class Workbench(tk.Toplevel):
             return None
 
     def _dash_tick(self) -> None:
-        """雷达扫描 + 地球自转：只删重画扫描层，静止的网格底图不重画。"""
+        """动效帧：雷达扫扇 + 地球自转 + 星光/卫星/扫光/游标。
+
+        只删重画动的东西（radarsweep / earth / dashfx），
+        卡片、文字、星野这些静态层一次画好就不再碰。
+        """
         self._dash_anim_job = None
         if not getattr(self, "home", None) or not self.home.winfo_exists():
             return
         if not getattr(self, "_dash_live", False) or self._home_dirty:
             return
-        self._dash_angle = (getattr(self, "_dash_angle", 0.0) + 4.0) % 360
-        self._dash_earth_rot = getattr(self, "_dash_earth_rot", 0.0) - 0.45
+        self._dash_angle = (getattr(self, "_dash_angle", 0.0) + 3.4) % 360
+        self._dash_earth_rot = getattr(self, "_dash_earth_rot", 0.0) - 0.38
+        self._dash_pulse = (getattr(self, "_dash_pulse", 0.0) + 0.006) % 1.0
         try:
+            w = self.home.winfo_width()
+            h = self.home.winfo_height()
             geo = getattr(self, "_dash_geo", None)
             if geo:
-                self._dash_radar_sweep(geo[0], geo[1], geo[2], self._dash_angle, geo[5])
+                self._dash_radar_sweep(geo[0], geo[1], geo[2], self._dash_angle,
+                                       geo[5], self._dash_pulse)
             eg = getattr(self, "_dash_earth_geo", None)
             if eg:
                 self._dash_earth(eg[0], eg[1], eg[2], self._dash_earth_rot, eg[3])
+            self._dash_fx(w, h)
             self.home.itemconfigure("dashclock", text=time.strftime("%H:%M:%S"))
         except Exception:
             pass
@@ -1464,6 +1798,7 @@ class Workbench(tk.Toplevel):
         self._dash_ticks = ticks
         if ticks % 30 == 0 and self._dash_data_sig() != getattr(self, "_dash_sig", None):
             self._home_dirty = True
+            self._dash_wake = True
             try:
                 self._draw_home_now()
             except Exception:
@@ -2544,6 +2879,10 @@ class Workbench(tk.Toplevel):
                         threading.Thread(target=self._load_prod_thumb,
                                          args=(url, iid, gen), daemon=True).start()
             self.product_count_var.set(f"共 {len(rows)} 个商品")
+            # 商品库一刷完，光标就落到表格上：看图、抓图都是这一块的事
+            if rows:
+                self._cursor_fan_widgets(("products_tree",), purpose="刷新商品库")
+                self._cursor_idle_soon(3000)
         except Exception as exc:
             app_log.error("商品库加载", exc)
             try:
@@ -2574,13 +2913,9 @@ class Workbench(tk.Toplevel):
         load_exc: Optional[BaseException] = None
         try:
             if url.lower().startswith("http"):
-                import urllib.request
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0",
-                                                           "Referer": "https://www.fastmoss.com/"})
-                raw = urllib.request.urlopen(req, timeout=8).read(3_000_000)
-                if Image is not None:
-                    import io
-                    im = Image.open(io.BytesIO(raw)).convert("RGB")
+                # 图床对 Python TLS 指纹会回 567，统一走 imagefetch（curl 优先）
+                im = imagefetch.open_image(url, timeout=10)
+                if im is not None:
                     im.thumbnail((44, 44))
             else:
                 if Image is not None:
@@ -4520,6 +4855,9 @@ class Workbench(tk.Toplevel):
             self.log(f"运行历史写入失败（不影响本次采集）：{exc}", "warn")
         self.worker = threading.Thread(target=pipeline.run, daemon=True)
         self.worker.start()
+        # 开工：光标从待命点散到「进度条 / 结果表 / 日志」，明确是去干这三件事
+        self._cursor_fan_widgets(("progress", "tree", "log_text"),
+                                 purpose="开始采集")
         self.after(80, self._poll)
 
     def _toggle_pause(self) -> None:
@@ -4620,6 +4958,12 @@ class Workbench(tk.Toplevel):
                 except Exception as exc:
                     app_log.warn("进度落库", exc)
             self._save_resume(self._last_rank, done, total)
+            # 每采到一条，光标就往进度条、表格、日志各飞一次（有节流，别一直抖）
+            now_t = time.time()
+            if now_t - getattr(self, "_cursor_pulse_ts", 0.0) > 0.9:
+                self._cursor_pulse_ts = now_t
+                self._cursor_fan_widgets(("progress", "tree", "log_text"),
+                                         purpose="采集中")
         elif kind == "quota_fallback":
             self.status_var.set("额度不可用，已自动切网页")
             self.log("FastMoss 额度模式失败：" + str(ev.get("reason") or "")
@@ -4685,6 +5029,9 @@ class Workbench(tk.Toplevel):
                 self._draw_home_now()
         except Exception as exc:
             app_log.warn("刷新大屏", exc)
+        # 收工：光标先在大屏上走一圈确认数据，再缩回一个点
+        self._cursor_fan_widgets(("tree", "log_text", "start_btn"), purpose="采集完成")
+        self._cursor_idle_soon(5000)
 
     def _auto_export(self) -> None:
         try:
@@ -6251,6 +6598,10 @@ class Workbench(tk.Toplevel):
         self.destroy()
 
     def _close(self) -> None:
+        try:
+            cursor_layer.detach()
+        except Exception:
+            pass
         if self.worker and self.worker.is_alive():
             if not messagebox.askyesno("流水线在跑", "关闭工作台会中止流水线，确定吗？", parent=self):
                 return
