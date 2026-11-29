@@ -136,6 +136,33 @@ COUNTRIES: List[Tuple[str, str, str, float, Dict[str, str]]] = [
 ]
 COUNTRY_NAMES = [c[0] for c in COUNTRIES]
 
+# ---------------------------------------------------------------- 平台口径
+# TK = 跨境（外币口径，费率按目标国细算）；抖音 = 国内（人民币口径，抖店费用结构）
+PLATFORM_VALUES = ["选择平台", "TK", "抖音"]
+
+# 抖音（国内）口径：字段文案 + 说明整体换成国内费用结构
+DOMESTIC_TEXT: Dict[str, Tuple[str, str]] = {
+    "price": ("售价（CNY/单，含买家运费）", "按订单实收：商品 + 买家运费 - 卖家补贴/优惠"),
+    "commission": ("平台佣金率", "抖店类目技术服务费；示例 5%"),
+    "payment": ("支付手续费率", "抖音支付/微信/支付宝收款；示例 0.6%"),
+    "creator": ("达人佣金率", "精选联盟达人佣金；没有填 0"),
+    "tax": ("销售税率", "增值税/平台代扣；小规模可填 0 或 1%"),
+    "ad": ("广告费/单（CNY）", "千川投放花费 ÷ 成交单数"),
+    "p": ("商品成本（CNY/件）", "1688/工厂含税采购价"),
+    "pack": ("包装成本（CNY/件）", "纸箱、气泡袋、面单"),
+    "head": ("国内调拨/入仓分摊（CNY/件）", "工厂到分拨仓/云仓的运费分摊"),
+    "duty": ("消费税/附加税率", "国内无进口关税；没有填 0"),
+    "last": ("快递配送费（CNY/单，正向）", "三通一达/极兔面单+派送；偏远加价另算"),
+    "wh": ("仓储/打包操作费（CNY/单）", "云仓操作、上架、耗材分摊"),
+    "cert": ("质检/备案分摊（CNY/件）", "一次性质检/备案费按预计销量分摊"),
+    "other": ("其他变动成本（CNY/单）", "赠品、运费险、资金占用等"),
+    "ret": ("退货率", "退款/退货订单占比；服饰类偏高"),
+    "retfee": ("退货处理费（CNY/次）", "退回运费、质检、重新包装"),
+    "cod": ("货到付款占比", "抖音多为在线支付，可填 0"),
+    "codfee": ("拒收处理费（CNY/次）", "拒收退回运费 + 操作"),
+}
+
+
 # 各目标国三情景（保守/基准/乐观）默认示例：本地币口径，恢复示例时按当前国家回填。
 MARKET_DEFAULTS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
     "中国": {
@@ -244,6 +271,8 @@ class ProfitPage(tk.Frame):
         self._base_input_text: Dict[str, str] = {}
         self._base_out_text: Dict[str, str] = {}
         self.country_var = tk.StringVar(value="马来西亚")
+        self.platform_var = tk.StringVar(value="选择平台")
+        self._platform = "tk"
         self._cur_code, self._cur_sym = "MYR", "RM"
         self._calc_job = None
         self._build()
@@ -411,6 +440,9 @@ class ProfitPage(tk.Frame):
             note_lab.grid(row=r, column=2, sticky="w", padx=8, pady=3)
             self.note_labels[key] = note_lab
             r += 1
+            if key == "fx":
+                # 用户要求：汇率/国家这一行下面，再放一个"选择平台"
+                r = self._platform_row(r)
 
         for key, label, fmt in OUTPUTS:
             if key in SECTIONS:
@@ -438,6 +470,85 @@ class ProfitPage(tk.Frame):
                  bg=C["panel"], fg=C["sub"], font=_font(9), anchor="w", justify="left",
                  wraplength=920).grid(row=r, column=0, columnspan=3, sticky="w",
                                       padx=12, pady=(0, 12))
+
+    def _platform_row(self, r: int) -> int:
+        """汇率下面的“选择平台”：默认什么都不选，选 TK 走跨境、选抖音走国内。"""
+        b = self.body
+        tk.Label(b, text="选择平台", bg=C["panel"], fg=C["text"], font=_font(10),
+                 anchor="w").grid(row=r, column=0, sticky="w", padx=12, pady=3)
+        cell = tk.Frame(b, bg=C["panel"])
+        cell.grid(row=r, column=1, sticky="ew", padx=4, pady=3)
+        combo = ttk.Combobox(cell, textvariable=self.platform_var,
+                             values=PLATFORM_VALUES, state="readonly",
+                             width=12, font=_font(10))
+        combo.grid(row=0, column=0, sticky="w")
+        combo.bind("<<ComboboxSelected>>", self._on_platform_pick)
+        self.platform_combo = combo
+        self.platform_note = tk.Label(
+            b, text="TK = 跨境（外币口径）；抖音 = 国内（人民币口径）。切换后整页费用一起换",
+            bg=C["panel"], fg=C["sub"], font=_font(9), anchor="w", justify="left",
+            wraplength=250)
+        self.platform_note.grid(row=r, column=2, sticky="w", padx=8, pady=3)
+        return r + 1
+
+    def _on_platform_pick(self, _event=None) -> None:
+        pick = str(self.platform_var.get() or "")
+        if pick == "抖音":
+            self._platform = "douyin"
+            try:
+                self.country_combo.configure(values=["中国"])
+            except Exception:
+                pass
+            self._apply_country("中国")
+            if getattr(self, "platform_note", None) is not None:
+                self.platform_note.configure(
+                    text="国内口径：CNY 结算，佣金/支付/快递/退货按抖店实际填")
+        elif pick == "TK":
+            self._platform = "tk"
+            try:
+                self.country_combo.configure(
+                    values=[c[0] for c in COUNTRIES if c[0] != "中国"])
+            except Exception:
+                pass
+            cur = str(self.country_var.get() or "")
+            if cur in ("", "中国"):
+                cur = "马来西亚"
+            self._apply_country(cur)
+            if getattr(self, "platform_note", None) is not None:
+                self.platform_note.configure(
+                    text="跨境口径：按目标国币种换算，费率已细化，不需改动")
+        else:
+            # “选择平台”：回到默认跨境（马来西亚）口径，不强制任何业务参数
+            self._platform = "tk"
+            try:
+                self.country_combo.configure(values=COUNTRY_NAMES)
+            except Exception:
+                pass
+            cur = str(self.country_var.get() or "")
+            if cur in ("", "中国"):
+                cur = "马来西亚"
+            self._apply_country(cur)
+            if getattr(self, "platform_note", None) is not None:
+                self.platform_note.configure(
+                    text="TK = 跨境（外币口径）；抖音 = 国内（人民币口径）。切换后整页费用一起换")
+
+    def _apply_platform_labels(self) -> None:
+        """平台=抖音时，把字段名与口径说明整体换成国内费用结构。"""
+        if getattr(self, "_platform", "tk") != "douyin":
+            return
+        for key, (label, note) in DOMESTIC_TEXT.items():
+            lab = self.input_labels.get(key)
+            if lab is not None:
+                try:
+                    lab.configure(text=label)
+                except Exception:
+                    pass
+            note_lab = self.note_labels.get(key)
+            if note_lab is not None:
+                try:
+                    note_lab.configure(text=note)
+                except Exception:
+                    pass
 
     def _section_row(self, r: int, text: str) -> int:
         b = self.body
@@ -487,6 +598,8 @@ class ProfitPage(tk.Frame):
                       else f"商品、头程、认证从 CNY 折成 {code}"))
         for key, lab in self.out_title_labels.items():
             lab.configure(text=self._cur_label(self._base_out_text.get(key, "")))
+        # 国内口径的文案要在换币之后覆盖，否则又被 MYR->CNY 的替换刷回跨境话术
+        self._apply_platform_labels()
         if set_fx and "fx" in self.vars:
             self.vars["fx"].set(f"{rate:g}")
         # 切国家后立刻重算，别让数字比标签晚一拍（看起来像没生效）

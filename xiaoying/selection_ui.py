@@ -12,6 +12,7 @@ import math
 import os
 import json
 import queue
+import random
 import re
 import subprocess
 import threading
@@ -112,6 +113,78 @@ def _round_rect(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float,
                 r: float, **kwargs) -> int:
     return canvas.create_polygon(_round_points(x1, y1, x2, y2, r),
                                  smooth=True, splinesteps=36, **kwargs)
+
+
+# ---------------------------------------------------------------- 电商大屏配色
+DASH = {
+    "bg0": "#0B0B0D", "bg1": "#15161B",
+    "panel": "#1C1D22", "panel2": "#23242B",
+    "line": "#2E2F37", "grid": "#1A1B20",
+    "text": "#F5F5F7", "sub": "#9B9BA2", "dim": "#62636B",
+    "cyan": "#0A84FF", "blue": "#5E5CE6", "violet": "#BF5AF2",
+    "ok": "#30D158", "warn": "#FFD60A", "err": "#FF453A",
+    "gold": "#FFD60A",
+}
+
+# 平台 -> (商品库 platform 键, 大屏标题, 副标口径)
+DASH_PLATFORMS = {
+    "TK": ("fastmoss", "TK 跨境", "TikTok Shop · 马来西亚 / 印尼 / 越南 / 美国"),
+    "抖音": ("feigua", "抖音电商", "国内全域 · 抖店 / 精选联盟"),
+}
+
+
+# 雷达基线：平台平均水平，作为当前五维的对比参照
+DASH_BASELINE = [0.55, 0.50, 0.48, 0.60, 0.52]
+
+# 3D 地球：按平台标注市场热点（城市, 经度, 纬度）
+DASH_HOTS = {
+    "TK": [("吉隆坡", 101.7, 3.1), ("雅加达", 106.8, -6.2),
+           ("胡志明", 106.7, 10.8), ("洛杉矶", -118.2, 34.0),
+           ("东京", 139.7, 35.7)],
+    "抖音": [("广州", 113.3, 23.1), ("杭州", 120.2, 30.3),
+            ("上海", 121.5, 31.2), ("北京", 116.4, 39.9),
+            ("成都", 104.1, 30.7)],
+}
+
+
+def _dash_num(value: Any) -> float:
+    """把 "1.2万" / "3,450" / "8.6K" / "RM12" 这类的展示值折成数字。"""
+    if isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value or "").replace(",", "").replace(" ", "")
+    if not text:
+        return 0.0
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(亿|万|w|W|k|K|m|M)?", text)
+    if not m:
+        return 0.0
+    try:
+        num = float(m.group(1))
+    except Exception:
+        return 0.0
+    unit = m.group(2) or ""
+    if unit in ("亿",):
+        return num * 1e8
+    if unit in ("万", "w", "W"):
+        return num * 1e4
+    if unit in ("k", "K"):
+        return num * 1e3
+    if unit in ("m", "M"):
+        return num * 1e6
+    return num
+
+
+def _dash_money(value: float) -> str:
+    """大屏数字缩写：12.3万 / 4.56亿。"""
+    v = float(value or 0)
+    if abs(v) >= 1e8:
+        return f"{v / 1e8:.2f}亿"
+    if abs(v) >= 1e4:
+        return f"{v / 1e4:.1f}万"
+    if abs(v) >= 1000:
+        return f"{v:,.0f}"
+    return f"{v:.0f}"
 
 
 class RoundChip(tk.Canvas):
@@ -457,6 +530,15 @@ class Workbench(tk.Toplevel):
         cv.delete("all")
         self._home_hits = []
 
+        # 电商数据大屏（TK / 抖音 双平台）：整页替换原“工作台”首页
+        try:
+            if self._draw_ecom_dash(w, h):
+                self._home_size = (w, h)
+                self._home_dirty = False
+                return
+        except Exception:
+            pass
+
         # 深紫宇宙首页：一张全幅星云/行星背景 + 暗玻璃面板，保留原来的业务入口。
         try:
             if self._draw_cosmic_home(w, h):
@@ -524,8 +606,636 @@ class Workbench(tk.Toplevel):
         self._home_size = (w, h)
         self._home_dirty = False
 
-    # ------------------------------------------------------------ 宇宙主页
+    # ------------------------------------------------------------ 电商数据大屏
+    def _dash_data(self, plat: str) -> Dict[str, Any]:
+        """按平台取大屏数据；库里没有真实数据时给一套示例值并打“示例”水印。"""
+        out: Dict[str, Any] = {
+            "plat": plat, "label": plat, "sub": "",
+            "has": False, "total": 0, "today": 0, "sales7": 0.0, "gmv7": 0.0,
+            "comm": 0.0, "top": [], "cats": [], "trend": [0] * 7,
+            "radar": [0.0] * 5, "health": 0.0, "runs": 0, "sample": False,
+        }
+        if plat not in DASH_PLATFORMS:
+            out["label"] = "选择平台"
+            out["sub"] = "左上角选 TK 或抖音，整屏数据跟着切"
+            out["sample"] = True
+            out["trend"] = [0] * 7
+            return out
+
+        key, label, sub = DASH_PLATFORMS[plat]
+        out["label"], out["sub"] = label, sub
+        rows: List[Dict[str, Any]] = []
+        try:
+            rows = selection_store.latest_rows(key, limit=400) or []
+        except Exception:
+            rows = []
+        try:
+            out["runs"] = int(selection_store.outcome_stats(key).get("runs", 0) or 0)
+        except Exception:
+            out["runs"] = 0
+
+        fields = ("标题", "售价下限", "近7天销量", "佣金比例")
+        cats: Dict[str, int] = {}
+        days = [0] * 7
+        base = time.localtime()
+        day_keys = []
+        for i in range(6, -1, -1):
+            t = time.localtime(time.time() - i * 86400)
+            day_keys.append(time.strftime("%Y-%m-%d", t))
+        items = []
+        for r in rows:
+            sales = _dash_num(r.get("近7天销量"))
+            gmv = _dash_num(r.get("近7天销售额") or r.get("近7天GMV") or r.get("总GMV"))
+            pct = _dash_num(r.get("佣金比例"))
+            if pct > 1.5:      # "12.5%" 已按显示值进来，压成 0.125
+                pct = pct / 100.0
+            sold = str(r.get("采集时间") or "")[:10]
+            items.append({
+                "title": str(r.get("标题") or "(无标题)"),
+                "shop": str(r.get("店铺") or ""),
+                "cat": str(r.get("类目") or "未分类"),
+                "sales": sales, "gmv": gmv, "pct": pct,
+            })
+            out["sales7"] += sales
+            out["gmv7"] += gmv
+            out["comm"] += gmv * pct
+            if sold:
+                today_key = time.strftime("%Y-%m-%d", base)
+                if sold == today_key:
+                    out["today"] += 1
+                if sold in day_keys:
+                    days[day_keys.index(sold)] += 1
+            cat = str(r.get("类目") or "未分类").split("/")[0]
+            cats[cat] = cats.get(cat, 0) + 1
+
+        out["total"] = len(rows)
+        out["has"] = bool(rows)
+        out["trend"] = days or [0] * 7
+        out["top"] = sorted(items, key=lambda i: i["sales"], reverse=True)[:5]
+        out["cats"] = sorted(cats.items(), key=lambda kv: kv[1], reverse=True)[:5]
+
+        # ---- 雷达五维：销量热度 / 动销广度 / 佣金空间 / 类目分散 / 数据完整度
+        peak = max([i["sales"] for i in items] + [1.0])
+        act = len([i for i in items if i["sales"] > 0]) / max(1, len(items))
+        pct_avg = (sum(i["pct"] for i in items) / len(items)) if items else 0.0
+        spread = len(cats) / max(1, len(items))
+        filled = 0
+        for r in rows:
+            for f in fields:
+                if str(r.get(f) or "").strip():
+                    filled += 1
+        health = filled / max(1, len(rows) * len(fields))
+        if items:
+            out["radar"] = [
+                min(1.0, (out["sales7"] / 7.0) / (peak * max(1, len(items))) * 3.0) if peak else 0.0,
+                act, min(1.0, pct_avg / 0.25), min(1.0, spread * 2.4), health,
+            ]
+        out["health"] = health
+
+        if not rows:
+            # 没有真实数据：给一套“示例”撑起图表，明确标注，采到数据后自动替换
+            out["sample"] = True
+            out["trend"] = [12, 18, 9, 26, 31, 22, 38]
+            out["radar"] = [0.74, 0.62, 0.55, 0.78, 0.66]
+            out["health"] = 0.66
+            out["sales7"] = 0.0
+            out["gmv7"] = 0.0
+            out["comm"] = 0.0
+            out["cats"] = [("示例·美妆", 4), ("示例·3C", 3), ("示例·家居", 2)]
+            out["top"] = [
+                {"title": "示例商品 A（采到数据后自动替换）", "shop": "", "cat": "", "sales": 3200, "gmv": 0, "pct": 0.0},
+                {"title": "示例商品 B", "shop": "", "cat": "", "sales": 2450, "gmv": 0, "pct": 0.0},
+                {"title": "示例商品 C", "shop": "", "cat": "", "sales": 1880, "gmv": 0, "pct": 0.0},
+                {"title": "示例商品 D", "shop": "", "cat": "", "sales": 1200, "gmv": 0, "pct": 0.0},
+                {"title": "示例商品 E", "shop": "", "cat": "", "sales": 860, "gmv": 0, "pct": 0.0},
+            ]
+        return out
+
+    def _dash_card(self, x1: float, y1: float, x2: float, y2: float, title: str,
+                   note: str = "", accent: str = "") -> None:
+        acc = accent or DASH["cyan"]
+        _round_rect(self.home, x1, y1, x2, y2, 16, fill=DASH["panel"],
+                    outline=DASH["line"], width=1)
+        # 左上角一个小色条 + 标题
+        self.home.create_line(x1 + 14, y1 + 18, x1 + 18, y1 + 33,
+                              fill=acc, width=3)
+        self._txt(x1 + 26, y1 + 25, title, 11, DASH["text"], "bold")
+        if note:
+            self._txt(x2 - 14, y1 + 25, note, 8, DASH["dim"], anchor="e")
+
+    def _dash_kpi(self, x: float, y: float, cw: float, ch: float, title: str,
+                  value: str, note: str, accent: str, icon: str = "") -> None:
+        _round_rect(self.home, x, y, x + cw, y + ch, 16, fill=DASH["panel2"],
+                    outline=DASH["line"], width=1)
+        self.home.create_line(x + 14, y + 12, x + cw - 14, y + 12,
+                              fill=accent, width=2)
+        self._txt(x + 16, y + 30, title, 9, DASH["sub"])
+        self.home.create_text(x + 16, y + ch * 0.60, text=value, anchor="w",
+                              fill=accent, font=_font(20, "bold"))
+        self._txt(x + 16, y + ch - 18, note, 8, DASH["dim"])
+        if icon:
+            self._txt(x + cw - 16, y + 30, icon, 10, accent, anchor="e")
+
+    def _dash_radar(self, cx: float, cy: float, r: float, vals: List[float],
+                    labels: List[str], angle: float, accent: str,
+                    baseline: Optional[List[float]] = None) -> None:
+        """五维雷达：基线对比 + 数值标注 + 旋转扫描线（每帧 radar 标签重画）。"""
+        cv = self.home
+        cv.delete("radar")
+        n = len(vals)
+        step = 360.0 / n
+        ang0 = -90.0
+        base = baseline or DASH_BASELINE
+
+        def pt(i: int, ratio: float):
+            a = math.radians(ang0 + i * step)
+            return cx + math.cos(a) * r * ratio, cy + math.sin(a) * r * ratio
+
+        # 网格：4 层
+        for ring in (0.25, 0.5, 0.75, 1.0):
+            poly = []
+            for i in range(n):
+                x, y = pt(i, ring)
+                poly.extend((x, y))
+            cv.create_polygon(poly, outline="#33343D" if ring < 1.0 else "#3D3E47",
+                              fill="", width=1, tags="radar")
+            tx, ty = pt(0, ring)
+            cv.create_text(tx + 6, ty, text=f"{int(ring * 100)}", anchor="w",
+                           fill=DASH["dim"], font=_font(7), tags="radar")
+        # 轴线 + 标签
+        for i in range(n):
+            x, y = pt(i, 1.0)
+            cv.create_line(cx, cy, x, y, fill="#33343D", tags="radar")
+            lx, ly = pt(i, 1.22)
+            anchor = "center"
+            if lx < cx - 6:
+                anchor = "e"
+            elif lx > cx + 6:
+                anchor = "w"
+            cv.create_text(lx, ly, text=labels[i], anchor=anchor, fill=DASH["sub"],
+                           font=_font(8), tags="radar")
+        # 基线轮廓（虚线）
+        if base and len(base) == n:
+            bpoly = []
+            for i, v in enumerate(base):
+                x, y = pt(i, max(0.04, min(1.0, float(v))))
+                bpoly.extend((x, y))
+            cv.create_polygon(bpoly, outline="#5A5B63", fill="", width=1,
+                              dash=(4, 3), tags="radar")
+        # 数据多边形（外描边 + 内填充）
+        poly = []
+        for i, v in enumerate(vals):
+            x, y = pt(i, max(0.04, min(1.0, float(v))))
+            poly.extend((x, y))
+        if poly:
+            cv.create_polygon(poly, outline=accent, fill="#23242B", width=2,
+                              tags="radar")
+            for i, v in enumerate(vals):
+                vv = max(0.04, min(1.0, float(v)))
+                x, y = pt(i, vv)
+                cv.create_oval(x - 3, y - 3, x + 3, y + 3, fill=accent, outline="",
+                               tags="radar")
+                # 顶点外侧写得分百分比
+                nx, ny = pt(i, 1.10)
+                cv.create_text(nx, ny, text=f"{int(vv * 100)}", anchor="center",
+                               fill=accent, font=_font(7, "bold"), tags="radar")
+        # 扫描：一条细亮线（去掉霓虹拖尾）
+        a = math.radians(ang0 + angle)
+        cv.create_line(cx, cy, cx + math.cos(a) * r * 1.02,
+                       cy + math.sin(a) * r * 1.02, fill=DASH["sub"], width=1,
+                       tags="radar")
+        cv.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=accent, outline="",
+                       tags="radar")
+
+    def _dash_earth(self, cx: float, cy: float, R: float, rot_deg: float,
+                    hotspots: List[tuple], accent: str) -> None:
+        """伪 3D 球体：球面渐变 + 经纬网 + 点云 + 热点城市，随经度缓慢左转。"""
+        cv = self.home
+        cv.delete("earth")
+        rng = random.Random(20261129)
+
+        # 外圈两层细环（克制，不发光）
+        cv.create_oval(cx - R - 12, cy - R - 12, cx + R + 12, cy + R + 12,
+                       outline="#2E2F37", width=1, tags="earth")
+        cv.create_oval(cx - R - 5, cy - R - 5, cx + R + 5, cy + R + 5,
+                       outline="#3A3B43", width=1, tags="earth")
+
+        # 球体底色：偏左上高光的同心渐变（哑光灰蓝）
+        ox, oy = -R * 0.16, -R * 0.16
+        for col, k in (("#15161B", 1.0), ("#1B1C22", 0.86),
+                       ("#23252D", 0.70), ("#2B2D36", 0.50)):
+            cv.create_oval(cx + ox - R * k, cy + oy - R * k,
+                           cx + ox + R * k, cy + oy + R * k,
+                           fill=col, outline="", tags="earth")
+
+        # 纬线（水平透视椭圆）
+        for lat in (-60, -30, 0, 30, 60):
+            l = math.radians(lat)
+            rx = R * math.cos(l)
+            ry = rx * 0.30
+            y = cy - R * math.sin(l)
+            cv.create_oval(cx - rx, y - ry, cx + rx, y + ry,
+                           outline="#33343D", width=1, tags="earth")
+        # 经线（竖直椭圆弧，宽度随偏移角）
+        for lon in (-60, -30, 0, 30, 60):
+            lo = math.radians(lon)
+            rx = R * abs(math.sin(lo)) if lon else 0.0
+            if lon == 0:
+                cv.create_line(cx, cy - R, cx, cy + R, fill="#33343D", tags="earth")
+            else:
+                cv.create_oval(cx - rx, cy - R, cx + rx, cy + R,
+                               outline="#33343D", width=1, tags="earth")
+
+        # 球面点云（只画可见半面）
+        def project(lon: float, lat: float):
+            lo = math.radians(lon + rot_deg)
+            la = math.radians(lat)
+            x = math.cos(la) * math.sin(lo)
+            z = math.cos(la) * math.cos(lo)
+            y = math.sin(la)
+            return cx + R * x, cy - R * y, z
+
+        for _ in range(230):
+            lat = rng.uniform(-78, 78)
+            lon = rng.uniform(-180, 180)
+            px, py, z = project(lon, lat)
+            if z < -0.04:
+                continue
+            k = max(0.0, min(1.0, z))
+            size = 0.8 + 1.5 * k
+            col = "#5A7C96" if k > 0.35 else "#3A4B58"
+            cv.create_oval(px - size, py - size, px + size, py + size,
+                           fill=col, outline="", tags="earth")
+
+        # 球面轮廓（轻描边，增强球体边界）
+        cv.create_oval(cx - R, cy - R, cx + R, cy + R,
+                       outline="#3D3E47", width=1, tags="earth")
+
+        # 热点城市：正面发光点 + 防重叠标签（按方位放左右，引线相连）
+        visible = []
+        for name, lon, lat in hotspots:
+            px, py, z = project(lon, lat)
+            if z < 0.05:
+                continue
+            visible.append((name, px, py))
+        # 垂直方向防重叠
+        visible.sort(key=lambda t: t[2])
+        min_gap = 16.0
+        last_y = None
+        laid = []
+        for name, px, py in visible:
+            if last_y is not None and py - last_y < min_gap:
+                py = last_y + min_gap
+            laid.append((name, px, py))
+            last_y = py
+        for name, px, py in laid:
+            cv.create_oval(px - 6, py - 6, px + 6, py + 6,
+                           outline=accent, width=1, tags="earth")
+            cv.create_oval(px - 2.5, py - 2.5, px + 2.5, py + 2.5,
+                           fill=accent, outline="", tags="earth")
+            right = px >= cx
+            tx = px + 10 if right else px - 10
+            anchor = "w" if right else "e"
+            cv.create_line(px, py, tx - (3 if right else -3), py,
+                           fill="#5A5B63", width=1, tags="earth")
+            cv.create_text(tx, py, text=name, anchor=anchor,
+                           fill=DASH["text"], font=_font(7), tags="earth")
+
+    @staticmethod
+    def _dash_cut(text: str, n: int) -> str:
+        t = str(text or "").strip()
+        return t if len(t) <= n else t[:max(1, n - 1)] + "…"
+
+    def _draw_ecom_dash(self, w: int, h: int) -> bool:
+        cv = self.home
+        job = getattr(self, "_dash_anim_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        self._dash_anim_job = None
+
+        plat = getattr(self, "_dash_platform", "选择平台")
+        if plat not in DASH_PLATFORMS:
+            plat = "选择平台"
+        d = self._dash_data(plat)
+        acc = DASH["violet"] if plat == "抖音" else DASH["cyan"]
+        now = time.localtime()
+
+        # ---- 底：柔和深色渐变 + 极淡网格（苹果风，克制留白）
+        self._vgrad(0, 0, w, h, DASH["bg0"], DASH["bg1"])
+        cv.create_oval(w * 0.26, -h * 0.62, w * 0.80, h * 0.44, fill="#131419", outline="")
+        cv.create_oval(w * 0.70, h * 0.52, w * 1.18, h * 1.22, fill="#101115", outline="")
+        for gx in range(0, w + 1, 72):
+            cv.create_line(gx, 0, gx, h, fill=DASH["grid"])
+        for gy in range(0, h + 1, 72):
+            cv.create_line(0, gy, w, gy, fill=DASH["grid"])
+        cv.create_line(0, 70, w, 70, fill=DASH["line"])
+        cv.create_line(0, h - 8, w, h - 8, fill=DASH["line"])
+
+        # ---- 顶部：左上平台选择器 + 标题 + 时钟
+        px1, py1, px2, py2 = 24, 15, 208, 55
+        _round_rect(cv, px1, py1, px2, py2, 10, fill=DASH["panel2"],
+                    outline=acc, width=1)
+        self._txt(px1 + 14, py1 + 20, "◧", 11, acc)
+        self._txt(px1 + 34, py1 + 20, d["label"], 11, DASH["text"], "bold")
+        self._txt(px2 - 14, py1 + 20, "▾", 11, acc, anchor="e")
+        self._home_hits.append((px1, py1, px2, py2, self._dash_open_menu))
+
+        self._txt(226, 27, "小莹 · 电商数据大屏", 19, DASH["text"], "bold")
+
+        # 顶部导航：大屏替代了旧侧栏，入口得留在这里，否则进不去别的页
+        nx = 540
+        for label, fn in (("半自动选品", self.show_selection),
+                          ("商品库", self.show_products),
+                          ("利润测算", self.show_profit),
+                          ("流量分析", self.show_traffic),
+                          ("积木流程", self._to_rpa)):
+            nw = max(74.0, 13.5 * len(label) + 24)
+            if nx + nw > w - 170:
+                break
+            _round_rect(cv, nx, 12, nx + nw, 46, 9, fill=DASH["panel2"],
+                        outline=DASH["line"], width=1)
+            self._txt(nx + nw / 2.0, 29, label, 9, DASH["sub"], anchor="center")
+            self._home_hits.append((nx, 12, nx + nw, 46, fn))
+            nx += nw + 8
+        cv.create_text(w - 24, 26, text=time.strftime("%H:%M:%S", now), anchor="e",
+                       fill=acc, font=_font(16, "bold"), tags="dashclock")
+        self._txt(w - 24, 47,
+                  time.strftime("%Y.%m.%d", now) + " · 星期" + "一二三四五六日"[now.tm_wday]
+                  + "　· 数据源 " + ("示例" if d["sample"] else "本机商品库"),
+                  8, DASH["sub"], anchor="e")
+
+        # ---- KPI 四卡
+        gap = 14
+        kpi_y, kpi_h = 84, 96
+        kc = max(120.0, (w - 48 - gap * 3) / 4.0)
+        kpis = [
+            ("商品库总量", f"{d['total']:,}", "已入库商品数" if d["has"] else "暂无数据 · 先跑一轮选品",
+             DASH["cyan"], "▤"),
+            ("近 7 天销量", _dash_money(d["sales7"]), "TOP 商品合计" if d["has"] else "示例值",
+             DASH["blue"], "⇅"),
+            ("近 7 天 GMV", _dash_money(d["gmv7"]), "售价 × 销量" if d["has"] else "示例值",
+             DASH["gold"], "¥"),
+            ("预估佣金", _dash_money(d["comm"]), "GMV × 佣金率" if d["has"] else "示例值",
+             DASH["ok"], "%"),
+        ]
+        if plat == "选择平台":
+            # 未选平台就是“什么都没有”：数字留空，只留引导
+            kpis = [(t, "—", "先选 TK 或抖音", c, ic) for (t, _v, _n, c, ic) in kpis]
+        elif d["sample"] and not d["has"]:
+            # 图表用示例撑住观感，数字不编造，避免“0 却有曲线”的自相矛盾
+            kpis = [(t, "—", "示例预览 · 采数据后填充", c, ic) for (t, _v, _n, c, ic) in kpis]
+        for i, (t, v, n, c, ic) in enumerate(kpis):
+            self._dash_kpi(24 + i * (kc + gap), kpi_y, kc, kpi_h, t, v, n, c, ic)
+
+        # ---- 中段三卡：雷达 / 3D 地球 / 热销榜
+        mid_y = kpi_y + kpi_h + 16
+        bot_h = max(150, int(h * 0.30))
+        bot_y = h - 26 - bot_h
+        mid_h = max(180, bot_y - 16 - mid_y)
+        usable = w - 48 - gap * 2
+        c1w = int(usable * 0.30)
+        c2w = int(usable * 0.36)
+        c3w = usable - c1w - c2w
+
+        # 左：增强版雷达
+        x1 = 24
+        self._dash_card(x1, mid_y, x1 + c1w, mid_y + mid_h, "市场热度雷达",
+                        "五维 · 基线对比", acc)
+        cx = x1 + c1w / 2.0
+        cy = mid_y + mid_h * 0.50
+        r = max(44.0, min(c1w * 0.28, mid_h * 0.27))
+        labels = ["销量热度", "动销广度", "佣金空间", "类目分散", "数据完整"]
+        ang = getattr(self, "_dash_angle", 210.0)
+        self._dash_geo = (cx, cy, r, list(d["radar"]), labels, acc,
+                          DASH_BASELINE)
+        self._dash_radar(cx, cy, r, d["radar"], labels, ang, acc,
+                         baseline=DASH_BASELINE)
+        if plat == "选择平台":
+            self._txt(cx, cy + r * 0.34, "请先选平台", 9, DASH["dim"], anchor="center")
+        # 图例：当前平台 / 基线
+        lg_y = mid_y + mid_h - 20
+        cv.create_rectangle(x1 + 18, lg_y - 3, x1 + 30, lg_y + 3,
+                            fill=acc, outline="")
+        self._txt(x1 + 36, lg_y, "当前", 8, DASH["sub"])
+        cv.create_line(x1 + 86, lg_y, x1 + 100, lg_y, fill="#3D6B8C", dash=(4, 3))
+        self._txt(x1 + 106, lg_y, "基线", 8, DASH["sub"])
+
+        # 中：3D 自转地球
+        x2 = x1 + c1w + gap
+        self._dash_card(x2, mid_y, x2 + c2w, mid_y + mid_h, "全球市场分布",
+                        "缓慢自转 · 热点城市", acc)
+        ecx = x2 + c2w / 2.0
+        ecy = mid_y + mid_h * 0.52
+        er = max(52.0, min(c2w * 0.30, mid_h * 0.34))
+        hotspots = DASH_HOTS.get(plat, DASH_HOTS["TK"])
+        self._dash_earth_geo = (ecx, ecy, er, hotspots, acc)
+        self._dash_earth_rot = getattr(self, "_dash_earth_rot", 0.0)
+        self._dash_earth(ecx, ecy, er, self._dash_earth_rot, hotspots, acc)
+        # 地球卡底部：健康度小环 + 文案
+        health = max(0.0, min(1.0, float(d["health"] or 0)))
+        hx = x2 + 24
+        hy = mid_y + mid_h - 34
+        cv.create_oval(hx - 12, hy - 12, hx + 12, hy + 12,
+                       outline="#2E2F37", width=6)
+        if health > 0.01:
+            cv.create_arc(hx - 12, hy - 12, hx + 12, hy + 12, start=90,
+                          extent=-360.0 * health, style="arc", outline=acc, width=6)
+        self._txt(hx + 22, hy - 4, f"数据完整度 {health * 100:.0f}%", 8, DASH["sub"])
+        self._txt(hx + 22, hy + 9, "字段越全，雷达越可信", 7, DASH["dim"])
+
+        # 右：TOP5 热销榜
+        x3 = x2 + c2w + gap
+        self._dash_card(x3, mid_y, x3 + c3w, mid_y + mid_h, "热销榜 TOP5",
+                        "近 7 天销量", acc)
+        top = d["top"] or []
+        peak = max([float(i["sales"]) for i in top] + [1.0])
+        row_h = min(56.0, (mid_h - 66) / max(1, len(top)))
+        for idx, it in enumerate(top):
+            ry = mid_y + 52 + idx * row_h
+            rank_c = acc if idx < 3 else DASH["dim"]
+            self._txt(x3 + 16, ry, f"{idx + 1:02d}", 10, rank_c, "bold")
+            self._txt(x3 + 46, ry, self._dash_cut(it["title"], 16), 9, DASH["text"])
+            bar_w = c3w - 132
+            by = ry + 14
+            cv.create_rectangle(x3 + 16, by, x3 + 16 + bar_w, by + 7,
+                                fill="#2A2B32", outline="")
+            cv.create_rectangle(x3 + 16, by,
+                                x3 + 16 + max(2.0, bar_w * min(1.0, it["sales"] / peak)),
+                                by + 7, fill=rank_c, outline="")
+            self._txt(x3 + c3w - 14, ry + 7, _dash_money(it["sales"]), 9, acc, "bold",
+                      anchor="e")
+        if not top:
+            self._txt(x3 + c3w / 2, mid_y + mid_h / 2, "还没有商品数据", 10,
+                      DASH["dim"], anchor="center")
+        # 类目分布小条
+        cats = d["cats"] or []
+        cpeak = max([float(c[1]) for c in cats] + [1.0])
+        cy0 = mid_y + mid_h - 64
+        self._txt(x3 + 16, cy0, "类目分布", 8, DASH["sub"], "bold")
+        for idx, (name, cnt) in enumerate(cats[:3]):
+            ry = cy0 + 20 + idx * 18
+            self._txt(x3 + 16, ry, self._dash_cut(name, 7), 7, DASH["sub"])
+            bw = c3w - 118
+            cv.create_rectangle(x3 + 86, ry - 3, x3 + 86 + bw, ry + 3,
+                                fill="#2A2B32", outline="")
+            cv.create_rectangle(x3 + 86, ry - 3,
+                                x3 + 86 + max(2.0, bw * cnt / cpeak), ry + 3,
+                                fill=acc, outline="")
+            self._txt(x3 + c3w - 14, ry, str(cnt), 7, acc, anchor="e")
+
+        # ---- 底段：趋势折线 + 口径说明
+        low_w = int((w - 48 - gap) * 0.62)
+        bx1 = 24
+        self._dash_card(bx1, bot_y, bx1 + low_w, bot_y + bot_h, "近 7 天采集趋势",
+                        "每日入库条数", acc)
+        trend = [float(v) for v in (d["trend"] or [0] * 7)]
+        px_0, px_1 = bx1 + 52, bx1 + low_w - 26
+        py_0, py_1 = bot_y + 62, bot_y + bot_h - 34
+        tpeak = max(trend + [1.0])
+        for k in range(1, 5):
+            gy = py_1 - (py_1 - py_0) * k / 4.0
+            cv.create_line(px_0, gy, px_1, gy, fill="#26272E")
+        pts = []
+        for i, v in enumerate(trend):
+            x = px_0 + (px_1 - px_0) * i / max(1, len(trend) - 1)
+            y = py_1 - (py_1 - py_0) * (v / tpeak)
+            pts.append((x, y))
+        if pts:
+            poly = [pts[0][0], py_1]
+            for (x, y) in pts:
+                poly.extend((x, y))
+            poly.extend([pts[-1][0], py_1])
+            cv.create_polygon(poly, fill="#23242B", outline="")
+            cv.create_line([c for p in pts for c in p], fill=acc, width=2,
+                           smooth=True)
+            for i, (x, y) in enumerate(pts):
+                cv.create_oval(x - 3.5, y - 3.5, x + 3.5, y + 3.5, fill=acc, outline="")
+                label = time.strftime("%m.%d", time.localtime(time.time() - (6 - i) * 86400))
+                self._txt(x, py_1 + 14, label, 8, DASH["dim"], anchor="center")
+            self._txt(pts[-1][0], pts[-1][1] - 16, _dash_money(trend[-1]), 9, acc,
+                      "bold", anchor="e")
+        if plat == "选择平台":
+            self._txt((px_0 + px_1) / 2, (py_0 + py_1) / 2 - 8,
+                      "选择平台后显示近 7 天采集条数", 9, DASH["dim"], anchor="center")
+
+        rx1 = bx1 + low_w + gap
+        rw = w - 24 - rx1
+        self._dash_card(rx1, bot_y, rx1 + rw, bot_y + bot_h, "口径与风险", "选品后自动校准", acc)
+        lines = [
+            ("平台口径", "TK = 跨境（外币/当地费率）；抖音 = 国内（CNY/抖店费率）"),
+            ("销量口径", "只认榜单近 7 天销量，抓不到的数字留空，不补 0"),
+            ("GMV 口径", "售价区间取中值 × 销量，含运费则另行标注"),
+            ("佣金口径", "按商品卡佣金比例 × GMV 估算，达人佣金另算"),
+            ("风险提示", "示例数据仅用于看板预览，不参与任何测算与决策"),
+        ]
+        if d["has"]:
+            lines[4] = ("风险提示", f"共 {d['total']} 条商品 · 今日新增 {d['today']} 条 · 采集 {d['runs']} 轮")
+        for idx, (k, v) in enumerate(lines):
+            ry = bot_y + 56 + idx * 30
+            if ry > bot_y + bot_h - 14:
+                break
+            self._txt(rx1 + 16, ry, k, 8, acc)
+            self._txt(rx1 + 92, ry, v, 8, DASH["sub"], width=int(rw - 108))
+
+        self._dash_live = True
+        self._dash_angle = (getattr(self, "_dash_angle", 210.0) + 3) % 360
+        self._dash_anim_job = self.after(120, self._dash_tick)
+
+        # 下拉摊开在画布最上层，热区就在行上，点击一定命中
+        if getattr(self, "_dash_menu_open", False):
+            mx1, my1, mx2 = 24, 60, 214
+            rows = (("TK · 跨境", "TK"), ("抖音 · 国内", "抖音"))
+            my2 = my1 + 8 + len(rows) * 36
+            _round_rect(cv, mx1, my1, mx2, my2, 8, fill=DASH["panel2"],
+                        outline=acc, width=1)
+            for idx, (label, key) in enumerate(rows):
+                ry = my1 + 5 + idx * 36
+                cv.create_rectangle(mx1 + 5, ry, mx2 - 5, ry + 32,
+                                    fill=DASH["panel"], outline="#2E2F37")
+                self._txt(mx1 + 18, ry + 16, label, 10, DASH["text"])
+                self._home_hits.append((mx1 + 5, ry, mx2 - 5, ry + 32,
+                                        (lambda k=key: self._dash_pick(k))))
+
+        self._draw_kb_focus()
+        return True
+
+    def _dash_tick(self) -> None:
+        """雷达扫描 + 地球自转 + 时钟；只重画 radar/earth 标签，几乎不吃 CPU。"""
+        self._dash_anim_job = None
+        if not getattr(self, "home", None) or not self.home.winfo_exists():
+            return
+        if not getattr(self, "_dash_live", False) or self._home_dirty:
+            return
+        self._dash_angle = (getattr(self, "_dash_angle", 0.0) + 5) % 360
+        self._dash_earth_rot = getattr(self, "_dash_earth_rot", 0.0) - 0.6
+        try:
+            geo = getattr(self, "_dash_geo", None)
+            if geo:
+                self._dash_radar(geo[0], geo[1], geo[2], geo[3], geo[4],
+                                 self._dash_angle, geo[5], baseline=geo[6])
+            eg = getattr(self, "_dash_earth_geo", None)
+            if eg:
+                self._dash_earth(eg[0], eg[1], eg[2], self._dash_earth_rot,
+                                  eg[3], eg[4])
+            self.home.itemconfigure("dashclock", text=time.strftime("%H:%M:%S"))
+        except Exception:
+            pass
+        self._dash_anim_job = self.after(120, self._dash_tick)
+
+    def _dash_close_menu(self) -> None:
+        w = getattr(self, "_dash_menu", None)
+        if w is not None:
+            try:
+                if isinstance(w, tk.Menu):
+                    w.unpost()
+                w.destroy()
+            except Exception:
+                pass
+            self._dash_menu = None
+        self._dash_menu_open = False
+        try:
+            self.home.delete("dashcombo")
+        except Exception:
+            pass
+
+    def _dash_pick(self, key: str) -> None:
+        self._dash_menu_open = False
+        self._dash_set_platform(key)
+
+    def _dash_open_menu(self) -> None:
+        """点左上“选择平台”：在画布上摊开下拉，选完立刻换整屏口径。"""
+        self._dash_close_menu()
+        self._dash_menu_open = True
+        self._home_dirty = True
+        try:
+            self._draw_home_now()
+        except Exception:
+            pass
+
+    def _dash_set_platform(self, plat: str) -> None:
+        self._dash_close_menu()
+        self._dash_platform = plat
+        self._dash_angle = 210.0
+        self._dash_geo = None
+        self._home_dirty = True
+        try:
+            self._draw_home_now()
+        except Exception:
+            pass
+
     def _stop_home_flow(self) -> None:
+        # 大屏的雷达动画也要停，否则切页后还在后台抢主线程重画
+        job = getattr(self, "_dash_anim_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        self._dash_anim_job = None
+        self._dash_live = False
         flow = getattr(self, "_home_flow", None)
         if flow is not None:
             try:
@@ -1285,7 +1995,18 @@ class Workbench(tk.Toplevel):
         self.home.focus_set()
         self._kb_index = -1
         self._draw_kb_focus()
-        cmd = self._home_hit(event.x, event.y)
+        hit = self._home_hit(event.x, event.y)
+        # 大屏下拉摊开着：点到行=选项，点到别处=收起
+        if getattr(self, "_dash_menu_open", False):
+            self._dash_menu_open = False
+            if hit is None:
+                self._home_dirty = True
+                try:
+                    self._draw_home_now()
+                except Exception:
+                    pass
+                return
+        cmd = hit
         if cmd:
             try:
                 cmd()
