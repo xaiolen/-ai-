@@ -47,10 +47,73 @@ def _boot(app) -> None:
     miss = _missing()
     if not miss:
         return
+    # 先看盘够不够：5.3GB 资源下到一半失败，报错是一串 WinError，用户根本看不懂，
+    # 还会留下一堆残片让下次续传重新校验。空间不够就直接说清楚，不下手。
+    try:
+        need = remote_assets.total_bytes(miss)
+        free = _free_bytes()
+        if free and free < need * 1.15:
+            _notice(app,
+                    "这台机器的磁盘空间不够放运行资源",
+                    f"还差 {_gb(need)} 运行资源要下载，本盘只剩 {_gb(free)} 可用。\n\n"
+                    "挑一个：\n"
+                    "· 清理一下 C 盘（临时文件、回收站、旧安装包），腾出 6 GB 以上；\n"
+                    "· 或者把资源目录改到空间大的盘（设置 → 运行资源，选 D 盘）。\n\n"
+                    "现在先跳过下载，其余功能不受影响。")
+            try:
+                app.log("运行资源未下载：磁盘可用不足 " + _gb(free), "warn")
+            except Exception:
+                pass
+            return
+    except Exception as exc:
+        app_log.warn("资源磁盘预检", exc)
     try:
         _Panel(app, miss)
     except Exception as exc:
         app_log.warn("资源补齐面板", exc)
+
+
+def _gb(n: float) -> str:
+    try:
+        return f"{n / 1073741824:.1f} GB"
+    except Exception:
+        return "?"
+
+
+def _free_bytes() -> int:
+    """安装盘（代码所在的盘）剩余空间。"""
+    try:
+        import shutil
+        from .config import ROOT
+        return int(shutil.disk_usage(str(ROOT)).free)
+    except Exception:
+        try:
+            import shutil
+            import os
+            return int(shutil.disk_usage(os.getcwd()).free)
+        except Exception:
+            return 0
+
+
+def _notice(app, title: str, body: str) -> None:
+    """非模态说明窗：不挡主界面，看完自己关或手动关。"""
+    import tkinter as tk
+    win = tk.Toplevel(app)
+    win.title("小莹 AI")
+    try:
+        win.transient(app)
+    except Exception:
+        pass
+    win.geometry("560x230")
+    win.resizable(False, False)
+    win.configure(bg="#ffffff")
+    tk.Label(win, text=title, bg="#ffffff", fg="#1a1a1a", anchor="w",
+             font=("Microsoft YaHei UI", 11, "bold")).pack(fill="x", padx=18, pady=(16, 6))
+    tk.Label(win, text=body, bg="#ffffff", fg="#444444", anchor="w", justify="left",
+             font=("Microsoft YaHei UI", 9)).pack(fill="both", expand=True, padx=18)
+    tk.Button(win, text="知道了", bd=0, bg="#f2f4f6", fg="#333333",
+              activebackground="#e6e9ec", font=("Microsoft YaHei UI", 9),
+              command=win.destroy).pack(anchor="e", padx=18, pady=(4, 14))
 
 
 class _Panel:

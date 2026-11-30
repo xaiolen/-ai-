@@ -94,6 +94,89 @@ def normalize_browser_cfg(raw: Optional[Dict[str, Any]],
             "call_timeout": f"{ct:g}"}
 
 
+# ---------------------------------------------------------------- WebView2 运行时选择
+_VERSION_DIR = re.compile(r"^\d+(\.\d+){3}$")
+
+
+def evergreen_runtime() -> str:
+    """系统 Edge WebView2 Evergreen 是否可用；可用返回版本目录，否则空串。"""
+    for base in (r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application",
+                 r"C:\Program Files\Microsoft\EdgeWebView\Application"):
+        try:
+            for ver in sorted(Path(base).glob("*"), key=lambda p: p.name, reverse=True):
+                if _VERSION_DIR.match(ver.name) and (ver / "msedgewebview2.exe").exists():
+                    return str(ver)
+        except Exception:
+            continue
+    return ""
+
+
+def fixed_runtime_path(folder: Path) -> str:
+    """把「固定版本运行时」整理成 WebView2 认的目录结构，返回可传给 CreateAsync 的路径。
+
+    WebView2 要求 browserExecutableFolder 下再套一层版本目录：
+    <folder>/158.0.4370.33/msedgewebview2.exe。很多安装包里是平铺的，这里就地整形
+    （同卷 rename，不复制数据），整不动就返回空串让上层回落系统运行时。
+    """
+    try:
+        folder = Path(folder)
+        if not folder.exists():
+            return ""
+        # 已经是正确结构
+        for ver in sorted(folder.glob("*"), key=lambda p: p.name, reverse=True):
+            try:
+                if _VERSION_DIR.match(ver.name) and (ver / "msedgewebview2.exe").exists():
+                    return str(folder)
+            except Exception:
+                continue
+        if not (folder / "msedgewebview2.exe").exists():
+            return ""
+        # 平铺：用根目录下的 <版本>.manifest 反推版本号
+        ver_name = ""
+        for mf in folder.glob("*.manifest"):
+            if _VERSION_DIR.match(mf.stem):
+                ver_name = mf.stem
+                break
+        if not ver_name:
+            try:
+                ver_name = str((folder / "msedgewebview2.exe").version_info.file_version) or ""
+            except Exception:
+                ver_name = ""
+        if not _VERSION_DIR.match(ver_name):
+            return ""
+        target = folder / ver_name
+        target.mkdir(parents=True, exist_ok=True)
+        moved = 0
+        for item in list(folder.iterdir()):
+            # 版本目录本身、以及 EBWebView 这类用户数据目录都不搬
+            if item == target or item.name.lower() == "ebwebview":
+                continue
+            try:
+                os.replace(str(item), str(target / item.name))
+                moved += 1
+            except Exception:
+                pass
+        if (target / "msedgewebview2.exe").exists() and moved:
+            return str(folder)
+        return ""
+    except Exception:
+        return ""
+
+
+def pick_webview2_runtime(root: Path) -> str:
+    """给内置浏览器挑一个能用的运行时目录；返回空串表示用系统 Evergreen。
+
+    系统 Evergreen 优先（会自动更新，驾驶舱用的就是它）；只有本机没装 Evergreen
+    时才退回随包的固定版本，并且先修目录结构，修不好干脆不传，让报错可读。
+    """
+    try:
+        if evergreen_runtime():
+            return ""
+        return fixed_runtime_path(Path(root) / "runtime" / "webview2_fixed")
+    except Exception:
+        return ""
+
+
 def describe_startup_error(err: Any) -> str:
     """把宿主启动异常归类成人话；无法识别时原样返回。纯本地、无外部副作用。"""
     e = str(err or "")
@@ -108,6 +191,10 @@ def describe_startup_error(err: Any) -> str:
                 "或将固定运行时放到 runtime/webview2_fixed 后重启浏览器。原始错误：" + e)
     if "webview2" in low and ("could not load file or assembly" in low or "未能加载文件" in low):
         return "浏览器组件缺失（WebView2 托管 DLL 未随包安装），建议重新安装小莹。原始错误：" + e
+    if "0x8000ffff" in low or "e_unexpected" in low or "灾难性故障" in e:
+        return ("WebView2 运行时不可用或被占用，内置浏览器打不开页面。"
+                "本机请安装/修复 Microsoft Edge WebView2 Runtime（Evergreen x64）；\n"
+                "若已安装，可在设置里点「运行自检」或重新安装小莹。原始错误：" + e)
     return e
 
 
@@ -296,9 +383,10 @@ class BrowserService:
             cmd.extend(["--proxy", proxy])
         if ua:
             cmd.extend(["--user-agent", ua])
-        fixed = RUNTIME / "webview2_fixed"
-        if fixed.exists():
-            cmd.extend(["--webview2-runtime", str(fixed)])
+        # 运行时目录选错会让建标签直接抛 E_UNEXPECTED（详见 pick_webview2_runtime）
+        _rt = pick_webview2_runtime(ROOT)
+        if _rt:
+            cmd.extend(["--webview2-runtime", _rt])
         self._proc = subprocess.Popen(
             cmd, cwd=str(ROOT),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

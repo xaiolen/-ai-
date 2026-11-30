@@ -226,6 +226,7 @@ class App(tk.Tk):
             except Exception:
                 pass
         self._style_ttk()
+        self._install_pace()
 
         self.wf = Workflow("主流程.flow")
         self.sel_id = None
@@ -293,10 +294,16 @@ class App(tk.Tk):
         self._refresh_status()
         self._banner()
         self._start_startup_checks()
-        if not self._idle_work_off():
-            threading.Thread(target=self._startup_selfcheck,
-                             name="selfcheck-boot", daemon=True).start()
+        # 体检是纯只读的（实测 0.4 秒），不该被「禁后台偷跑」连坐关掉——
+        # 否则首次运行永远不知道自己缺什么。要禁的是自动修/自动下载，
+        # 那部分由 _startup_selfcheck 里的 auto_fix 开关管。
+        threading.Thread(target=self._startup_selfcheck,
+                         name="selfcheck-boot", daemon=True).start()
         self._refresh_model_catalog()
+        # 日志修剪：纯文件操作，放后台跑，不占启动时间
+        threading.Thread(target=self._trim_logs_boot, name="log-trim",
+                         daemon=True).start()
+
         # OCR 模型加载约 1.5 秒，等主窗口先显示并在后台加载，避免启动顿一下
         self.after(3500, self._start_ocr_probe)
         if self.cfg.get("opencore", {}).get("auto_worker", True):
@@ -411,25 +418,7 @@ class App(tk.Tk):
             _dbg(f"exists={wb.winfo_exists()} state={wb.wm_state()}")
             if not wb.winfo_exists():
                 return
-            # 默认形态：只留桌面白球，工作台收在后台；点球走聊天框，
-            # 需要工作台时从球的右键菜单或对话里的入口唤起。
-            if force_show:
-                ball_only = False          # 用户主动要走工作台，绝不收回去
-            else:
-                try:
-                    ball_only = str((self.cfg.get("ui") or {}).get("start_mode", "ball")).lower() != "window"
-                except Exception:
-                    ball_only = True
-            if ball_only:
-                try:
-                    wb.withdraw()
-                except Exception:
-                    pass
-                self._hide_splash()
-                self.after(400, self.ensure_ball)
-                self._apply_cursor_policy()
-                _dbg("ball only mode")
-                return
+            # 悬浮白球 / 置顶对话窗已下线：启动直接进入工作台，不再常驻球。
             # 让窗口完成首帧绘制后再显示，避免“动画结束先闪一块空白”
             wb.deiconify()
             _dbg(f"deiconify state={wb.wm_state()}")
@@ -449,11 +438,6 @@ class App(tk.Tk):
                 pass
             wb.focus_force()
             _dbg("focus ok")
-            # 启动后先常驻一个白色悬浮小球，点小球才弹出聊天框。
-            try:
-                self.after(1200, self.ensure_ball)
-            except Exception:
-                pass
             self._apply_cursor_policy()
         except Exception as exc:
             _dbg(f"ERROR {exc!r}")
@@ -571,13 +555,46 @@ class App(tk.Tk):
         try:
             time.sleep(3.0)
             from .selfcheck import run_selfcheck
-            rep = run_selfcheck(auto_fix=True, log=self.log,
+            rep = run_selfcheck(auto_fix=not self._idle_work_off(),
+                                log=self.log,
                                 on_profile_change=self._apply_profile_runtime,
                                 pull_model=False)
             if rep.get("errors"):
                 self.log(f"启动自检发现 {rep['errors']} 项待修：详见 runtime/selfcheck/latest.txt", "warn")
+                for it in rep.get("items") or []:
+                    if it.get("ok") is False and it.get("fix"):
+                        self.log(f"  · {it.get('title')}：{it.get('detail')} → {it['fix']}", "warn")
         except Exception as e:
             self.log(f"启动自检失败（不影响使用）：{e}", "warn")
+
+    def _trim_logs_boot(self) -> None:
+        """启动后清一次超限的追加型日志，别让 stack_hang.log 这类无限长大。"""
+        try:
+            from . import app_log
+            app_log.trim_runtime_logs()
+        except Exception as exc:
+            try:
+                self.log("日志修剪失败：%s" % str(exc)[:120], "warn")
+            except Exception:
+                pass
+
+    def act_diag_pack(self) -> None:
+        """一键导出诊断包：版本/环境/显卡/体检/日志尾部汇总成一个 txt，
+        凭据类字段一律打码，可以直接转发给维护人。后台生成，完成后自动打开。"""
+        def work():
+            try:
+                from . import diag_pack
+                out = diag_pack.build(open_after=True)
+                msg = ("诊断包已生成：" + str(out)) if out else "诊断包生成失败，请看日志"
+                lv = "ok" if out else "warn"
+            except Exception as exc:
+                msg = "诊断包生成失败：%s" % str(exc)[:160]
+                lv = "warn"
+            try:
+                self.log(msg, lv)
+            except Exception:
+                pass
+        threading.Thread(target=work, name="diag-pack", daemon=True).start()
 
     def act_selfcheck(self):
         from .selfcheck import open_selfcheck_window
@@ -783,6 +800,25 @@ class App(tk.Tk):
         threading.Thread(target=worker, name="startup-checks", daemon=True).start()
 
     # ------------------------------------------------------------ 样式
+    def _install_pace(self):
+        """全局记一次"人还在操作"，动画据此决定跑满帧还是降到 60 帧。
+
+        只挂一次 bind_all，回调里就一个时间戳赋值，开销可以忽略；
+        任一绑定失败也不该影响启动，所以整段兜住。
+        """
+        try:
+            from . import pace
+            pace.touch()
+            events = ("<Motion>", "<ButtonPress>", "<KeyPress>", "<MouseWheel>",
+                      "<Button-4>", "<Button-5>", "<<Paste>>")
+            for ev in events:
+                try:
+                    self.bind_all(ev, lambda _e: pace.touch(), add="+")
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
     def _style_ttk(self):
         fam = self.th["family"]
         C = theme.C
@@ -901,8 +937,6 @@ class App(tk.Tk):
         # 常用入口单独做成显眼按钮，不和普通工具挤在一起
         self._btn(top, "◉  浏览器  Ctrl+B", self.act_browser, kind="dark", small=True).pack(
             side="left", padx=(14, 2), pady=12)
-        self._btn(top, "✦  悬浮对话", self.open_float_chat, kind="dark", small=True).pack(
-            side="left", padx=(2, 2), pady=12)
 
         right = tk.Frame(top, bg=C["panel"])
         right.pack(side="right", padx=10)
@@ -916,16 +950,7 @@ class App(tk.Tk):
                              relief="flat", bd=0, cursor="hand2",
                              font=(self.th["family"], 10), padx=12, pady=6)
         menu = tk.Menu(more, tearoff=0, font=(self.th["family"], 10))
-        for text, cmd in (("悬浮对话", self.open_float_chat),
-                          ("执行节点", self.act_execution_nodes),
-                          ("FastMoss API", self.act_fastmoss_panel),
-                          ("选品模板 · API 关键词", lambda: self._open_template_dialog("api_product_scan")),
-                          ("选品模板 · 浏览器采集", lambda: self._open_template_dialog("browser_product_scan")),
-                          ("选品模板 · 飞瓜", lambda: self._open_template_dialog("feigua_scan")),
-                          ("选品模板 · 考古加", lambda: self._open_template_dialog("kaogujia_scan")),
-                          ("选品模板 · 1688 货源", lambda: self._open_template_dialog("ali1688_scan")),
-                          ("选品模板 · 多关键词轮询", lambda: self._open_template_dialog("multi_keyword_scan")),
-                          ("自主模式", self.act_autopilot),
+        for text, cmd in (("FastMoss API", self.act_fastmoss_panel),
                           ("运行自检  F1", self.act_diagnostics),
                           ("一键自检与修复", self.act_selfcheck),
                           ("体检医生（崩溃急救）", self.act_doctor),
@@ -933,9 +958,6 @@ class App(tk.Tk):
             menu.add_command(label=text, command=cmd)
         more.configure(menu=menu)
         more.pack(side="right", padx=2)
-        for text, cmd in (("导出 Robot", self.act_export),
-                          ("保存", self.act_save), ("打开", self.act_open), ("新建", self.act_new)):
-            self._btn(right, text, cmd, kind="ghost", small=True).pack(side="right", padx=2)
 
         # 流动极光分隔线：流程自动化页也有“活着”的宇宙光
         try:
@@ -2959,7 +2981,15 @@ class App(tk.Tk):
             return None
 
     def act_browser(self):
-        """打开小莹多标签浏览器（WebView2 主页，不依赖 Chrome）。"""
+        """打开内置浏览器。
+
+        银白工作台内嵌浏览器通道已停用，这里不再回调工作台 _open_browser
+        （会与本方法形成自递归、异常被吞），统一走独立多标签浏览器窗口。
+        """
+        self._act_browser_legacy()
+
+    def _act_browser_legacy(self):
+        """兜底：工作台不可用时退回独立多标签浏览器（WebView2 主页，不依赖 Chrome）。"""
         from .browser import browser, HOME_URL
         b = browser()
         if b.running():
@@ -3055,12 +3085,46 @@ class App(tk.Tk):
                 pass
             messagebox.showerror("工作台", "打开工作台失败：\n" + str(exc))
 
+    @staticmethod
+    def _geom_sane(geom: str) -> bool:
+        """几何是否值得还原：够大、且左上角落在虚拟屏幕内。
+
+        最小化时 Windows 会把窗口记成 160x28+-32000+-32000，
+        这种值一旦还原，用户看到的就是「软件没了，只剩悬浮球」。
+        """
+        m = re.match(r"^(\d+)x(\d+)\+([\-+]?\d+)\+([\-+]?\d+)$", str(geom or ""))
+        if not m:
+            return False
+        w, h, x, y = (int(v) for v in m.groups())
+        if w < 700 or h < 480:
+            return False
+        try:
+            import ctypes
+            u = ctypes.windll.user32
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
+            vw = u.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+            vh = u.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+            vx = u.GetSystemMetrics(SM_XVIRTUALSCREEN)
+            vy = u.GetSystemMetrics(SM_YVIRTUALSCREEN)
+        except Exception:
+            return True
+        if x < vx - 80 or y < vy - 80:
+            return False
+        if x > vx + vw - 120 or y > vy + vh - 120:
+            return False
+        return True
+
     def show_main(self):
-        """回到主界面时钉住原位置，避免 Windows 层叠窗口把页面甩到别处。"""
+        """回到主界面时钉住原位置，避免 Windows 层叠窗口把页面甩到别处。
+
+        记下的几何不合理（最小化残值、跑到屏幕外）就干脆不动，
+        让窗口停在系统给的正常位置，总比"看不见"强。
+        """
         geom = str(getattr(self, "_main_geometry", "") or "")
         try:
             self.deiconify()
-            if re.match(r"^\d+x\d+\+-?\d+\+-?\d+$", geom):
+            if self._geom_sane(geom):
                 self.geometry(geom)
             self.lift()
             self.focus_force()

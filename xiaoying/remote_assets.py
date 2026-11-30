@@ -152,19 +152,57 @@ def asset_sources(cfg: Dict[str, Any] | None, name: str, tag: str) -> List[str]:
     return [direct, *mirrors] if _has_proxy(cfg) else [*mirrors, direct]
 
 
-def _read_json_urls(urls: List[str], cfg: Dict[str, Any] | None) -> Dict[str, Any]:
-    last: Optional[Exception] = None
-    for url in urls:
+class _NotModified(Exception):
+    """清单 304：远端没变，直接用本地缓存。"""
+
+
+def _read_json_urls(urls: List[str], cfg: Dict[str, Any] | None,
+                    extra: Dict[str, str] | None = None) -> Dict[str, Any]:
+    """并发竞速拉清单：所有候选地址同时请求，第一个成功即用。
+
+    以前是串行一个个试——第一个地址不通要等满 15 秒超时才换下一个，
+    断网/镜像挂掉时启动会白等十几秒。现在总耗时≈最快的那个地址。
+    """
+    c = _cfg(cfg)
+    done = threading.Event()
+    box: Dict[str, Any] = {}
+    errs: List[Exception] = []
+
+    def _one(url: str) -> None:
+        if done.is_set():
+            return
         try:
-            req = urllib.request.Request(url, headers=_headers(cfg))
-            with _opener(cfg).open(req, timeout=_cfg(cfg)["timeout"]) as resp:
-                data = json.loads(resp.read().decode("utf-8", "ignore"))
+            req = urllib.request.Request(url, headers=_headers(cfg, extra))
+            with _opener(cfg).open(req, timeout=c["timeout"]) as resp:
+                code = getattr(resp, "status", 200)
+                if code == 304 and extra and extra.get("If-None-Match"):
+                    box.setdefault("nm", True)
+                    done.set()
+                    return
+                raw = resp.read()
+                etag = resp.headers.get("ETag") or ""
+            data = json.loads(raw.decode("utf-8", "ignore"))
             if isinstance(data, dict) and data.get("packages"):
+                if done.is_set():
+                    return
                 data["_source"] = url
-                return data
+                data["_etag"] = etag
+                box["ok"] = data
+                done.set()
         except Exception as e:
-            last = e
-    raise RuntimeError(f"清单不可用（直连/镜像均失败）：{last}")
+            errs.append(e)
+
+    ths = [threading.Thread(target=_one, args=(u,), daemon=True) for u in urls]
+    for t in ths:
+        t.start()
+    deadline = time.time() + min(15.0, float(c["timeout"]) + 3.0)
+    while not done.is_set() and time.time() < deadline:
+        done.wait(0.05)
+    if box.get("ok"):
+        return box["ok"]
+    if box.get("nm"):
+        raise _NotModified()
+    raise RuntimeError(f"清单不可用（直连/镜像均失败）：{errs[-1] if errs else '超时'}")
 
 
 # ---------------------------------------------------------------- 清单
@@ -173,15 +211,46 @@ def load_manifest(cfg: Dict[str, Any] | None = None, force: bool = False) -> Dic
     """读取清单；命中缓存且未过期就直接用，避免每次启动都联网。"""
     c = _cfg(cfg)
     META_DIR.mkdir(parents=True, exist_ok=True)
-    if not force and MANIFEST_CACHE.exists():
+    cached: Optional[Dict[str, Any]] = None
+    if MANIFEST_CACHE.exists():
         try:
             cached = json.loads(MANIFEST_CACHE.read_text(encoding="utf-8"))
-            age = time.time() - float(cached.get("_fetched_at") or 0)
-            if age < c["manifest_ttl_hours"] * 3600 and cached.get("packages"):
-                return cached
         except Exception:
-            pass
-    man = _read_json_urls(manifest_sources(cfg), cfg)
+            cached = None
+    if cached and not force:
+        age = time.time() - float(cached.get("_fetched_at") or 0)
+        if age < c["manifest_ttl_hours"] * 3600 and cached.get("packages"):
+            return cached
+    man = None
+    try:
+        # 缓存过期不等于清单变了：带上 ETag 做条件请求，远端回 304 就刷新时间继续用，
+        # 省一次全量清单下载（无 ETag 时才退回全量）。
+        etag = (cached or {}).get("_etag") or ""
+        man = _read_json_urls(manifest_sources(cfg), cfg,
+                              {"If-None-Match": etag} if etag else None)
+    except _NotModified:
+        if cached and cached.get("packages"):
+            cached["_fetched_at"] = time.time()
+            try:
+                MANIFEST_CACHE.write_text(json.dumps(cached, ensure_ascii=False, indent=2),
+                                          encoding="utf-8")
+            except Exception:
+                pass
+            return cached
+    except Exception:
+        # 清单拉不下来（断网/仓库挂了）时退回过期缓存：
+        # 以前这里直接抛错，导致已经装好的资源被当成"缺失"反复触发下载，
+        # 明明本地啥都不缺却一直弹进度窗。
+        if MANIFEST_CACHE.exists():
+            try:
+                stale = json.loads(MANIFEST_CACHE.read_text(encoding="utf-8"))
+                if stale.get("packages"):
+                    stale["_stale"] = True
+                    man = stale
+            except Exception:
+                man = None
+    if not man:
+        raise RuntimeError("清单不可用（直连/镜像均失败，且本地无缓存）")
     man["_fetched_at"] = time.time()
     try:
         MANIFEST_CACHE.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")

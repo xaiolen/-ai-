@@ -634,11 +634,8 @@ class SelectionPipeline:
     # ---------- 长期记忆偏好兜底 ----------
     @staticmethod
     def _load_memory_prefs() -> Dict[str, str]:
-        try:
-            from . import memory_store
-            return memory_store.get_memory().all_preferences()
-        except Exception:
-            return {}
+        # 长期记忆模块已断链：不再读取本地记忆偏好，返回空字典走规则兜底。
+        return {}
 
     def _pick_pref(self, aliases: List[str]) -> str:
         for a in aliases:
@@ -877,32 +874,15 @@ class SelectionPipeline:
 
     # ---------- 页面巡检 / 榜单校验 ----------
     def _ensure_vision(self) -> None:
-        """惰性补齐全局 llm/ocr 配置并构造句柄；任一不可用都静默降级，不影响主流程。"""
+        """视觉模型链路已断：不再构造本地 LLM/OCR，句柄恒 None。
+
+        截图兜底仍在 _vision_recheck 内做规则阻断判断；OCR / VL 二级复核跳过。
+        """
         if self._vision_tried:
             return
         self._vision_tried = True
-        try:
-            if "llm" not in self.cfg or "ocr" not in self.cfg:
-                from .config import load_config
-                g = load_config()
-                self.cfg.setdefault("llm", g.get("llm"))
-                self.cfg.setdefault("ocr", g.get("ocr"))
-        except Exception:
-            pass
-        try:
-            from .vision import LLM
-            self._llm = LLM(self.cfg)
-            if not self._llm.ready:
-                self._llm = None
-        except Exception:
-            self._llm = None
-        try:
-            from .vision import OCR
-            self._ocr = OCR(self.cfg)
-            if not self._ocr.available:
-                self._ocr = None
-        except Exception:
-            self._ocr = None
+        self._llm = None
+        self._ocr = None
 
     def _ensure_brain(self) -> Optional[SelectionBrain]:
         """惰性构造选品大脑；模型未配置/禁用 lite-pro/不可用都返回 None，主流程走规则。"""

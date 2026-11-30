@@ -1142,7 +1142,7 @@ def _on_file_chooser(tab, e):
 
 def _form_title(title: str) -> str:
     t = str(title or "新标签页").strip()
-    return t if "小莹浏览器" in t else f"{t} · 小莹浏览器"
+    return t if "小莹内置浏览器" in t else f"{t} · 小莹内置浏览器"
 
 
 def _on_title(tab):
@@ -1852,19 +1852,53 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
     opts = CoreWebView2EnvironmentOptions()
     # 稳定优先：跟随显示器垂直同步；不做无上限解锁，避免撕裂和高负载
     extra = _proxy_server_arg(proxy)
-    opts.AdditionalBrowserArguments = (
-        "--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist "
-        "--enable-accelerated-video-decode"
-        + ((" " + extra) if extra else "")
-    )
-    env_task = CoreWebView2Environment.CreateAsync(
-        WEBVIEW2_RUNTIME or None, storage, opts)
-    _await_task(env_task, 45.0)
+    # 逐条列表再 join，并统一 90 帧上限（面板高刷时浏览器会跟着跑满）
+    _args = [
+        "--enable-gpu-rasterization",
+        "--enable-zero-copy",
+        "--ignore-gpu-blocklist",
+        "--enable-accelerated-video-decode",
+        "--limit-fps=%d" % int(os.environ.get("XIAOYING_WEB_FPS") or 90),
+    ]
+    if extra:
+        _args.append(extra)
+    opts.AdditionalBrowserArguments = " ".join(_args)
+    # --webview2-runtime 传进来的目录必须是 <folder>/<版本>/msedgewebview2.exe；
+    # 打包里出现过平铺的情况，环境照样建得起来，但每个标签建控制器都抛 0x8000FFFF。
+    _rt = str(WEBVIEW2_RUNTIME or "")
+    if _rt:
+        _ok = False
+        try:
+            for _ver in Path(_rt).glob("*"):
+                if re.match(r"^\d+(\.\d+){3}$", _ver.name) and (_ver / "msedgewebview2.exe").exists():
+                    _ok = True
+                    break
+        except Exception:
+            _ok = False
+        if not _ok:
+            _log(f"忽略不可用的固定运行时（目录结构不对）：{_rt}，改用系统 WebView2")
+            _rt = ""
+
+    def _make_env(rt):
+        return CoreWebView2Environment.CreateAsync(rt or None, storage, opts)
+
+    env_task = _make_env(_rt)
+    try:
+        _await_task(env_task, 45.0)
+    except Exception as e:
+        if not _rt:
+            raise
+        # 固定版本运行时拉不起浏览器进程时，回落系统 Evergreen 再试一次
+        _log(f"固定运行时建环境失败（{e}），改用系统 WebView2 重试")
+        _rt = ""
+        env_task = _make_env("")
+        _await_task(env_task, 45.0)
     ENV = env_task.Result
+    STATE["webview2_runtime"] = _rt or "system"
 
     form = Form()
     FORM = form
-    form.Text = "小莹浏览器 · 宇宙版"
+    form.Text = "小莹 · 内置浏览器"
     form.Width = 1500
     form.Height = 950
     form.MinimumSize = Size(1100, 700)

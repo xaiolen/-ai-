@@ -326,7 +326,7 @@ class Workbench(tk.Toplevel):
         super().__init__(app)
         self.withdraw()
         self.app = app
-        self.title(f"小莹工作台 · 半自动选品 v{__version__}")
+        self.title(f"电商数据驾驶舱 · v{__version__}")
         # 先在隐藏状态把首页画完，再一次性显示，避免窗口刚映射时每条 Canvas 文字都触发重绘
         self.withdraw()
         self.configure(bg=C["bg"])
@@ -335,9 +335,20 @@ class Workbench(tk.Toplevel):
         # 位置只由这里定一次，之后切页一律不改几何（见 _keep_geometry）。
         w, h = int(min(1900, max(1040, sw * 0.90))), int(min(1120, max(700, sh * 0.88)))
         saved = str(getattr(app, "_workbench_geometry", "") or "")
-        self._target_geometry = saved if re.match(r"^\d+x\d+\+-?\d+\+-?\d+$", saved) else (
+        # 兜底：最小化瞬间 Tk 记的是 160x28+-32000+-32000，格式合法但还原出去
+        # 工作台就"消失"了——尺寸太小、坐标落到虚拟屏外的一律不认，用默认几何。
+        _gm = re.match(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$", saved)
+        _gsane = bool(_gm) and int(_gm.group(1)) >= 1000 and int(_gm.group(2)) >= 620 \
+            and -20000 < int(_gm.group(3)) < sw - 120 and -20000 < int(_gm.group(4)) < sh - 120
+        self._target_geometry = saved if _gsane else (
             f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
         self.geometry(self._target_geometry)
+        # 默认整屏：驾驶舱要铺满，不再左右各留一大块桌面。
+        # 一律最大化启动；存档几何只在"还原窗口"时用（_toggle_geometry）。
+        try:
+            self.after(120, self._go_fullscreen)
+        except Exception:
+            pass
         # 最小窗口尺寸约束：宽不低于 1040、高不低于 680，防止拖太窄把表格/按钮压成竖条；
         # 窗口缩放只改容器占比，内部文字与列宽保持不被压缩。
         self.minsize(1040, 680)
@@ -415,16 +426,14 @@ class Workbench(tk.Toplevel):
         self._build_home()
         self.bind("<Control-b>", lambda _e: self._open_browser())
         self.bind("<Control-Key-1>", lambda _e: self._back_home())
-        self.bind("<Control-Key-2>", lambda _e: self._to_rpa())
         self.bind("<Control-Key-3>", lambda _e: self.show_selection())
         self.bind("<Control-Key-4>", lambda _e: self.show_profit())
         self.bind("<Control-f>", self._focus_search)
         self.bind("<Control-Return>", self._shortcut_start)
         self.bind("<Control-p>", self._shortcut_pause)
         self.bind("<Control-Shift-S>", self._shortcut_stop)
-        # 快捷键直达商品库 / 流量分析
+        # 快捷键直达商品库（流量分析入口已摘除）
         self.bind("<Control-Key-5>", lambda _e: self.show_products())
-        self.bind("<Control-Key-6>", lambda _e: self.show_traffic())
         # Ctrl+Alt+M：手动演示一次屏幕光标散开 → 收拢
         self.bind("<Control-Alt-m>", lambda _e: self._cursor_demo())
         self.bind("<Control-Alt-M>", lambda _e: self._cursor_demo())
@@ -443,6 +452,11 @@ class Workbench(tk.Toplevel):
         self.deiconify()
         # Windows 有时会按“层叠窗口”改写隐藏期间设置的坐标，显示后再钉一次
         self.geometry(self._target_geometry)
+        # 驾驶舱按“整屏”用：默认最大化（右上角仍有系统的最小化/关闭）
+        try:
+            self.after(20, self._go_fullscreen)
+        except Exception:
+            pass
         self.lift()
         # 后台线程 → 主线程的消息泵
         self.after(80, self._drain_ui_q)
@@ -452,6 +466,23 @@ class Workbench(tk.Toplevel):
             self.after(2200, self._cursor_demo_loop)
 
     # ------------------------------------------------------------ 光标层
+    def _go_fullscreen(self) -> None:
+        """切换到整屏：先最大化，再按屏幕实尺寸重画首页（一次成型，不做两次缩放）。"""
+        try:
+            self.state("zoomed")
+        except Exception:
+            try:
+                sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+                self.geometry(f"{sw}x{sh}+0+0")
+            except Exception:
+                return
+        try:
+            self._home_dirty = True
+            self._home_draw_job = None
+            self.after(60, self._draw_home_now)
+        except Exception:
+            pass
+
     def _attach_cursor_layer(self) -> None:
         """把可见光标层贴到窗口上；只负责"好看 + 有目的性"，出错不报。"""
         try:
@@ -567,19 +598,20 @@ class Workbench(tk.Toplevel):
 
     # ------------------------------------------------------------ 主页
     def _open_browser(self) -> None:
+        """浏览器已并入工作台：不再另开窗口，顶部标签 + 号在页面内嵌 WebView2。"""
+        try:
+            from . import silver_web
+            if silver_web.enabled():
+                from . import workbench_browser
+                self._back_home()
+                workbench_browser.open_url(self, silver_web._BROWSER_HOME)
+                return
+        except Exception:
+            pass
         try:
             self.app.act_browser()
         except Exception as exc:
             messagebox.showerror("浏览器", f"打开失败：{exc}", parent=self)
-
-    def _open_direct(self) -> None:
-        self._open_chat()
-
-    def _open_chat(self) -> None:
-        try:
-            self.app.open_float_chat()
-        except Exception as exc:
-            messagebox.showerror("小莹对话框", f"打开失败：{exc}", parent=self)
 
     def _open_settings(self) -> None:
         try:
@@ -645,6 +677,17 @@ class Workbench(tk.Toplevel):
             return
         if not self._home_dirty and self._home_size == (w, h):
             return
+        # 尺寸变了先把新几何推给网页窗口（廉价），再等防抖做整页重绘，
+        # 否则拖动过程中网页停在旧尺寸，边上会一直露一条底色。
+        try:
+            from . import silver_web
+            if silver_web.enabled():
+                silver_web.sync_geometry(self)
+            else:
+                from . import cockpit_web
+                cockpit_web.sync_geometry(self)
+        except Exception:
+            pass
         if self._home_draw_job:
             try:
                 self.after_cancel(self._home_draw_job)
@@ -741,10 +784,8 @@ class Workbench(tk.Toplevel):
         self._txt(content_x, section_y, "今天先做", 12, C["text"], "bold")
         self._txt(content_right, section_y + 1, "一个窗口 · 两个入口", 8, "#6B7783", anchor="e")
         cards_y = section_y + 26
-        sel_w = int(content_w * 0.58)
-        rpa_w = content_w - sel_w - gap
+        sel_w = content_w
         self._draw_selection_card(content_x, cards_y, sel_w, action_h)
-        self._draw_rpa_card(content_x + sel_w + gap, cards_y, rpa_w, action_h)
 
         rules_y = cards_y + action_h + 16
         rules_h = max(122, h - 24 - rules_y)
@@ -1401,6 +1442,42 @@ class Workbench(tk.Toplevel):
                 pass
         self._dash_anim_job = None
 
+        # v5 银白工作台：本地单文件网页，承载工作台/选品/商品库/利润/流量/流程六屏
+        try:
+            from . import silver_web
+            if silver_web.enabled():
+                if silver_web.draw(self, w, h):
+                    return True
+        except Exception as exc:
+            try:
+                app_log.warn("银白工作台", exc)
+            except Exception:
+                pass
+
+        # v4 驾驶舱：内嵌网页引擎（本地 ECharts，零外网依赖），优先接管首页
+        try:
+            from . import cockpit_web
+            if cockpit_web.draw(self, w, h):
+                return True
+        except Exception as exc:
+            try:
+                app_log.warn("网页驾驶舱", exc)
+            except Exception:
+                pass
+
+        # v3 驾驶舱：整屏烘成一张位图 + 5 页预烘，平台/子品牌/页面切换只换图
+        try:
+            from . import cockpit
+            if cockpit.draw(self, w, h):
+                self._home_size = (w, h)
+                self._home_dirty = False
+                return True
+        except Exception as exc:
+            try:
+                app_log.warn("驾驶舱绘制", exc)
+            except Exception:
+                pass
+
         # v2 版式：整屏烘成一张位图，只有中央波面逐帧动（参考图 1:1 重排）
         try:
             from . import dash2
@@ -1457,8 +1534,7 @@ class Workbench(tk.Toplevel):
         for label, fn in (("半自动选品", self.show_selection),
                           ("商品库", self.show_products),
                           ("利润测算", self.show_profit),
-                          ("流量分析", self.show_traffic),
-                          ("积木流程", self._to_rpa)):
+                          ("内置浏览器", self._open_browser)):
             nw = max(84.0, 14.0 * len(label) + 26)
             if nx + nw > gx0 + gw - 280:
                 break
@@ -2081,10 +2157,8 @@ class Workbench(tk.Toplevel):
         self._txt(right, section_y + 1, "一个窗口 · 两个入口", 7, C["sub"], anchor="e")
         cards_y = section_y + 22
         action_h = max(116, min(162, int(h * 0.165)))
-        sel_w = int(content_w * 0.58)
-        rpa_w = content_w - sel_w - gap
+        sel_w = content_w
         self._draw_cosmic_selection_card(content_x, cards_y, sel_w, action_h)
-        self._draw_cosmic_rpa_card(content_x + sel_w + gap, cards_y, rpa_w, action_h)
 
         rules_y = cards_y + action_h + 14
         rules_h = max(96, h - 24 - rules_y)
@@ -2158,13 +2232,10 @@ class Workbench(tk.Toplevel):
         self._txt(x + 20, y + 98, "主菜单", 7, "#8F82BB", "bold")
 
         nav = (
-            ("home", "工作台", self._noop),
-            ("chat", "悬浮对话", self._open_chat),
+            ("home", "电商数据驾驶舱", self._noop),
             ("selection", "半自动选品", self.show_selection),
             ("products", "商品库", self.show_products),
             ("profit", "利润测算", self.show_profit),
-            ("traffic", "流量分析", self.show_traffic),
-            ("rpa", "积木流程", self._to_rpa),
         )
         item_y = y + 116
         for kind, label, cmd in nav:
@@ -2232,17 +2303,15 @@ class Workbench(tk.Toplevel):
         tag_y = y + int(h * 0.62)
         self._txt(cx, tag_y, "不再猜，开始选。", max(13, min(18, int(h * 0.065))),
                   "#F5F1FF", "bold", anchor="center")
-        self._txt(cx, tag_y + 20, "选品、利润测算、积木流程，一个工作台跑完。",
+        self._txt(cx, tag_y + 20, "选品、利润测算，一个工作台跑完。",
                   9, "#C4B5FD", anchor="center")
 
         cta_y = y + h - 42
-        bw, sw, bgap = 174, 140, 12
-        bx = cx - (bw + sw + bgap) / 2
+        bw = 174
+        bx = cx - bw / 2
         self._pill(bx, cta_y, bw, 34, "进入半自动选品  →",
                    C["panel2"], "#FFFFFF", outline=C["line"],
                    key=self.show_selection, size=9)
-        self._pill(bx + bw + bgap, cta_y, sw, 34, "积木流程",
-                   "#140D2F", "#C3D0E6", "#46337A", key=self._to_rpa, size=8)
 
     def _draw_cosmic_total(self, x: float, y: float, w: float, h: float,
                            m: Dict[str, int]) -> None:
@@ -2288,17 +2357,6 @@ class Workbench(tk.Toplevel):
         self._pill(x + 156, y + h - 40, 130, 32, "抖音选品  →",
                    C["metal"], "#FFFFFF", outline=C["line"],
                    key=lambda: self.show_selection("feigua"), size=8)
-
-    def _draw_cosmic_rpa_card(self, x: float, y: float, w: float, h: float) -> None:
-        self._cosmic_panel(x, y, x + w, y + h, 20, "#0D0824", "#34265F")
-        _round_rect(self.home, x + 18, y + 16, x + 56, y + 54, 12,
-                    fill="#181031", outline="#6D4AA8", width=1)
-        self.home.create_text(x + 37, y + 35, text="流", fill="#C3D0E6",
-                              font=_font(14, "bold"))
-        self._txt(x + 68, y + 26, "积木流程", 15, "#FFFFFF", "bold")
-        self._pill(x + 18, y + h - 40, 130, 32, "进入自动化  →",
-                   "#140D2F", "#C3D0E6", outline="#46337A",
-                   key=self._to_rpa, size=8)
 
     def _draw_cosmic_rules(self, x: float, y: float, w: float, h: float) -> None:
         self._cosmic_panel(x, y, x + w, y + h, 20)
@@ -2454,10 +2512,12 @@ class Workbench(tk.Toplevel):
 
     def _txt(self, x: float, y: float, text: str, size: int = 10,
              color: str = C["text"], weight: str = "normal", anchor: str = "w",
-             width: int = 0) -> int:
+             width: int = 0, tags: str = "") -> int:
         kwargs: Dict[str, Any] = {}
         if width:
             kwargs["width"] = width
+        if tags:
+            kwargs["tags"] = tags
         return self.home.create_text(x, y, text=text, anchor=anchor, fill=color,
                                      font=_font(size, weight), justify="left",
                                      **kwargs)
@@ -2517,13 +2577,10 @@ class Workbench(tk.Toplevel):
         self._txt(x + 20, y + 98, "主菜单", 7, "#6B7783", "bold")
 
         nav = (
-            ("home", "工作台", self._noop),
-            ("chat", "悬浮对话", self._open_chat),
+            ("home", "电商数据驾驶舱", self._noop),
             ("selection", "半自动选品", self.show_selection),
             ("products", "商品库", self.show_products),
             ("profit", "利润测算", self.show_profit),
-            ("traffic", "流量分析", self.show_traffic),
-            ("rpa", "积木流程", self._to_rpa),
         )
         item_y = y + 116
         for kind, label, cmd in nav:
@@ -2550,9 +2607,9 @@ class Workbench(tk.Toplevel):
 
     def _draw_topbar(self, x: float, right: float, content_w: float,
                      greeting: str, date_text: str, fm_ok: bool) -> None:
-        self._txt(x, 38, "小莹工作台", 8, "#6B7783", "bold")
+        self._txt(x, 38, "电商数据驾驶舱", 7, "#6B7783", "bold")
         self._txt(x, 68, f"{greeting}，欢迎回来", 26, C["text"], "bold")
-        self._txt(x, 100, "选品、积木流程和浏览器都在一个窗口里。今天从哪一步开始？",
+        self._txt(x, 100, "选品和浏览器都在一个窗口里。今天从哪一步开始？",
                   9, C["sub"])
         self._txt(right, 112, "Tab 选择 · Enter 打开", 7, "#6B7783", anchor="e")
         self._txt(right, 38, date_text, 8, "#6B7783", anchor="e")
@@ -2621,16 +2678,6 @@ class Workbench(tk.Toplevel):
         self._pill(x + 162, y + h - 44, 132, 34, "抖音选品  →",
                    C["metal"], "#FFFFFF", outline=C["line"],
                    key=lambda: self.show_selection("feigua"), size=9)
-
-    def _draw_rpa_card(self, x: float, y: float, w: float, h: float) -> None:
-        self._panel(x, y, x + w, y + h, 20, "#F6F7F9", C["line"])
-        _round_rect(self.home, x + 20, y + 18, x + 62, y + 60, 12,
-                    fill=C["panel2"], outline="")
-        self.home.create_text(x + 41, y + 39, text="流", fill="#FFFFFF",
-                              font=_font(15, "bold"))
-        self._txt(x + 76, y + 31, "积木流程", 17, C["text"], "bold")
-        self._pill(x + 20, y + h - 44, 124, 34, "进入自动化  →",
-                   "#F6F7F9", C["panel2"], outline=C["line"], key=self._to_rpa, size=8)
 
     def _draw_rules(self, x: float, y: float, w: float, h: float) -> None:
         self._panel(x, y, x + w, y + h, 20, "#F6F7F9", C["line"])
@@ -2834,6 +2881,8 @@ class Workbench(tk.Toplevel):
         self._kb_index = -1
         self._draw_kb_focus()
         hit = self._home_hit(event.x, event.y)
+
+
         # 大屏下拉摊开着：点到行=选项，点到别处=收起
         if getattr(self, "_dash_menu_open", False):
             self._dash_menu_open = False
@@ -2926,6 +2975,16 @@ class Workbench(tk.Toplevel):
 
     def _open_workbench(self, kind: str, first_build_platform: str = "fastmoss") -> None:
         """工作台统一入口：首次构建有提示板（下一帧开始建），之后每次切页只翻层，不拆旧页。"""
+        try:
+            from . import silver_web
+            silver_web.set_visible(self, False)
+        except Exception:
+            pass
+        try:
+            from . import cockpit_web
+            cockpit_web.set_visible(self, False)
+        except Exception:
+            pass
         self._stop_home_flow()
         if not self._selection_built:
             if getattr(self, "_building_workbench", False):
@@ -2938,8 +2997,27 @@ class Workbench(tk.Toplevel):
         self._switch_selection_tab(kind)
         self._raise_selection()
 
+    @staticmethod
+    def _web_pages_on() -> bool:
+        """路线 A：三页以静态 HTML 经同一 WebView2 宿主展示。
+
+        置环境变量 XIAOYING_WEB_PAGES=0 可回退到原有 Tk 原生业务页流程。
+        """
+        return os.environ.get("XIAOYING_WEB_PAGES", "1").strip() != "0"
+
+    def _open_web_page(self, key: str) -> None:
+        """在驾驶舱宿主内切换到对应静态页；宿主不可用时静默，调用方回退。"""
+        try:
+            from . import cockpit_web
+            cockpit_web.navigate_page(self, key)
+        except Exception:
+            pass
+
     def show_selection(self, platform: str = "fastmoss") -> None:
         platform = platform if platform in selection_data.PLATFORMS else "fastmoss"
+        if self._web_pages_on():
+            self._open_web_page("selection")
+            return
         if not self._selection_built:
             self._open_workbench("selection", platform)
             return
@@ -2949,6 +3027,9 @@ class Workbench(tk.Toplevel):
 
     def show_profit(self) -> None:
         """打开利润测算页；左侧导航固定，右侧切到利润表。"""
+        if self._web_pages_on():
+            self._open_web_page("profit")
+            return
         self._open_workbench("profit")
 
     def show_traffic(self) -> None:
@@ -2957,6 +3038,9 @@ class Workbench(tk.Toplevel):
 
     def show_products(self) -> None:
         """打开商品库浏览页：只读展示本机已采集的全量商品。"""
+        if self._web_pages_on():
+            self._open_web_page("products")
+            return
         self._open_workbench("products")
 
     PRODUCT_PLATFORMS = ("fastmoss", "zhenghe", "feigua")
@@ -3059,6 +3143,7 @@ class Workbench(tk.Toplevel):
         self._prod_thumb_failed: Dict[str, str] = {}
         self._prod_thumb_q: "queue.Queue" = queue.Queue()
         self._prod_thumb_gen = 0
+        self._prod_cache_fp = None
         if not hasattr(self, "_thumb_placeholder"):
             self._build_placeholder(self.products_tree)
         self._pump_prod_thumbs()
@@ -3090,6 +3175,15 @@ class Workbench(tk.Toplevel):
             rows = [r for r in rows if _keep(r)]
             rows.sort(key=lambda r: str(r.get("最近采集时间") or r.get("采集时间") or ""),
                       reverse=True)
+            # 切回商品库时，若筛选条件与库内数据都没变，直接复用已有表格行，
+            # 不再整表 delete/insert 重建（库越大这一下主线程阻塞越明显）。
+            fp = (sel_key, kw, len(rows),
+                  max((str(r.get("最近采集时间") or r.get("采集时间") or "") for r in rows), default=""),
+                  tuple(sum(1 for r in rows if r.get("_platform_key") == p) for p in self.PRODUCT_PLATFORMS))
+            if self._prod_cache_fp == fp and tree.get_children():
+                self.product_count_var.set(f"共 {len(rows)} 个商品")
+                return
+            self._prod_cache_fp = fp
             tree.delete(*tree.get_children())
             self._products_rows = {}
             self._prod_thumbs.clear()
@@ -3705,13 +3799,11 @@ class Workbench(tk.Toplevel):
                              font=_font(7, "bold"), tags="rail_ui")
 
         nav = (
-            ("home", "工作台", "工作台", self._back_home),
-            ("chat", "悬浮对话", "对话", self._open_chat),
+            ("home", "电商数据驾驶舱", "电商数据驾驶舱", self._back_home),
             ("selection", "半自动选品", "选品", self.show_selection),
             ("products", "商品库", "商品", self.show_products),
             ("profit", "利润测算", "利润", self.show_profit),
-            ("traffic", "流量分析", "流量", self.show_traffic),
-            ("rpa", "积木流程", "流程", self._to_rpa),
+            ("browser", "内置浏览器", "浏览", self._open_browser),
         )
         item_y = 108 if expanded else 84
         active_key = getattr(self, "_selection_tab", "selection")
@@ -3824,7 +3916,7 @@ class Workbench(tk.Toplevel):
 
         每次只建一页、间隔 60ms，避免连续占住主线程让窗口发顿。
         """
-        rest = [k for k in ("products", "profit", "traffic") if k not in self._built_pages]
+        rest = [k for k in ("products", "profit") if k not in self._built_pages]
         if not rest:
             return
         kind = rest[0]
@@ -3979,7 +4071,6 @@ class Workbench(tk.Toplevel):
 
         self.filter_body = tk.Frame(self.filter_card, bg=C["panel"])
         self.filter_body.pack(fill="x", padx=14, pady=(0, 4))
-        self.date_box = tk.Frame(self.filter_card, bg=C["panel"])
 
         # 运行区
         rcard = tk.Frame(self.page, bg=C["line"], padx=1, pady=1)
@@ -4013,14 +4104,16 @@ class Workbench(tk.Toplevel):
         self.range_box = range_box
         range_box.pack(side="left")
         tk.Label(range_box, text="跑榜", bg=C["panel"], fg=C["sub"], font=_font(9)).pack(side="left")
-        self.start_spin = tk.Spinbox(range_box, from_=1, to=500, width=4, textvariable=self.start_var,
+        self.start_spin = tk.Spinbox(range_box, from_=1, to=500, width=5, textvariable=self.start_var,
                                      bd=1, relief="solid", bg=C["panel2"], fg=C["text"],
-                                     font=_font(9), justify="center")
+                                     insertbackground=C["text"], font=_font(9), justify="center",
+                                     state="normal", validate="none")
         self.start_spin.pack(side="left", padx=4)
         tk.Label(range_box, text="→", bg=C["panel"], fg=C["sub"], font=_font(9)).pack(side="left")
-        self.end_spin = tk.Spinbox(range_box, from_=1, to=500, width=4, textvariable=self.end_var,
+        self.end_spin = tk.Spinbox(range_box, from_=1, to=500, width=5, textvariable=self.end_var,
                                    bd=1, relief="solid", bg=C["panel2"], fg=C["text"],
-                                   font=_font(9), justify="center")
+                                   insertbackground=C["text"], font=_font(9), justify="center",
+                                   state="normal", validate="none")
         self.end_spin.pack(side="left", padx=4)
         self.rank_scale = tk.Scale(
             range_box, from_=1, to=500, orient="horizontal", showvalue=False,
@@ -4040,13 +4133,17 @@ class Workbench(tk.Toplevel):
                  font=_font(9)).pack(side="left", padx=(4, 0))
         self.page_start_spin = tk.Spinbox(
             range_box, from_=1, to=50, width=3, textvariable=self.page_start_var,
-            bd=1, relief="solid", bg=C["panel2"], fg=C["text"], font=_font(9), justify="center")
+            bd=1, relief="solid", bg=C["panel2"], fg=C["text"],
+            insertbackground=C["text"], font=_font(9), justify="center",
+            validate="none")
         self.page_start_spin.pack(side="left", padx=4)
         tk.Label(range_box, text="→", bg=C["panel"], fg=C["sub"],
                  font=_font(9)).pack(side="left")
         self.page_end_spin = tk.Spinbox(
             range_box, from_=1, to=50, width=3, textvariable=self.page_end_var,
-            bd=1, relief="solid", bg=C["panel2"], fg=C["text"], font=_font(9), justify="center")
+            bd=1, relief="solid", bg=C["panel2"], fg=C["text"],
+            insertbackground=C["text"], font=_font(9), justify="center",
+            validate="none")
         self.page_end_spin.pack(side="left", padx=4)
         tk.Label(range_box, text="页", bg=C["panel"], fg=C["sub"],
                  font=_font(8)).pack(side="left")
@@ -4900,7 +4997,6 @@ class Workbench(tk.Toplevel):
     def _render_filters(self) -> None:
         for w in self.filter_body.winfo_children():
             w.destroy()
-        self.date_box.pack_forget()
         ranks = self.meta.get("rank_types", [])
         self.rank_btns = _section(self.filter_body, "榜单", ranks, self.rank_var,
                                   self._pick_rank, columns=4, key="rank")
@@ -4957,24 +5053,6 @@ class Workbench(tk.Toplevel):
                 selectcolor=C["panel2"], bd=0, font=_font(9), cursor="hand2"
             ).pack(side="left")
             self.collect_ads_chk = ad_box.winfo_children()[-1]
-        if self.current_platform == "fastmoss":
-            self.date_box.pack(fill="x", padx=14, pady=(0, 6))
-            for w in self.date_box.winfo_children():
-                w.destroy()
-            tk.Label(self.date_box, text="上架时间", bg=C["panel"], fg=C["sub"],
-                     width=10, anchor="w", font=_font(9)).pack(side="left")
-            self.date_start_entry = tk.Entry(self.date_box, textvariable=self.date_start_var, width=13,
-                                             bg=C["panel2"], fg=C["text"], bd=1, relief="solid",
-                                             font=_font(9))
-            self.date_start_entry.pack(side="left", padx=3)
-            tk.Label(self.date_box, text="→", bg=C["panel"], fg=C["sub"], font=_font(9)).pack(side="left")
-            self.date_end_entry = tk.Entry(self.date_box, textvariable=self.date_end_var, width=13,
-                                           bg=C["panel2"], fg=C["text"], bd=1, relief="solid",
-                                           font=_font(9))
-            self.date_end_entry.pack(side="left", padx=3)
-            tk.Label(self.date_box, text="（可选，格式 YYYY-MM-DD；留空=不限）", bg=C["panel"],
-                     fg=C["sub"], font=_font(8)).pack(side="left", padx=8)
-            self._toggle_date_visible()
         self._sync_chip_states()
 
     def _render_subcategories(self) -> None:
@@ -5050,8 +5128,6 @@ class Workbench(tk.Toplevel):
     def _pick_rank(self, value: str) -> None:
         self.rank_var.set(value)
         self._sync_chip_states()
-        if self.current_platform == "fastmoss":
-            self._toggle_date_visible()
 
     def _pick_period(self, value: str) -> None:
         self.period_var.set(value)
@@ -5074,15 +5150,6 @@ class Workbench(tk.Toplevel):
     def _pick_subsubcategory(self, value: str) -> None:
         self.subsubcategory_var.set(value)
         self._sync_chip_states()
-
-    def _toggle_date_visible(self) -> None:
-        if not hasattr(self, "date_box"):
-            return
-        show = self.current_platform == "fastmoss"
-        if show:
-            self.date_box.pack(fill="x", padx=14, pady=(0, 6))
-        else:
-            self.date_box.pack_forget()
 
     def _set_mode(self, mode: str) -> None:
         if mode not in ("auto", "web"):
@@ -5150,9 +5217,6 @@ class Workbench(tk.Toplevel):
         widgets = [self.start_spin, self.end_spin, self.page_start_spin, self.page_end_spin,
                    self.page_mode_chk, self.rank_scale, self.key_btn,
                    getattr(self, "collect_ads_chk", None)]
-        if self.current_platform == "fastmoss":
-            widgets += [getattr(self, "date_start_entry", None),
-                        getattr(self, "date_end_entry", None)]
         for widget in widgets:
             if widget is None:
                 continue
@@ -5223,21 +5287,6 @@ class Workbench(tk.Toplevel):
                     return None
         if not page_mode and self.mode_var.get() == "auto" and self.current_platform == "fastmoss" and not fastmoss_api.status().get("configured"):
             self.log("未配置 FastMoss 接口密钥：本次直接走网页流水线，不消耗额度。", "warn")
-        date_start = self.date_start_var.get().strip()
-        date_end = self.date_end_var.get().strip()
-        if date_start or date_end:
-            if self.current_platform != "fastmoss":
-                messagebox.showwarning("日期不支持", "只有 FastMoss 支持按上架时间筛选。", parent=self)
-                return None
-            for label, val in (("开始", date_start), ("结束", date_end)):
-                if val and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
-                    messagebox.showwarning("日期格式不对",
-                                           f"上架时间{label}请用 YYYY-MM-DD，例如 2026-11-20。",
-                                           parent=self)
-                    return None
-            if date_start and date_end and date_start > date_end:
-                messagebox.showwarning("日期范围不对", "开始日期不能晚于结束日期。", parent=self)
-                return None
         return {
             "platform": self.current_platform,
             "rank_type": self.rank_var.get(),
@@ -6676,6 +6725,13 @@ class Workbench(tk.Toplevel):
             s = str(v or "").strip()
             return s if s else default
 
+        def launch_text(v: Any) -> str:
+            s = str(v or "").strip()
+            if not s:
+                return "—"
+            m = re.search(r"\d{4}-\d{2}-\d{2}", s)
+            return m.group(0) if m else s
+
         def card(master, title: str, accent: str = C["panel2"]) -> tk.Frame:
             f = tk.Frame(master, bg=C["panel"], highlightthickness=1,
                          highlightbackground=C["line"], bd=0)
@@ -6793,7 +6849,7 @@ class Workbench(tk.Toplevel):
             ("评论数", integer(row.get("评论数")), "商品评论"),
             ("SKU", integer(row.get("SKU数")), "规格数量"),
             ("评分", text(row.get("评分")), "商品评分"),
-            ("上架时间", text(row.get("上架时间")), "预估/详情"),
+            ("上架时间", launch_text(row.get("上架时间")), "详情页上架日期"),
             ("佣金率", text(row.get("佣金比例")), "达人佣金"),
             ("估算净利率", _margin_txt, "成本率假设·非真实采购价"),
             ("估算单件净利", _profit_txt, "MYR/单·估算"),
@@ -7060,22 +7116,35 @@ class Workbench(tk.Toplevel):
         if self.worker and self.worker.is_alive():
             messagebox.showwarning("流水线还在跑", "先点停止或等它跑完，再回工作台。", parent=self)
             return
+        if self._web_pages_on():
+            self._open_web_page("home")
         self._kb_index = -1
         # 回来时重建首页，KPI 和 FastMoss 状态都按最新数据刷新；
         # 新首页先在旧页下面画好再翻上来，中间不会露出残缺画面。
-        self._build_home()
+        # 画布还在就直接复用：整块 Canvas 重建是回主页那一下卡顿的主要开销。
+        reuse = False
+        try:
+            reuse = bool(self.home is not None and self.home.winfo_exists())
+        except Exception:
+            reuse = False
+        if reuse:
+            self._metrics_cache = None
+            self._metrics_ts = 0.0
+            self._fm_cache = None
+            self._fm_ts = 0.0
+            self._home_dirty = True
+        else:
+            self._build_home()
         try:
             self.update_idletasks()
             self._home_dirty = True
             self._draw_home_now()
-            self.update_idletasks()
         except Exception:
             pass
         try:
             self.home.tkraise()
         except Exception:
             pass
-        self.update_idletasks()
 
     def _keep_geometry(self) -> None:
         """切页时窗口不许自己挪窝：几何一旦定下就钉住，只有用户手动拉伸才更新。"""
@@ -7088,28 +7157,25 @@ class Workbench(tk.Toplevel):
 
     def _remember_geometry(self) -> None:
         try:
+            if str(self.state()) == "iconic":
+                return  # 最小化时 geometry() 是假值，存下来下次就还原不出窗口
             self.app._workbench_geometry = self.geometry()
         except Exception:
             pass
 
-    def _to_rpa(self) -> None:
-        if self.worker and self.worker.is_alive():
-            messagebox.showwarning("流水线还在跑", "先停止流水线，再回到流程自动化。", parent=self)
-            return
-        self._remember_geometry()
-        try:
-            if hasattr(self.app, "show_main"):
-                self.app.show_main()
-            else:
-                self.app.deiconify()
-                self.app.lift()
-        except Exception:
-            pass
-        self.destroy()
-
     def _close(self) -> None:
         try:
             cursor_layer.detach()
+        except Exception:
+            pass
+        try:
+            from . import silver_web
+            silver_web.shutdown(self)
+        except Exception:
+            pass
+        try:
+            from . import cockpit_web
+            cockpit_web.shutdown(self)
         except Exception:
             pass
         if self.worker and self.worker.is_alive():

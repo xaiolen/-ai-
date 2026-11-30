@@ -15,19 +15,52 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 
+def pin_data_dirs():
+    """启动第一件事：把临时目录钉到软件所在盘。
+
+    这里不 import xiaoying.config——万一包坏了，run.py 还得负责把医生拉起来，
+    所以自己算一遍，逻辑与 config.pin_temp_dir 保持一致。
+    """
+    try:
+        tmp = os.environ.get("XIAOYING_TMP", "").strip() or str(ROOT / "runtime" / "tmp")
+        os.makedirs(tmp, exist_ok=True)
+        for key in ("TEMP", "TMP", "TMPDIR"):
+            os.environ[key] = tmp
+        import tempfile
+        tempfile.tempdir = tmp
+        return tmp
+    except Exception:
+        return ""
+
+
+pin_data_dirs()
+
+
 def enable_dpi_awareness():
-    """让 Tk 按真实 DPI 渲染，避免 Windows 位数放大造成的发虚/像素感。"""
+    """让 Tk 按真实 DPI 渲染，避免 Windows 位数放大造成的发虚/像素感。
+
+    优先 per-monitor v2（Win10 1703+），多屏混合缩放时拖动窗口不会糊；
+    老系统退回 System DPI aware。两者都失败就保持 Tk 默认，不影响启动。
+    """
     if sys.platform != "win32":
         return
     try:
         import ctypes
-        try:
-            # 1 = System DPI aware，兼容性最好；Tk 8.6 不支持 per-monitor v2
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:
-            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        return
+    # -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    try:
+        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
     except Exception:
         pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 
 def check_deps():

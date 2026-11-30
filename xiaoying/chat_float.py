@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """小莹悬浮对话框：置顶小窗，发一句话就回答/执行。
 
 主界面和这个窗口共用 `app.handle_chat_text()`，所以：
@@ -97,7 +97,7 @@ class ChatBall(tk.Toplevel):
         else:
             sw = self.winfo_screenwidth()
             sh = self.winfo_screenheight()
-            x, y = self._clamp(max(20, sw - 116), max(80, int(sh * 0.55)))
+            x, y = self._clamp(max(20, sw - 116), max(80, sh - self.SIZE - 96))
         self.geometry(f"{self.SIZE}x{self.SIZE}+{x}+{y}")
 
         self.cv = tk.Canvas(self, width=self.SIZE, height=self.SIZE,
@@ -518,6 +518,7 @@ class ChatBall(tk.Toplevel):
         fx, fy = getattr(self, "_drag_from", (event.x_root, event.y_root))
         if abs(event.x_root - fx) + abs(event.y_root - fy) < 8:
             self._poke()
+            self._open_chat()
             return
         # 真拖动过：纠正越界并记住位置
         try:

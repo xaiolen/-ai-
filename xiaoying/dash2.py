@@ -572,5 +572,12 @@ class WaveAnim:
         except Exception:
             return
         gap = self.gap_fn()
+        # 人在看就给满帧（6ms≈144fps），手离开键鼠 2.5 秒后自己退到 60 帧；
+        # 再碰一下立刻回满，中间不会出现"动画变慢"的错觉。
+        try:
+            from .pace import interval_ms
+            gap = max(gap, interval_ms(7))
+        except Exception:
+            pass
         self.job = self.app.after(max(6, int(gap)), self._tick)
         self.app._dash_anim_job = self.job

@@ -81,6 +81,44 @@ def _blank(v: Any) -> bool:
     return str(v or "").strip() in ("", "--", "-", "—", "－", "n/a", "N/A", "null", "未识别")
 
 
+def _parse_json(raw: Any) -> Any:
+    """从文本里抽取首个花括号平衡的 JSON 对象；解析失败返回 None。
+
+    纯本地兜底，不再依赖 .vision.parse_json。
+    """
+    if isinstance(raw, dict):
+        return raw
+    text = str(raw or "")
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(text[start:i + 1])
+                except Exception:
+                    return None
+    return None
+
+
 def blacklisted_model(model: str) -> bool:
     """模型名是否命中禁用档位（lite / pro）。"""
     return bool(_BAD_MODEL.search(str(model or "")))
@@ -101,39 +139,21 @@ class SelectionBrain:
         self._llm: Any = None
         self._tried = False
         self.used_rows = 0
-        self.last_status = "未初始化"
-        self._init_llm()
+        # 本轮起活链路纯规则化：不再构造本地模型，大脑能力整体关闭，
+        # 语义补缺 / 改版诊断 / 表头映射一律安静退回规则结果。
+        self.last_status = "纯规则模式（模型链路已断）"
 
     # ---------------------------------------------------------- 可用性
     def _init_llm(self) -> None:
+        # 保留空方法以兼容旧调用；不再 import / 构造 vision.LLM。
         self._tried = True
-        if self.model_call:
-            self.last_status = "注入模型"
-            return
-        try:
-            from .vision import LLM
-            self._llm = LLM(self.cfg)
-            if not self._llm.ready:
-                self._llm = None
-                self.last_status = "模型未就绪"
-                return
-            ep = self._llm.endpoint("chat")
-            if blacklisted_model(ep.get("model")):
-                self._llm = None
-                self.last_status = "模型档位命中 lite/pro，已禁用"
-                return
-            self.last_status = "可用"
-        except Exception as e:  # noqa: BLE001
-            self._llm = None
-            self.last_status = f"模型初始化失败：{type(e).__name__}"
+        self._llm = None
+        self.last_status = "纯规则模式（模型链路已断）"
 
     @property
     def available(self) -> bool:
-        if not self.enabled:
-            return False
-        if self.model_call:
-            return True
-        return self._llm is not None
+        # 活链路恒不可用：不接注入模型，也不构造本地 LLM。
+        return False
 
     def _model_name(self) -> str:
         if self.model_call:
@@ -183,10 +203,8 @@ class SelectionBrain:
                 if self.model_call:
                     raw = self.model_call(messages, max_tokens)
                 else:
-                    task = "complex" if (self._llm and self._llm.endpoint("complex").get("model")) else "chat"
-                    raw = self._llm.chat(messages, max_tokens=max_tokens, task=task, plain=False)
-                from .vision import parse_json
-                data = parse_json(raw)
+                    return {}, 0.0, "模型链路已断（纯规则）"
+                data = _parse_json(raw)
                 if not isinstance(data, dict):
                     raise ValueError("顶层不是对象")
                 conf = float(data.get("confidence") or 0.6)

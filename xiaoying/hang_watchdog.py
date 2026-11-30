@@ -60,9 +60,16 @@ def start(interval: float = 1.0, stuck_sec: float = 6.0) -> None:
                 # 主线程停在 Tk 的 mainloop / 事件等待里是**正常空闲**，不是卡死。
                 # 早期版本把“栈签名 6 秒没变”当卡死，结果闲置一会儿就往日志里灌
                 # 一份全线程快照（还自带一个假的“卡死”标题），既误导又占 IO。
-                idle = any((s.filename.endswith(("tkinter/__init__.py", "_tkinter.py"))
-                            and s.name in ("mainloop", "callit", "_tkinter"))
-                           for s in stack[-3:])
+                # 注意：Windows 的 filename 是反斜杠，早先直接 endswith("tkinter/__init__.py")
+                # 永远匹配不上，闲置也照样落一份"疑似卡死"，日志里 166 条全是这么来的。
+                def _idle_frame(s):
+                    fn = str(s.filename).replace("\\", "/")
+                    return (fn.endswith(("tkinter/__init__.py", "tkinter/_tkinter.py",
+                                         "_tkinter.py", "tkinter/commondialog.py"))
+                            and s.name in ("mainloop", "callit", "wait_variable",
+                                           "__call__", "update", "do_one_event"))
+
+                idle = any(_idle_frame(s) for s in stack[-4:])
                 if idle:
                     last_sig = None
                     last_t = time.monotonic()

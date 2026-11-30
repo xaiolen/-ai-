@@ -17,6 +17,43 @@ from typing import Any, Dict
 ROOT = Path(__file__).resolve().parent.parent
 
 
+RUNTIME_DIR = ROOT / "runtime"
+TMP_DIR = RUNTIME_DIR / "tmp"
+
+
+def pin_temp_dir(target: Any = None) -> Path:
+    """把临时目录钉在软件所在盘，避免运行垃圾写进系统盘（C:\\Users\\...\\Temp）。
+
+    优先级：显式入参 > 环境变量 XIAOYING_TMP > <安装目录>\\runtime\\tmp。
+    建不出来或不可写就保持系统默认——绝不因为路径问题把启动拖崩。
+    成功后同步 os.environ 的 TEMP/TMP/TMPDIR，内置浏览器 host、自检医生等
+    子进程直接继承，不需要各自再设一遍。
+    """
+    base = Path(str(target or os.environ.get("XIAOYING_TMP") or "").strip() or TMP_DIR)
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        probe = base / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+    except Exception:
+        return base
+    text = str(base)
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        os.environ[key] = text
+    try:
+        import tempfile
+        tempfile.tempdir = text
+    except Exception:
+        pass
+    return base
+
+
+try:  # 导入即生效：config 几乎被所有模块最先 import
+    TMP_DIR = pin_temp_dir()
+except Exception:
+    pass
+
+
 def _ep(base_url: str, model: str, api_key: str = "local", timeout: int = 180) -> Dict[str, Any]:
     return {
         "base_url": base_url,

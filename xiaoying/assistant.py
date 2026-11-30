@@ -449,6 +449,12 @@ class Assistant:
             system += "\n" + tk_knowledge.knowledge_segment(_market)
         except Exception:
             pass
+        # 电商全链路手册（开店→选品→上架→达人→活动→曝光/转化优化→利润→履约）
+        try:
+            from . import ecom_knowledge
+            system += "\n" + ecom_knowledge.segment(str(text or ""))
+        except Exception:
+            pass
         try:
             ctx_dump = json.dumps(scrub(context or {}), ensure_ascii=False)[:1200]
             if ctx_dump and ctx_dump != "{}":
@@ -572,6 +578,12 @@ class Assistant:
             _know = tk_knowledge.knowledge_segment(_mk)
         except Exception:
             _know = ""
+        try:
+            from . import ecom_knowledge
+            _play = ecom_knowledge.segment(req.user_text, 2200)
+            _know = (_know + "\n\n" + _play) if _play else _know
+        except Exception:
+            pass
         system = (
             "【角色】\n" + ROLE_SEG +
             "\n\n【边界】\n" + BOUNDARY_SEG +

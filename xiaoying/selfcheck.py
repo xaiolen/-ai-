@@ -37,10 +37,26 @@ WEBVIEW_SETUP = [
     ROOT / "runtime" / "webview2" / "MicrosoftEdgeWebView2Setup.exe",
     ROOT / "repair" / "MicrosoftEdgeWebView2Setup.exe",
 ]
+# 缺任何一个，新机器上就是"双击没反应"的死包（v3.24.2 真踩过：漏 18 个根文件，
+# 包体从 38MB 掉到 25.8MB，本机因卸载残留看不出来）。根目录启动件必须逐项盯住。
 REQUIRED_FILES = [
     "run.py",
+    "启动.bat",
+    "安装依赖.bat",
+    "自检修复.bat",
+    "补取运行资源.bat",
+    "启动.sh",
+    "小莹AI-自检修复.exe",
     "doctor.py",
     "selfcheck_run.py",
+    "fetch_assets.py",
+    "run_autopilot.py",
+    "run_gateway.py",
+    "xiaoying_browser_host.py",
+    "xiaoying_splash_host.py",
+    "config.example.json",
+    "requirements.txt",
+    "README.md",
     "xiaoying/app.py",
     "xiaoying/vision.py",
     "xiaoying/assistant.py",
@@ -49,6 +65,12 @@ REQUIRED_FILES = [
     "xiaoying/chat_float.py",
     "xiaoying/playwright_fetch.py",
     "xiaoying/selfcheck.py",
+    "xiaoying/pace.py",
+    "xiaoying/browser.py",
+    "xiaoying/cockpit_host.py",
+    "xiaoying/diag_pack.py",
+    "xiaoying/cockpit_web.py",
+    "docs/cockpit/cockpit.html",
 ]
 
 
@@ -453,6 +475,138 @@ class SelfCheck:
         except Exception as e:
             self._add("disk", "磁盘空间", False, str(e), "检查安装目录所在磁盘")
 
+
+    def check_storage(self) -> None:
+        """数据必须留在软件所在盘：以前临时文件会掉进 C:\\Users\\...\\Temp。"""
+        try:
+            import tempfile
+            from .config import TMP_DIR
+        except Exception as e:
+            self._add("storage", "数据落盘", None, f"判定失败：{e}", "")
+            return
+        tmp = Path(tempfile.gettempdir())
+        root_drv = (self.root.drive or "C:").upper()
+        tmp_drv = (tmp.drive or "C:").upper()
+        sys_drv = (os.environ.get("SystemDrive", "C:") or "C:").upper()
+        try:
+            probe = tmp / "xiaoying_probe.txt"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            writable = True
+        except Exception:
+            writable = False
+        detail = f"临时目录 {tmp}（{tmp_drv}）· 安装在 {root_drv}"
+        if not writable:
+            self._add("storage", "数据落盘", False, detail + " · 不可写",
+                      "给该目录写权限，或设环境变量 XIAOYING_TMP 指到别处再重启")
+        elif tmp_drv != root_drv:
+            self._add("storage", "数据落盘", False, detail + " · 临时目录跑到别的盘了",
+                      f"设环境变量 XIAOYING_TMP={TMP_DIR} 后重启软件")
+        elif sys_drv and root_drv == sys_drv:
+            self._add("storage", "数据落盘", None, detail + " · 软件装在系统盘",
+                      "建议重装到 D 盘等非系统盘，或用 XIAOYING_TMP 把临时目录挪走")
+        else:
+            self._add("storage", "数据落盘", True, detail + " · 没往系统盘写")
+
+    # ---------------------------------------------------------- FastMoss 登录态
+    # 只留"像登录凭证"的名字；uid/sat 太泛（_rdt_uuid 会误判），已剔除
+    _AUTH_HINTS = ("token", "sessionid", "session_id", "jsessionid", "phpsessid",
+                   "auth", "login", "jwt", "sso", "user_id", "member", "remember",
+                   "access_key", "refresh", "satoken", "aspnet")
+    _TRACK_HINTS = ("_ga", "_gid", "_gcl", "_fbp", "_ttp", "_tt", "hm_lvt", "hm_lp",
+                    "yjsu", "rdt_uuid", "amplitude", "fp_visid", "fp_idt", "utm",
+                    "gdpr", "viewport", "_clck", "_clsk", "_uetsid", "csrftoken",
+                    "_csrf", "_xsrf", "_lrbc", "mp_", "ide", "tid")
+
+    def _fm_login_state(self) -> tuple:
+        """读内置浏览器档案里的 FastMoss cookie，判「有凭证 / 只有埋点 / 空」。
+
+        返回 (state, detail)：state 取 True / None / False；只读副本，不碰运行中
+        的文件锁。sqlite 不可用或读不动时退回 None，绝不让自检崩。
+        """
+        prof = self.root / "runtime" / "browser_data"
+        db = prof / "EBWebView" / "Default" / "Network" / "Cookies"
+        if not db.exists():
+            cands = [x for x in prof.rglob("Cookies") if x.stat().st_size] if prof.exists() else []
+            db = cands[0] if cands else None
+        if not db or not db.exists() or not db.stat().st_size:
+            return None, "浏览器档案里还没有 cookie，说明没登录过 FastMoss"
+        try:
+            import shutil
+            import sqlite3
+            import tempfile
+            tmp = Path(tempfile.gettempdir()) / ("ck_probe_%d.db" % db.stat().st_size)
+            shutil.copyfile(db, tmp)
+            con = sqlite3.connect(tmp.as_uri() + "?mode=ro", uri=True)
+            try:
+                rows = con.execute("select name, host_key from cookies "
+                                   "where lower(host_key) like '%fastmoss%'").fetchall()
+            finally:
+                con.close()
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
+        except Exception as e:
+            return None, f"cookie 库读不了（{type(e).__name__}），无法判定登录态"
+        if not rows:
+            return False, "档案里没有 FastMoss 域的 cookie，跑网页选品会停在登录页"
+        names = [str(r[0] or "").lower() for r in rows]
+        # 先按埋点排除，再认凭证：避免 _rdt_uuid 这类统计 cookie 冒充登录态
+        track = [n for n in names if any(h in n for h in self._TRACK_HINTS)]
+        auth = [n for n in names if n not in track
+                and any(h in n for h in self._AUTH_HINTS)]
+        if auth:
+            return True, f"检测到登录凭证（{len(auth)} 条，如 {auth[0]}），网页选品可直接跑"
+        if len(names) == len(track):
+            return False, (f"只有埋点统计 cookie（{len(names)} 条，如 {names[0]}），"
+                           "判定未登录，网页选品会停在登录页")
+        return None, f"cookie {len(names)} 条，认不出登录凭证，建议登录一次确认"
+
+
+    def check_browser(self) -> None:
+        """FastMoss 网页选品依赖的三件事：浏览器活着 / 登录态在不在 / API Key。"""
+        host = self.root / "runtime" / "browser_host.json"
+        state, detail = None, "还没启动过内置浏览器（选品页点「开始选品」会自动拉起）"
+        if host.exists():
+            info = {}
+            try:
+                info = json.loads(host.read_text(encoding="utf-8-sig")) or {}
+            except Exception as e:
+                detail = f"browser_host.json 读不了：{e}"
+            pid = int(info.get("pid") or 0) if isinstance(info, dict) else 0
+            alive = False
+            if pid:
+                try:
+                    os.kill(pid, 0)
+                    alive = True
+                except Exception:
+                    alive = False
+            if isinstance(info, dict) and info:
+                if alive:
+                    state = True
+                    detail = (f"进程 {pid} 在跑 · 端口 {info.get('port')} "
+                              f"· {info.get('status') or 'ready'}")
+                else:
+                    detail = f"上次记录的进程 {pid} 已退出（要用时会自动拉起，正常）"
+        self._add("browser", "内置浏览器", state, detail,
+                  "" if state else "打开「半自动选品」点开始选品即可自动拉起")
+
+        state, detail = self._fm_login_state()
+        self._add("fm_login", "FastMoss 登录态", state, detail,
+                  "" if state else "在内置浏览器里登录一次；登录态存 runtime/browser_data，重装或清档案会丢")
+
+        try:
+            from . import fastmoss_api
+            st = fastmoss_api.status() or {}
+            has = bool(st.get("configured"))
+            self._add("fm_api", "FastMoss API", True if has else None,
+                      "已配置 Key，可直接 API 取数" if has
+                      else "未配置 Key（不影响网页通道，也不消耗额度）",
+                      "" if has else "想用 API 就在积木流程的 FastMoss 指令里填 Key")
+        except Exception as e:
+            self._add("fm_api", "FastMoss API", None, f"状态读取失败：{e}", "")
+
     def _call_patch(self) -> bool:
         patch = next((p for p in PATCH_CANDIDATES if p.exists()), None)
         if not patch:
@@ -468,7 +622,7 @@ class SelfCheck:
     def run(self, log=None) -> Dict[str, Any]:
         if log:
             self.log = log
-        self.log("开始一键自检：配置 / 文件 / 硬件 / Ollama / 模型 / 端口 / 运行库 / 磁盘")
+        self.log("开始一键自检：配置 / 文件 / 硬件 / Ollama / 模型 / 端口 / 运行库 / 磁盘 / 数据落盘 / 浏览器与FastMoss")
         self.check_config()
         self.check_files()
         self.check_hardware()
@@ -478,6 +632,8 @@ class SelfCheck:
         self.check_endpoint()
         self.check_runtime()
         self.check_disk()
+        self.check_storage()
+        self.check_browser()
         errors = [i for i in self.items if i["ok"] is False]
         warnings = [i for i in self.items if i["ok"] is None]
         report = {

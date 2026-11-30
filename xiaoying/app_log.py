@@ -101,3 +101,54 @@ def log_dir() -> Path:
 
 def current_log_path() -> Optional[Path]:
     return _log_path
+
+
+# ── 散落脚本的修剪 ────────────────────────────────────────────────────
+# runtime/logs 里除了本模块（自带 2MB×7 轮转），还散着 hang_watchdog、reveal、
+# ui_boot、glass trace、splash 等十几个"只管追加"的写入点。逐个改造价高且容易漏
+# （实测 stack_hang.log 已堆到 443KB / 9414 行，且 164 条都是旧版误报），
+# 所以统一在启动后台修剪：单文件超限只留尾部，长期不动的老日志直接清掉。
+_ADHOC_LIMIT_KB = 512
+_ADHOC_KEEP_KB = 256
+_ADHOC_KEEP_DAYS = 14
+
+
+def trim_runtime_logs(limit_kb: int = _ADHOC_LIMIT_KB,
+                      keep_kb: int = _ADHOC_KEEP_KB) -> int:
+    """把超限的追加型日志裁成尾部若干 KB，返回处理掉的文件数。只碰 logs 目录。"""
+    n = 0
+    try:
+        if not LOG_DIR.exists():
+            return 0
+        import time as _t
+        now = _t.time()
+        for f in LOG_DIR.glob("*.log"):
+            try:
+                if f.name.startswith("app_"):
+                    continue                      # 这份由 RotatingFileHandler 管
+                st = f.stat()
+                if (now - st.st_mtime > _ADHOC_KEEP_DAYS * 86400
+                        and st.st_size > 4096):
+                    f.unlink()
+                    n += 1
+                    continue
+                if st.st_size <= limit_kb * 1024:
+                    continue
+                with open(f, "rb") as fh:
+                    fh.seek(max(0, st.st_size - keep_kb * 1024))
+                    fh.readline()                 # 丢掉可能被切开的半行
+                    tail = fh.read()
+                head = ("[小莹] 该日志曾超过 %dKB，已截断，只保留末尾约 %dKB（%s）"
+                        % (limit_kb, keep_kb, _t.strftime("%Y-%m-%d %H:%M")) + "\n")
+                tmp = f.with_suffix(f.suffix + ".trim")
+                with open(tmp, "wb") as fh:
+                    fh.write(head.encode("utf-8") + tail)
+                tmp.replace(f)
+                n += 1
+            except Exception:
+                continue
+    except Exception as e:
+        record("warn", "trim_runtime_logs", e)
+    if n:
+        record("info", "trim_runtime_logs", None, "修剪/清理 %d 个日志文件" % n)
+    return n

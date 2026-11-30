@@ -29,8 +29,8 @@ STAR_SOFT = "#FFE9A8"
 HEART = "#FF9DB4"
 DUST = "#D8DEEA"
 
-# 常驻动画降帧：110ms 一帧（约 9fps），呼吸/眨眼仍可见，持续 CPU 占用约减半。
-PET_TICK_MS = 110
+# 常驻动画 33ms 一帧（约 30fps）：呼吸/眨眼顺滑，CPU 仍很低，呼吸/眨眼仍可见，持续 CPU 占用约减半。
+PET_TICK_MS = 33
 
 
 class PetCanvas(tk.Canvas):

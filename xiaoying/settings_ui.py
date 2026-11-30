@@ -482,6 +482,22 @@ class SettingsWindow(tk.Toplevel):
 
 
     # -------------------------------------------------- 小工具
+    def _export_diag(self):
+        """点「导出」：后台生成诊断包，完成后自动用记事本打开。"""
+        try:
+            fn = getattr(self.app, "act_diag_pack", None)
+            if callable(fn):
+                fn()
+                self.hint.configure(text="诊断包生成中，好了会自动打开（runtime\\diag）",
+                                    fg=C["ok"])
+                return
+            from . import diag_pack
+            out = diag_pack.build(open_after=True)
+            self.hint.configure(text="已导出：" + (str(out) if out else "失败"),
+                                fg=C["ok"] if out else C["warn"])
+        except Exception as e:
+            self.hint.configure(text="导出失败：" + str(e)[:60], fg=C["warn"])
+
     def _open_logs(self):
         try:
             import os
@@ -530,6 +546,9 @@ class SettingsWindow(tk.Toplevel):
             control=lambda r: button(r, "运行自检", self.app.act_diagnostics))
         Row(page, "☰", "打开日志目录", "出问题先看这里：runtime\\logs",
             control=lambda r: button(r, "打开", self._open_logs))
+        Row(page, "⛭", "一键导出诊断包", "版本/体检/日志/显卡状态汇成一个文件，可直接转发",
+            control=lambda r: button(r, "导出", self._export_diag))
+
         Row(page, "✎", "一键自检修复", "缺东西时自动补齐（不会动你的数据）",
             control=lambda r: button(r, "修复", self._self_repair))
         sep(page)

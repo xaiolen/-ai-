@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+import os
 import random
 import time
 import tkinter as tk
@@ -72,7 +73,7 @@ class CosmicFlow:
     def __init__(self, canvas: tk.Canvas, *, top: str = "#05020F",
                  bottom: str = "#1A0B35", base: bool = True,
                  stars: int = 54, glows: int = 3, tag: str = "cosmic_flow",
-                 fps: int = 22, auto_resize: bool = True,
+                 fps: int = 90, auto_resize: bool = True,
                  lower: bool = True, seed: int | None = None,
                  defer: bool = True) -> None:
         self.canvas = canvas
@@ -82,7 +83,7 @@ class CosmicFlow:
         self.stars = max(0, int(stars))
         self.glow_count = max(0, int(glows))
         self.tag = tag
-        self.fps = max(8, min(30, int(fps)))
+        self.fps = max(8, min(90, int(fps)))   # 上限 90 帧，pace 再按人在/人走做降档
         self.auto_resize = bool(auto_resize)
         self.lower = bool(lower)
         self._rng = random.Random(seed if seed is not None else int(time.time() * 1000))
@@ -97,6 +98,7 @@ class CosmicFlow:
         self._glow_photos = []
         self._glows = []
         self._stars = []
+        self._last_t = 0.0
         self._last = time.time()
 
         if LIGHT_THEME:
@@ -155,7 +157,12 @@ class CosmicFlow:
     def _schedule(self) -> None:
         if not self._alive:
             return
-        self._job = self.canvas.after(max(20, int(1000 / self.fps)), self._animate)
+        try:
+            from . import pace
+            gap = pace.interval_ms(1000.0 / self.fps)
+        except Exception:
+            gap = max(11, int(1000 / self.fps))
+        self._job = self.canvas.after(gap, self._animate)
 
     # -------------------------------------------------------------- paint
     def _rebuild(self) -> None:
@@ -275,8 +282,22 @@ class CosmicFlow:
                 return
         except Exception:
             pass
+        # 最小化/被遮住就别画了：以前这类状态照样每帧移动几十个图元
+        try:
+            if self.canvas.winfo_toplevel().state() == "iconic":
+                self._schedule()
+                return
+        except Exception:
+            pass
 
-        self._phase += 0.018
+        # 帧时间：位移按真实 dt 换算（原来"每帧固定位移"是按 22 帧调的，
+        # 直接提到 90 帧会让星星快 4 倍）。_t0 同时用于统计本帧绘制成本。
+        _t0 = time.monotonic()
+        dt = min(0.06, _t0 - self._last_t) if self._last_t else 0.045
+        self._last_t = _t0
+        k = dt * 22.0
+
+        self._phase += 0.396 * dt
         self._tick += 1
         w, h = max(2, self._w), max(2, self._h)
         for g in self._glows:
@@ -288,8 +309,8 @@ class CosmicFlow:
                 pass
         for s in self._stars:
             try:
-                s["x"] += s["vx"]
-                s["y"] += s["vy"]
+                s["x"] += s["vx"] * k
+                s["y"] += s["vy"] * k
                 if s["y"] < -3:
                     s["y"] = h + 2
                     s["x"] = self._rng.uniform(0, w)
@@ -313,6 +334,20 @@ class CosmicFlow:
                     self.canvas.itemconfigure(s["id"], fill="#%02x%02x%02x" % mixed)
                 except Exception:
                     pass
+        fp = os.environ.get("XIAOYING_FPS_LOG")
+        if fp:
+            self._fc = getattr(self, "_fc", 0) + 1
+            if not getattr(self, "_fst", 0.0):
+                self._fst = _t0
+            elif _t0 - self._fst >= 1.0:
+                try:
+                    with open(fp, "a", encoding="utf-8") as f:
+                        f.write("%.1f fps\n" % (self._fc / (_t0 - self._fst)))
+                except Exception:
+                    pass
+                self._fc = 0
+                self._fst = _t0
+
         self._schedule()
 
 
