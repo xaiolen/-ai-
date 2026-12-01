@@ -938,6 +938,18 @@ def restore_database(backup_path: str) -> None:
     src = Path(str(backup_path))
     if not src.exists():
         raise FileNotFoundError(f"备份文件不存在：{src}")
+    # 覆盖前先确认备份本身是完好可读的 SQLite：文件损坏 / 被截断 / 非 db 时
+    # 直接拒绝恢复，避免把坏文件拷到主库顶替掉现有数据（安全网备份也不会白做）。
+    try:
+        chk = sqlite3.connect(str(src))
+        try:
+            row = chk.execute("PRAGMA quick_check").fetchone()
+        finally:
+            chk.close()
+        if not row or str(row[0]).strip().lower() != "ok":
+            raise RuntimeError(f"备份完整性检查未通过：{row[0] if row else '空结果'}")
+    except sqlite3.Error as e:
+        raise RuntimeError(f"备份文件不是可用的数据库，已拒绝覆盖当前库：{e}") from e
     # 恢复前先把当前库留一份自动备份，覆盖出错还能回滚。
     try:
         backup_database(time.strftime("%Y%m%d_%H%M%S_before_restore"))

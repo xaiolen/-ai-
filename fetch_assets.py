@@ -51,7 +51,7 @@ def cmd_fetch(only: str) -> int:
             sys.stdout.write(f"\r{ev['msg']:<48} {pct:5.1f}%  {remote_assets.human_size(ev['done'])}/{remote_assets.human_size(ev['total'])}")
             sys.stdout.flush()
 
-    res = remote_assets.ensure(_cfg(), only=ids, progress=progress)
+    res = remote_assets.ensure(_cfg(), only=ids, progress=progress, auto=False)
     print()
     print("完成:", res.get("ok") or "无")
     if res.get("failed"):
@@ -110,7 +110,7 @@ def cmd_gui() -> int:
         def progress(ev):
             q.put(("progress", ev))
         try:
-            res = remote_assets.ensure(cfg, only=ids, progress=progress, cancel=cancel)
+            res = remote_assets.ensure(cfg, only=ids, progress=progress, cancel=cancel, auto=False)
             q.put(("result", res))
         except Exception:
             q.put(("error", traceback.format_exc()))

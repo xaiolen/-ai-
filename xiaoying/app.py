@@ -476,6 +476,21 @@ class App(tk.Tk):
                     wb.worker.join(timeout=15)
         except Exception:
             pass
+        # 优雅释放 WebView2 宿主（驾驶舱/银白两套）与帧钟，再走兜底杀树，
+        # 避免点叉后 msedgewebview2 子进程或动画 after 链残留。
+        try:
+            wb = getattr(self, "_workbench", None)
+            if wb is not None:
+                from . import cockpit_web, silver_web
+                cockpit_web.shutdown(wb)
+                silver_web.shutdown(wb)
+        except Exception:
+            pass
+        try:
+            from .frame_clock import shutdown_all
+            shutdown_all()
+        except Exception:
+            pass
         try:
             self._instance_lock.release()
         except Exception:

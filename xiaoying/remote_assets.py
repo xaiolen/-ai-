@@ -308,8 +308,18 @@ def is_installed(pkg: Dict[str, Any], state: Dict[str, Any]) -> bool:
     return False
 
 
-def missing_packages(cfg: Dict[str, Any] | None = None) -> List[Dict[str, Any]]:
-    if not _cfg(cfg)["enabled"]:
+def missing_packages(cfg: Dict[str, Any] | None = None,
+                     auto: bool = True) -> List[Dict[str, Any]]:
+    """返回尚未就绪的资源包。
+
+    ``auto=True`` 用于启动自动体检/后台补齐：此时尊重 ``auto_fetch`` 开关，
+    关掉就不自动拉包；``auto=False`` 用于用户手动点「补取运行资源」，
+    即便 ``auto_fetch=False`` 也允许按需下载。
+    """
+    c = _cfg(cfg)
+    if not c["enabled"]:
+        return []
+    if auto and not c["auto_fetch"]:
         return []
     man = load_manifest(cfg)
     state = load_state()
@@ -794,11 +804,16 @@ def fetch_package(pkg: Dict[str, Any], cfg: Dict[str, Any] | None = None,
 def ensure(cfg: Dict[str, Any] | None = None,
            only: List[str] | None = None,
            progress: Callable[[Dict[str, Any]], None] | None = None,
-           cancel: threading.Event | None = None) -> Dict[str, Any]:
-    """补齐缺的包；only 可限定只装某几个 id。"""
+           cancel: threading.Event | None = None,
+           auto: bool = True) -> Dict[str, Any]:
+    """补齐缺的包；only 可限定只装某几个 id。
+
+    ``auto`` 透传给 :func:`missing_packages`：手动补取传 ``auto=False``，
+    不受 ``auto_fetch`` 开关限制。
+    """
     result: Dict[str, Any] = {"ok": [], "failed": []}
     try:
-        todo = missing_packages(cfg)
+        todo = missing_packages(cfg, auto=auto)
     except Exception as e:
         result["error"] = f"清单不可用：{e}"
         return result

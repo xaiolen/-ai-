@@ -28,7 +28,8 @@ from .selection_brain import SelectionBrain
 from .selection_data import (
     PLATFORMS, FEIGUA_SUB_RANK_PATHS,
     ai_judge, estimate_profit, image_path,
-    list_row, normalize_row, num, parse_ad_text, parse_detail_text, pct, validate_row,
+    list_row, normalize_profit_cfg, normalize_row, num, parse_ad_text,
+    parse_detail_text, pct, validate_row,
 )
 
 FASTMOSS_BASE = "https://www.fastmoss.com"
@@ -664,7 +665,11 @@ class SelectionPipeline:
         return round(self._parse_pct(raw), 2)
 
     def _resolve_profit_cfg(self) -> Dict[str, Any]:
-        """成本假设：全局 config profit 段兜底，本次 cfg 显式覆盖。"""
+        """成本假设：全局 config profit 段兜底，本次 cfg 显式覆盖，再统一规整口径。
+
+        走 normalize_profit_cfg：比率 clamp 到 0..1、固定费用 ≥0、阈值归一；
+        避免手改 config 把率写成 >1 的百分数或负数，直接进估算利润算出失真结果。
+        """
         base: Dict[str, Any] = {}
         try:
             from .config import load_config
@@ -674,7 +679,10 @@ class SelectionPipeline:
         extra = self.cfg.get("profit")
         if isinstance(extra, dict):
             base.update(extra)
-        return base
+        try:
+            return normalize_profit_cfg(base)
+        except Exception:
+            return base
 
     def _resolve_min_margin(self) -> float:
         """估算净利率下限，统一返回小数（0.18=18%）；0/未设表示不按净利率过滤。"""

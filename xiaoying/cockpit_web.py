@@ -22,7 +22,6 @@ _OPEN_MAP = {
     "open:selection": "show_selection",
     "open:products": "show_products",
     "open:profit": "show_profit",
-    "open:traffic": "show_traffic",
 }
 
 # 业务静态页 → 相对 docs 根的入口文件；home 回驾驶舱。
@@ -50,6 +49,14 @@ def _notify(ui, text: str) -> None:
         pass
     try:
         import tkinter as tk
+        # 同一窗口上重复报错时先清掉旧提示，避免多条浮层叠在一起挡界面。
+        old = getattr(ui, "_xy_notify_win", None)
+        if old is not None:
+            try:
+                if old.winfo_exists():
+                    old.destroy()
+            except Exception:
+                pass
         tip = tk.Toplevel(ui)
         tip.title("驾驶舱提示")
         tip.overrideredirect(True)
@@ -58,9 +65,19 @@ def _notify(ui, text: str) -> None:
         tk.Label(tip, text=text, bg="#141c22", fg="#d9e6e6", justify="left",
                  font=("Microsoft YaHei UI", 9), padx=16, pady=12).pack()
         tip.geometry(f"+{ui.winfo_rootx() + 40}+{ui.winfo_rooty() + 90}")
-        tip.after(6000, tip.destroy)
+        ui._xy_notify_win = tip
+        tip.after(6000, lambda: _destroy_notify(ui, tip))
     except Exception:
         pass
+
+
+def _destroy_notify(ui, tip) -> None:
+    try:
+        tip.destroy()
+    except Exception:
+        pass
+    if getattr(ui, "_xy_notify_win", None) is tip:
+        ui._xy_notify_win = None
 
 
 def disabled() -> bool:
@@ -71,7 +88,7 @@ def _create(ui):
     docs = _DOCS
     if not (docs / "cockpit" / "cockpit.html").exists():
         return None
-    log_path = _APP_DIR / "logs" / "cockpit_web.log"
+    log_path = _APP_DIR / "runtime" / "logs" / "cockpit_web.log"
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
     except Exception:

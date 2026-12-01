@@ -666,6 +666,8 @@ class CockpitHost:
                     _USER32.SetWindowPos(self._form_hwnd, 0, x, y, max(80, w), max(60, h), 0x0004)
 
                 elif kind == "nav":
+                    # 导航到新页后旧心跳计时作废，避免跨页残留时间戳在新页首跳前被误判假死
+                    self._last_hb = time.time()
                     core.Navigate(payload)
                 elif kind == "js":
                     core.ExecuteScriptAsync(payload)
