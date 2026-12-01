@@ -2,7 +2,7 @@
 """小莹工作台：一个主页 + 一个半自动选品页。
 
 不是两个全屏指挥台：
-- 主页两个入口：小莹 RPA 工具 / 小莹半自动选品；
+- 主页入口：半自动选品 / 商品库 / 利润测算 / 内置浏览器；
 - 选品页同一窗口内三个平台按钮：FastMoss / 郑和数据 / 飞瓜数据；
 - 点平台按钮只切换该平台的榜单、国家、一级类目，不另开窗口。
 """
@@ -37,7 +37,6 @@ from .browser import browser
 from .config import load_config
 from .cosmic_ui import CosmicFlow, LIGHT_THEME
 from .profit_ui import ProfitPage
-from .traffic_ui import TrafficPage
 from .selection_pipeline import SelectionPipeline
 
 
@@ -435,7 +434,7 @@ class Workbench(tk.Toplevel):
         self.bind("<Control-Return>", self._shortcut_start)
         self.bind("<Control-p>", self._shortcut_pause)
         self.bind("<Control-Shift-S>", self._shortcut_stop)
-        # 快捷键直达商品库（流量分析入口已摘除）
+        # 快捷键直达商品库
         self.bind("<Control-Key-5>", lambda _e: self.show_products())
         # Ctrl+Alt+M：手动演示一次屏幕光标散开 → 收拢
         self.bind("<Control-Alt-m>", lambda _e: self._cursor_demo())
@@ -1448,7 +1447,7 @@ class Workbench(tk.Toplevel):
                 pass
         self._dash_anim_job = None
 
-        # v5 银白工作台：本地单文件网页，承载工作台/选品/商品库/利润/流量/流程六屏
+        # v5 银白工作台：本地单文件网页（已停用，仅保留兜底分支）
         try:
             from . import silver_web
             if silver_web.enabled():
@@ -2832,10 +2831,6 @@ class Workbench(tk.Toplevel):
             for dx, dy in ((5, 11), (9, 11), (13, 11), (5, 15), (9, 15), (13, 15)):
                 c.create_oval(x + dx - 1, y + dy - 1, x + dx + 1, y + dy + 1,
                               outline=color, width=1)
-        elif kind == "traffic":
-            c.create_line(x + 2, y + 16, x + 7, y + 11, x + 11, y + 13, x + 16, y + 4,
-                          fill=color, width=1)
-            c.create_oval(x + 14, y + 2, x + 16, y + 4, outline=color, width=1)
         elif kind in ("direct", "chat"):
             c.create_oval(x + 2, y + 2, x + 16, y + 14, outline=color, width=1)
             c.create_line(x + 6, y + 14, x + 4, y + 18, x + 10, y + 14,
@@ -3086,10 +3081,6 @@ class Workbench(tk.Toplevel):
             self._open_web_page("profit")
             return
         self._open_workbench("profit")
-
-    def show_traffic(self) -> None:
-        """打开商品流量分析页。"""
-        self._open_workbench("traffic")
 
     def show_products(self) -> None:
         """打开商品库浏览页：只读展示本机已采集的全量商品。"""
@@ -3994,9 +3985,6 @@ class Workbench(tk.Toplevel):
             if kind == "profit":
                 self.profit_page = ProfitPage(self.profit_view, on_back=self.show_selection)
                 self.profit_page.pack(fill="both", expand=True)
-            elif kind == "traffic":
-                self.traffic_page = TrafficPage(self.traffic_view, on_back=self.show_selection)
-                self.traffic_page.pack(fill="both", expand=True)
             elif kind == "products":
                 self._build_products(self.products_view)
         except Exception as exc:
@@ -4041,13 +4029,11 @@ class Workbench(tk.Toplevel):
         try:
             if kind == "profit" and self.profit_page is not None:
                 self.profit_page.on_show()
-            elif kind == "traffic" and self.traffic_page is not None:
-                self.traffic_page.on_show()
             elif kind == "products" and "products" in self._built_pages:
                 self._refresh_products()
         except Exception as exc:
             app_log.warn("切页预载(%s)" % kind, exc)
-        name = {"profit": "profit_view", "traffic": "traffic_view",
+        name = {"profit": "profit_view",
                 "products": "products_view"}.get(kind, "selection_view")
         # 先刷左侧导航的高亮，再翻页：两处同时变，不会出现“页面换了但高亮还留在上一项”
         self._set_rail_active(kind)
@@ -4100,12 +4086,10 @@ class Workbench(tk.Toplevel):
         # 三个子页面【懒建】：先只搭空壳，页面内容等真正切过去（或空闲时）再建。
         # 原来四页一起建，首开要等几秒且中途整窗不响应——这是“打开就卡”的主因。
         self.profit_view = tk.Frame(self.selection_content, bg=C["bg"])
-        self.traffic_view = tk.Frame(self.selection_content, bg=C["bg"])
         self.products_view = tk.Frame(self.selection_content, bg=C["bg"])
         self.profit_page = None
-        self.traffic_page = None
         self._built_pages: set = set()
-        for _view in (self.selection_view, self.profit_view, self.traffic_view, self.products_view):
+        for _view in (self.selection_view, self.profit_view, self.products_view):
             _view.grid(row=0, column=0, sticky="nsew")
         self.selection_view.tkraise()
         self._set_rail_active("selection")
@@ -7306,11 +7290,7 @@ class Workbench(tk.Toplevel):
             except Exception:
                 pass
         try:
-            if hasattr(self.app, "show_main"):
-                self.app.show_main()
-            else:
-                self.app.deiconify()
-                self.app.lift()
+            self.app.destroy()
         except Exception:
             pass
         self._remember_geometry()

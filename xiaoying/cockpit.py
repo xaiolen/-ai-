@@ -1,9 +1,9 @@
-﻿# -*- coding: utf-8 -*-
-"""电商实时数据驾驶舱（v3）：5 页 / 双平台 / 玻璃深色大屏。
+# -*- coding: utf-8 -*-
+"""电商实时数据驾驶舱（v3）：4 页 / 双平台 / 玻璃深色大屏。
 
 对应参考规格
 - 1920x1080 虚拟画布，等比缩放贴合窗口；12 列栅格，卡片按列区间定位；
-- 5 页：总览 / 商品 / 流量 / 转化 / 优化，顶栏胶囊切换；
+- 4 页：总览 / 商品 / 转化 / 优化，顶栏胶囊切换；
 - 平台：跨境（二级 TK / TEMU / ZONO）+ 国内抖音；
 - 所有数字来自 PROFILE + 派生公式，改一处全局自洽；
 - 整页烘成一张位图并缓存：切页=换图，144Hz 下不掉帧。
@@ -197,7 +197,7 @@ PROFILES = {
     },
 }
 
-PAGE_KEYS = ("总览", "商品", "流量", "转化", "优化")
+PAGE_KEYS = ("总览", "商品", "转化", "优化")
 
 
 def stats(p):
@@ -1400,122 +1400,6 @@ def _card_stock(pen, b, p, st):
           [((255, 160, 160), (255, 107, 107))])
 
 
-# ---------------------------------------------------------------- 页：流量
-def page_traffic(pen, x0, y0, w, h, p, st, state):
-    cols = grid_cols(x0, w)
-    rows = row_heights(y0, h, [112, None, None])
-    kpis = (("曝光量", "EXPOSURE", num_cn(p["exposure"], 0), "PV", C_CY, "7.4%"),
-            ("访客数", "VISITORS", num_cn(st["visitors"], 0), "UV", C_CY, "5.8%"),
-            ("点击率", "CTR", "%.1f" % (p["ctr"] * 100), "%", C_CY, "0.6pt"),
-            ("人均停留", "AVG DWELL", "%.1f" % (48 + p["ctr"] * 100), "秒", C_AM, "3.2%"),
-            ("新增粉丝", "NEW FOLLOWERS", num_cn(st["orders"] * 0.34, 0), "人", C_AM, "12.1%"))
-    for i in range(5):
-        starts = (1, 3, 5, 7, 10)
-        ends = (3, 5, 7, 10, 13)
-        cx1, cx2 = col_span(cols, starts[i], ends[i])
-        label, en, val, unit, acc, delta = kpis[i]
-        kpi_card(pen, (cx1, rows[0][0], cx2, rows[0][1]), label, en, val, unit, "",
-                 delta, True, [0.45, 0.5, 0.55, 0.52, 0.6, 0.66, 0.64, 0.72], acc)
-
-    y1, y2 = rows[1]
-    a1, a2 = col_span(cols, 1, 7)
-    _card_ch_ctr(pen, (a1, y1, a2, y2), p, st)
-    b1, b2 = col_span(cols, 7, 11)
-    _card_hour_traffic(pen, (b1, y1, b2, y2), p, st)
-    c1, c2 = col_span(cols, 11, 13)
-    _card_donut_src(pen, (c1, y1, c2, y2), p, st)
-
-    y1, y2 = rows[2]
-    d1, d2 = col_span(cols, 1, 7)
-    _card_keywords(pen, (d1, y1, d2, y2), p, st)
-    e1, e2 = col_span(cols, 7, 13)
-    _card_scene(pen, (e1, y1, e2, y2), p, st)
-    return []
-
-
-def _card_ch_ctr(pen, b, p, st):
-    x1, y1, x2, y2 = b
-    pen.card(b)
-    pen.card_hd(b, "渠道曝光 × 点击率", "CHANNEL EXPOSURE × CTR", x1, C_CY)
-    rows = []
-    for i, (name, share) in enumerate(p["channels"]):
-        ctr = p["ctr"] * (1.4 - i * 0.13)
-        rows.append((name, share, "%s · CTR %.1f%%" % (num_cn(p["exposure"] * share, 0), ctr * 100)))
-    hbars(pen, (x1 + 16, y1 + 58, x2 - 16, y2 - 14), rows, 0.42,
-          [((95, 240, 226), (34, 150, 238))])
-
-
-def _card_hour_traffic(pen, b, p, st):
-    x1, y1, x2, y2 = b
-    pen.card(b)
-    pen.card_hd(b, "分时流量与转化率", "HOURLY TRAFFIC × CVR", x1, C_AM)
-    pl = (x1 + 40, y1 + 62, x2 - 40, y2 - 40)
-    vals = [v / max(p["buckets"]) for v in p["buckets"]]
-    n = len(vals)
-    slot = (pl[2] - pl[0]) / n
-    bw = slot * 0.44
-    for i, v in enumerate(vals):
-        hgt = (pl[3] - pl[1]) * v
-        cx = pl[0] + slot * (i + 0.5)
-        grad_bar(pen, (cx - bw / 2, pl[3] - hgt, cx + bw / 2, pl[3]),
-                 (95, 240, 226), (34, 150, 238), 3)
-        if i % 2 == 0:
-            pen.text(cx, pl[3] + 6, "%02d" % (i * 2), 8.5, (226, 242, 242, 100), False, "ma")
-    pts = [(pl[0] + slot * (i + 0.5), pl[3] - (pl[3] - pl[1]) * (0.30 + 0.45 * v))
-           for i, v in enumerate(vals)]
-    pen.d.line([(pen.X(a), pen.Y(c)) for a, c in pts], fill=C_AM, width=pen.px(1.8), joint="curve")
-
-
-def _card_donut_src(pen, b, p, st):
-    x1, y1, x2, y2 = b
-    pen.card(b)
-    pen.card_hd(b, "流量来源结构", "TRAFFIC SOURCE", x1, C_CY)
-    cx = (x1 + x2) / 2
-    cy = y1 + (y2 - y1) * 0.40
-    r = min((x2 - x1) * 0.26, (y2 - y1) * 0.24)
-    donut(pen, cx, cy, r * 0.40, r, p["channels"][:5], [C_CY, C_AM, C_BL, C_GR, C_RD])
-    legend_h(pen, cx, y2 - 20, [c[0] for c in p["channels"][:3]], [C_CY, C_AM, C_BL], 10)
-
-
-def _card_keywords(pen, b, p, st):
-    x1, y1, x2, y2 = b
-    pen.card(b)
-    pen.card_hd(b, "搜索关键词 Top10", "SEARCH KEYWORDS", x1, C_CY,
-                [("自然搜索占比 33%", C_CY)])
-    rows = []
-    for i, (kw, vol, ctr) in enumerate(p["keywords"]):
-        rows.append(("%02d. %s" % (i + 1, kw), vol / 512000.0,
-                     "%s · CTR %.1f%%" % (num_cn(vol, 0), ctr * 100)))
-    hbars(pen, (x1 + 16, y1 + 56, x2 - 16, y2 - 12), rows, 1.05,
-          [((95, 240, 226), (34, 150, 238))])
-
-
-def _card_scene(pen, b, p, st):
-    x1, y1, x2, y2 = b
-    pen.card(b)
-    pen.card_hd(b, "三大场景流量质量对比", "SCENE QUALITY", x1, C_AM)
-    scenes = (("推荐流", 0.72, 0.44, 0.31), ("搜索", 0.58, 0.62, 0.48), ("直播间", 0.41, 0.78, 0.52))
-    labels = ("曝光占比", "点击率", "转化率")
-    pl = (x1 + 46, y1 + 58, x2 - 24, y2 - 54)
-    group = (pl[2] - pl[0]) / 3
-    for i, (name, a, b2, c) in enumerate(scenes):
-        gx = pl[0] + group * i
-        for j, v in enumerate((a, b2, c)):
-            bw = group * 0.19
-            hgt = (pl[3] - pl[1]) * v
-            cx = gx + group * (0.14 + j * 0.26)
-            grad_bar(pen, (cx, pl[3] - hgt, cx + bw, pl[3]),
-                     [(95, 240, 226), (58, 196, 232), (255, 200, 130)][j],
-                     (34, 150, 238), 3)
-            pen.text(cx + bw / 2, pl[3] - hgt - 13, "%.0f%%" % (v * 100), 8.5,
-                     (226, 242, 242, 150), False, "ma")
-        pen.text(gx + group / 2, pl[3] + 6, name, 9.5, (226, 242, 242, 140), False, "ma")
-    for j, lb in enumerate(labels):
-        pen.dot(x1 + 18 + j * 62, y2 - 14, 3,
-                [(95, 240, 226), (58, 196, 232), (255, 200, 130)][j])
-        pen.text(x1 + 24 + j * 62, y2 - 22, lb, 9, (226, 242, 242, 130))
-
-
 # ---------------------------------------------------------------- 页：转化
 def page_conv(pen, x0, y0, w, h, p, st, state):
     cols = grid_cols(x0, w)
@@ -1815,7 +1699,7 @@ def render(w, h, state):
 
     page_y = PAD + TOP_H + GAP
     page_h = 1080 - page_y - PAD
-    fn = {"总览": page_overview, "商品": page_goods, "流量": page_traffic,
+    fn = {"总览": page_overview, "商品": page_goods,
           "转化": page_conv, "优化": page_opt}.get(state.get("page"), page_overview)
     extra = fn(pen, PAD, page_y, 1920 - PAD * 2, page_h, p, st, state) or []
     for hb in extra:

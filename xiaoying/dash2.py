@@ -409,8 +409,7 @@ def draw(app, w, h):
     date_text = time.strftime("%Y-%m-%d", now) + " · 星期" + "一二三四五六日"[now.tm_wday]
 
     navs = [("sel", "半自动选品", "home"), ("prod", "商品库", "grid"),
-            ("profit", "利润测算", "chart"), ("traffic", "流量分析", "path"),
-            ("rpa", "积木流程", "flow"), ("set", "设置", "gear")]
+            ("profit", "利润测算", "chart"), ("set", "设置", "gear")]
 
     key = (w, h, plat, d.get("updated"), d.get("sample"), d.get("total"), d.get("today"),
            round(float(d.get("sales7") or 0), 1), round(float(d.get("gmv7") or 0), 1),
@@ -437,8 +436,8 @@ def draw(app, w, h):
     inner_y2 = h - m - 66
     by1, by2 = inner_y2 + 8, h - m - 12
     nav_w = (inner_x2 - inner_x1 - 220) / len(navs)
-    fns = (app.show_selection, app.show_products, app.show_profit, app.show_traffic,
-           app._to_rpa, lambda: _open_settings(app))
+    fns = (app.show_selection, app.show_products, app.show_profit,
+           lambda: _open_settings(app))
     for i, fn in enumerate(fns):
         x1 = inner_x1 + nav_w * i
         hits.append((x1, by1, x1 + nav_w, by2, fn))

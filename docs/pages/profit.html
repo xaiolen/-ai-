@@ -176,8 +176,6 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品</button>
       <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库</button>
       <button data-pg="profit" class="on"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算</button>
-      <button data-pg="traffic" style="pointer-events:none;opacity:.45"><svg viewBox="0 0 24 24"><path d="M4 17l5-6 4 3 6-8"/></svg>流量分析</button>
-      <button data-pg="flow" style="pointer-events:none;opacity:.45"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="6" height="6" rx="1.5"/><rect x="14" y="13" width="6" height="6" rx="1.5"/><path d="M10 8h4a2 2 0 0 1 2 2v3"/></svg>积木流程</button>
     </nav>
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
@@ -560,7 +558,7 @@ function renderProfit(){
   el('pl-table').innerHTML = h;
   bindProfitInputs();
 }
-/* 流量 / 工作台图表 */
+/* 工作台图表 */
 function days(n){
   var out = [], d = new Date();
   for(var i=n-1;i>=0;i--){ var t = new Date(d.getTime()-i*86400000); out.push((t.getMonth()+1)+'/'+t.getDate()); }

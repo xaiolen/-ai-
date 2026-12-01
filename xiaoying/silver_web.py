@@ -1,7 +1,7 @@
 """银白工作台（docs/workbench/silver.html）的 WebView2 承载层。
 
 和 cockpit_web.py 同一套宿主，只是换了 vhost / 入口页：
-- 就绪后把本机真实数据灌给页面：window.XY.setData({stats, library, profit, traffic})
+- 就绪后把本机真实数据灌给页面：window.XY.setData({stats, library, profit})
 - 页面里点「开始选品 / 连接后台 / 运行流程」→ postMessage('open:xxx')
   → 转调 ui 上原有的 Tk 业务页，真活儿仍在旧页面里跑。
 - 环境变量 XIAOYING_NO_SILVER=1 可退回深色驾驶舱。
@@ -28,7 +28,6 @@ _OPEN_MAP = {
     "open:selection": "show_selection",
     "open:products": "show_products",
     "open:profit": "show_profit",
-    "open:traffic": "show_traffic",
 }
 
 # 自带主页：浏览器标签新建后的落地页（本地，零外网）
@@ -112,60 +111,6 @@ def _lib_item(platform: str, payload: dict, first_seen: str, last_seen: str) -> 
     }
 
 
-def _traffic() -> dict:
-    """流量页指标：本机商品库 + 观测历史能算出来的才是真的，算不出的给 None。"""
-    out = {"ctr": None, "uv": None, "sales": None, "gmv": None, "cvr": None,
-           "series": [], "note": "", "opts": []}
-    if not _DB.exists():
-        out["note"] = "本机还没有商品库，先跑一轮选品"
-        return out
-    rows = []
-    try:
-        conn = sqlite3.connect(str(_DB), timeout=8)
-        conn.row_factory = sqlite3.Row
-        cur = conn.execute(
-            "SELECT observed_at, gmv7, sales7 FROM observations ORDER BY observed_at")
-        rows = [dict(r) for r in cur]
-        conn.close()
-    except Exception:
-        rows = []
-
-    if not rows:
-        out["note"] = "还没有采集观测记录，跑一轮选品后这里会自动出数"
-        return out
-
-    sales = sum(int(_num(r.get("sales7"))) for r in rows)
-    gmv = sum(_num(r.get("gmv7")) for r in rows)
-    days, by_day = set(), {}
-    for r in rows:
-        day = str(r.get("observed_at") or "")[:10]
-        if not day:
-            continue
-        days.add(day)
-        by_day[day] = by_day.get(day, 0.0) + _num(r.get("gmv7"))
-    if len(days) >= 2:
-        out["series"] = [round(by_day[d], 2) for d in sorted(by_day)]
-
-    out["sales"] = sales
-    out["gmv"] = gmv
-    if gmv and sales and len(days) >= 1:
-        # 客单价 = GMV / 销量，只用来给一条口径提示，不当转化率
-        aov = gmv / sales if sales else 0
-        out["note"] = ("FastMoss 观测 · {0} 个时点 / {1} 天 · 近 7 天 GMV RM{2:,.0f}、销量 {3:,} 件"
-                       .format(len(rows), len(days), gmv, sales))
-        head = "本机近 7 天 GMV 合计 RM{:,.0f}，销量 {:,.0f} 件。".format(gmv, sales)
-        if aov:
-            head = ("本机近 7 天 GMV 合计 RM{:,.0f}，销量 {:,.0f} 件，客单价约 RM{:.2f}。"
-                    .format(gmv, sales, aov))
-        out["opts"] = [
-            head,
-            "CTR / UV / 转化率需要 TK 卖家后台登录后才有，本机商品库给不出来，这里留空不编造。",
-        ]
-    else:
-        out["note"] = "观测记录里缺 GMV / 销量，跑一轮完整选品后再看"
-    return out
-
-
 def _profit() -> dict:
     """利润页口径：读 config.json 的 profit 段，映射到页面输入框的 key。"""
     if not _CONFIG.exists():
@@ -204,9 +149,7 @@ def _home(library_count: int) -> dict:
     run_cn = {"ok": "完成", "done": "完成", "failed": "失败",
               "stopped": "已停止", "running": "运行中"}
     out = {"obs": 0, "prod": 0, "lastObs": "", "run": "未跑过", "runD": "—",
-           "libTitle": "商品库 · 共 %d 个商品 · 本机实时" % library_count,
-           "trafficSub": ("从本机商品库与 FastMoss 观测记录聚合；"
-                          "点击率 / 访客数 / 转化率要卖家后台登录后才有，没有就留空，不编造。")}
+           "libTitle": "商品库 · 共 %d 个商品 · 本机实时" % library_count}
     if not _DB.exists():
         return out
     try:
@@ -261,7 +204,6 @@ def collect() -> dict:
         "home": _home(len(library)),
         "library": library,
         "profit": _profit(),
-        "traffic": _traffic(),
     }
 
 

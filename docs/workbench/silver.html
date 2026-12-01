@@ -228,74 +228,6 @@ table.tbl{width:100%; border-collapse:collapse; font-size:12px; min-width:980px}
 .p-row .pn{display:flex; gap:6px; align-items:center}
 .p-row .pn .field{width:100%; text-align:right}
 .p-row .pd{font-size:11px; color:var(--ink-3)}
-/* SECTION: traffic */
-.t-stats{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:14px}
-.chart-box{padding:16px; position:relative}
-.chart-box svg{width:100%; height:220px; display:block}
-#chartEmpty{position:absolute; left:0; right:0; top:96px; padding:0; background:transparent}
-#chartEmpty .hint{display:inline-block; padding:7px 14px; border-radius:var(--r-pill); background:rgba(255,255,255,.92); box-shadow:0 1px 3px rgba(23,28,36,.05)}
-.chart-x{display:flex; justify-content:space-between; font-size:10.5px; color:var(--ink-3); padding:6px 4px 0}
-.opt-list{display:flex; flex-direction:column; gap:10px}
-.opt-item{display:flex; gap:10px; padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--panel-2); font-size:12px; color:var(--ink-2); animation:rise .4s var(--ease) backwards}
-.opt-item i{flex:none; width:6px; height:6px; border-radius:50%; background:var(--metal-deep); margin-top:6px}
-/* SECTION: flow */
-.flow-grid{display:grid; grid-template-columns:250px minmax(0,1fr) 300px; gap:12px; align-items:start}
-.cmd-panel{max-height:560px; display:flex; flex-direction:column}
-.cmd-search{padding:12px 12px 8px}
-.cmd-search .field{width:100%}
-.cmd-quick{display:flex; gap:6px; padding:0 12px 10px}
-.cmd-list{overflow-y:auto; padding:0 6px 10px}
-.cmd-cat{width:100%; display:flex; align-items:center; justify-content:space-between; padding:8px 8px; border-radius:8px; font-size:12px; color:var(--ink-2); transition:background var(--t-fast)}
-.cmd-cat:hover{background:var(--panel-2)}
-.cmd-cat .n{font-size:10.5px; color:var(--ink-3)}
-.cmd-cat .car{transition:transform var(--t-fast); color:var(--ink-3); font-size:10px}
-.cmd-cat.open .car{transform:rotate(90deg)}
-.cmd-sub{display:none; padding:2px 0 6px 10px}
-.cmd-sub.open{display:flex; flex-direction:column; gap:3px}
-.cmd-item{text-align:left; padding:6px 9px; border-radius:7px; border:1px dashed var(--line); font-size:11.5px; color:var(--ink-2); background:var(--panel); transition:all var(--t-fast)}
-.cmd-item:hover{border-color:var(--silver-3); color:var(--ink); transform:translateX(2px)}
-.canvas-panel{min-height:420px; display:flex; flex-direction:column}
-.canvas-tabs{display:flex; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid var(--line)}
-.canvas-tab{padding:5px 12px; border-radius:8px; background:var(--panel-2); border:1px solid var(--line); font-size:11.5px; color:var(--ink-2)}
-.canvas-body{flex:1; padding:14px; overflow-y:auto; max-height:420px}
-.node{display:flex; align-items:center; gap:10px; padding:10px 12px; margin-bottom:8px; border:1px solid var(--line); border-radius:10px; background:linear-gradient(180deg,#fff,#FAFBFC); box-shadow:var(--sh-1); animation:nodeIn .35s var(--spring); position:relative}
-@keyframes nodeIn{from{opacity:0; transform:scale(.92) translateY(6px)}to{opacity:1; transform:none}}
-.node .ni{flex:none; width:26px; height:26px; border-radius:8px; background:var(--metal); display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:#4E5865}
-.node .nt{flex:1; min-width:0; font-size:12px; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-.node .ns{flex:none; font-size:10.5px; color:var(--ink-3)}
-.node.running{border-color:var(--silver-3); box-shadow:0 0 0 3px rgba(174,182,192,.18)}
-.node.running .ns{color:var(--warn)}
-.node.done .ns{color:var(--ok)}
-.node .nx{flex:none; width:20px; height:20px; border-radius:6px; color:var(--ink-3)}
-.node .nx:hover{background:var(--bad-bg); color:var(--bad)}
-.canvas-foot{display:flex; align-items:center; gap:8px; padding:12px 14px; border-top:1px solid var(--line); flex-wrap:wrap}
-.assist-panel{display:flex; flex-direction:column; max-height:560px}
-.assist-head{display:flex; align-items:center; justify-content:space-between; padding:12px 14px; border-bottom:1px solid var(--line)}
-.assist-body{flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:10px}
-.assist-intro b{font-size:13px}
-.assist-intro p{font-size:11.5px; color:var(--ink-3); margin-top:3px}
-.start-card{width:100%; text-align:left; display:flex; align-items:center; gap:9px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--panel-2); transition:all var(--t-fast)}
-.start-card:hover{border-color:var(--line-2); background:var(--panel); transform:translateX(2px)}
-.start-card i{flex:none; width:7px; height:7px; border-radius:50%}
-.start-card b{display:block; font-size:12px; font-weight:600; color:var(--ink)}
-.start-card span{display:block; font-size:10.5px; color:var(--ink-3)}
-.mascot{display:flex; align-items:center; gap:12px; padding:10px 4px}
-.mascot .orb{flex:none; width:44px; height:44px; border-radius:50%; background:radial-gradient(circle at 32% 28%, #FFFFFF, #DDE2E8 55%, #A9B2BD); box-shadow:0 6px 14px rgba(23,28,36,.14), inset 0 0 0 1px rgba(255,255,255,.8); display:flex; align-items:center; justify-content:center; animation:bob 3.4s ease-in-out infinite}
-@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
-.mascot .orb svg{width:18px; height:18px; stroke:#5A6470}
-.mascot p{font-size:11px; color:var(--ink-3)}
-.bubble{max-width:92%; padding:9px 12px; border-radius:12px; font-size:12px; animation:rise .3s var(--ease)}
-.bubble.ai{align-self:flex-start; background:var(--panel-2); border:1px solid var(--line); color:var(--ink-2); border-top-left-radius:4px}
-.bubble.me{align-self:flex-end; background:var(--metal-deep); border:1px solid #B9C1CB; color:#242A32; border-top-right-radius:4px}
-.assist-input{padding:10px 12px; border-top:1px solid var(--line)}
-.assist-input textarea{width:100%; min-height:56px}
-.assist-foot{display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 12px 12px}
-.model-chip{font-size:10.5px; color:var(--ink-3); display:inline-flex; align-items:center; gap:6px}
-.flow-log{margin-top:12px}
-.flow-log .tabs{display:flex; gap:2px; flex-wrap:wrap; padding:8px 10px 0; border-bottom:1px solid var(--line)}
-.flow-log .tabs button{padding:7px 12px; font-size:11.5px; color:var(--ink-3); border-radius:8px 8px 0 0; border:1px solid transparent; border-bottom:0}
-.flow-log .tabs button.on{background:var(--panel); border-color:var(--line); color:var(--ink); font-weight:600; position:relative; top:1px}
-.flow-log pre{margin:0; padding:12px 16px; max-height:180px; overflow:auto; font-family:ui-monospace,Consolas,monospace; font-size:11px; line-height:1.7; color:var(--ink-2); background:var(--panel-2); border-radius:0 0 var(--r-md) var(--r-md); white-space:pre-wrap; word-break:break-all}
 /* SECTION: float */
 .fab{position:fixed; right:22px; bottom:22px; z-index:60; width:52px; height:52px; border-radius:50%; background:radial-gradient(circle at 32% 28%, #FFFFFF, #DCE1E7 52%, #9FA9B5); box-shadow:0 10px 26px rgba(23,28,36,.22), inset 0 0 0 1px rgba(255,255,255,.85); display:flex; align-items:center; justify-content:center; transition:transform var(--t-med) var(--spring)}
 .fab:hover{transform:scale(1.08)}
@@ -335,7 +267,7 @@ table.tbl{width:100%; border-collapse:collapse; font-size:12px; min-width:980px}
 @keyframes toastOut{to{opacity:0; transform:translateY(-10px) scale(.96)}}
 [hidden]{display:none !important}
 /* SECTION: responsive */
-@media (max-width:1180px){ .flow-grid{grid-template-columns:220px minmax(0,1fr)} .assist-panel{grid-column:1 / -1; max-height:420px} .res-grid{grid-template-columns:minmax(0,1fr)} .lograil{border-top:1px solid var(--line); max-height:200px} .module-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
+@media (max-width:1180px){ .res-grid{grid-template-columns:minmax(0,1fr)} .lograil{border-top:1px solid var(--line); max-height:200px} .module-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
 @media (max-width:900px){
   .app{padding:8px}
   .shell{flex-direction:column}
@@ -347,8 +279,6 @@ table.tbl{width:100%; border-collapse:collapse; font-size:12px; min-width:980px}
   .menu-item{white-space:nowrap; padding:8px 10px}
   .menu-item.active::before{display:none}
   .stage{padding:16px 14px 24px}
-  .flow-grid{grid-template-columns:minmax(0,1fr)}
-  .cmd-panel{max-height:300px}
   .p-row{grid-template-columns:minmax(0,1fr); gap:6px}
   .p-row .pd{padding-bottom:4px}
   .chrome-word{display:none}
@@ -413,7 +343,6 @@ table.tbl{width:100%; border-collapse:collapse; font-size:12px; min-width:980px}
         <button class="menu-item" data-view="select"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"></path></svg>半自动选品</button>
         <button class="menu-item" data-view="library"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 9h18M9 9v11"></path></svg>商品库</button>
         <button class="menu-item" data-view="profit"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><rect x="4" y="3" width="16" height="18" rx="2"></rect><path d="M8 7h8M8 11h2M14 11h2M8 15h2M14 15h2M8 19h8"></path></svg>利润测算</button>
-        <button class="menu-item" data-view="traffic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg>流量分析</button>
       </nav>
       <div class="side-foot">
         <div><i class="dot amber"></i>FastMoss 待配置</div>
@@ -442,7 +371,6 @@ table.tbl{width:100%; border-collapse:collapse; font-size:12px; min-width:980px}
           <button class="module" data-goto="select"><span class="mi"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"></path></svg></span><b>半自动选品</b><p>FastMoss / 郑和 / 飞瓜三源榜单，逐条采集与校准。</p><span class="go">→</span></button>
           <button class="module" data-goto="library"><span class="mi"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 9h18M9 9v11"></path></svg></span><b>商品库</b><p>本机全量商品，检索、导出、备份与恢复。</p><span class="go">→</span></button>
           <button class="module" data-goto="profit"><span class="mi"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><rect x="4" y="3" width="16" height="18" rx="2"></rect><path d="M8 7h8M8 11h2M14 11h2M8 15h2M14 15h2"></path></svg></span><b>利润测算</b><p>单件口径实时重算，净利率与保本售价一眼可见。</p><span class="go">→</span></button>
-          <button class="module" data-goto="traffic"><span class="mi"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg></span><b>流量分析</b><p>点击率、访客、GMV 与转化率，七日趋势曲线。</p><span class="go">→</span></button>
           <button class="module" data-act="float"><span class="mi"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"></path></svg></span><b>悬浮对话</b><p>玻璃悬浮窗，随时问小莹，不打断当前页面。</p><span class="go">→</span></button>
           <button class="module" id="modBrowser"><span class="mi"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18"></path></svg></span><b>内置浏览器</b><p>在工作台内开网页标签，登录态持久，不再另开窗口。</p><span class="go">→</span></button>
         </div>
@@ -649,53 +577,6 @@ table.tbl{width:100%; border-collapse:collapse; font-size:12px; min-width:980px}
         </div>
       </section>
 
-      <!-- SECTION: view-traffic -->
-      <section class="view" id="view-traffic">
-        <div class="view-head">
-          <div>
-            <p class="crumb">小莹 / 流量分析</p>
-            <h1>商品流量分析</h1>
-            <p class="sub" id="trafficSub">登录 TK 卖家后台后，自动拉取本店商品的点击率、访客、销量、GMV、转化率，并给出优化方向。</p>
-          </div>
-          <div class="head-actions"><button class="btn ghost" data-goto="select">返回选品</button></div>
-        </div>
-        <div class="t-stats stagger" id="tStats">
-          <div class="stat"><div class="k">点击率</div><div class="v num" data-t="ctr">待接入</div><div class="d">商品曝光 → 点击</div></div>
-          <div class="stat"><div class="k">访客数</div><div class="v num" data-t="uv">待接入</div><div class="d">进店访客</div></div>
-          <div class="stat"><div class="k">销量</div><div class="v num" data-t="sales">待接入</div><div class="d">成交件数</div></div>
-          <div class="stat"><div class="k">GMV</div><div class="v num" data-t="gmv">待接入</div><div class="d">成交金额</div></div>
-          <div class="stat"><div class="k">转化率</div><div class="v num" data-t="cvr">待接入</div><div class="d">点击 → 成交</div></div>
-        </div>
-        <div class="panel" style="margin-bottom:12px">
-          <div class="panel-head"><span class="panel-title">近 7 天流量趋势</span><span class="hint" id="chartNote">接入后台后自动画</span></div>
-          <div class="chart-box">
-            <svg id="chartSvg" viewBox="0 0 600 200" preserveAspectRatio="none" aria-label="近7天流量趋势">
-              <defs>
-                <linearGradient id="areaG" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stop-color="#AEB6C0" stop-opacity=".28"></stop>
-                  <stop offset="1" stop-color="#AEB6C0" stop-opacity="0"></stop>
-                </linearGradient>
-                <linearGradient id="lineG" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0" stop-color="#9AA4B0"></stop><stop offset=".5" stop-color="#5B6470"></stop><stop offset="1" stop-color="#9AA4B0"></stop>
-                </linearGradient>
-              </defs>
-              <g id="chartGrid" stroke="#E3E6EB" stroke-width="1">
-                <line x1="0" y1="40" x2="600" y2="40"></line><line x1="0" y1="80" x2="600" y2="80"></line><line x1="0" y1="120" x2="600" y2="120"></line><line x1="0" y1="160" x2="600" y2="160"></line>
-              </g>
-              <path id="chartArea" fill="url(#areaG)" opacity="0" d=""></path>
-              <path id="chartLine" fill="none" stroke="url(#lineG)" stroke-width="2.4" stroke-linecap="round" d=""></path>
-              <g id="chartDots"></g>
-            </svg>
-            <div class="chart-x"><span>7天前</span><span>6天前</span><span>5天前</span><span>4天前</span><span>3天前</span><span>前天</span><span>昨天</span></div>
-            <div class="empty" id="chartEmpty"><span class="hint">还没有店铺流量数据 · 绑定店铺后逐日画出来</span></div>
-          </div>
-        </div>
-        <div class="panel" style="margin-bottom:14px">
-          <div class="panel-head"><span class="panel-title">优化方向</span></div>
-          <div class="panel-body"><div class="opt-list" id="optList"><p class="hint">拉取后台数据后，小莹会结合类目与平台规则给出选品与投放优化建议。</p></div></div>
-        </div>
-        <button class="btn primary" id="btnConnect">连接 TK 卖家后台</button>
-      </section>
 
     </main>
   </div>
@@ -802,7 +683,6 @@ window.XY = {
         if(hm.lastObs) $('#hfObsD').textContent='最近 ' + hm.lastObs;
         if(hm.run){ $('#hfRun').textContent=hm.run; $('#hfRunD').textContent=hm.runD||'—'; }
         if(hm.libTitle && $('#libTitle')) $('#libTitle').textContent=hm.libTitle;
-        if(hm.trafficSub && $('#trafficSub')) $('#trafficSub').textContent=hm.trafficSub;
       }
       if(d.stats){
         var s=d.stats;
@@ -823,7 +703,6 @@ window.XY = {
         });
         calcProfit();
       }
-      if(d.traffic){ applyTraffic(d.traffic); }
     }catch(e){}
   },
   toast: function(msg, kind){ try{ toast(msg, kind); }catch(e){} },
@@ -831,13 +710,12 @@ window.XY = {
   state: function(){
     return {
       view: (document.querySelector('.view.on')||{}).id || '',
-      lib: LIB.length,
-      connected: connected
+      lib: LIB.length
     };
   }
 };
 /* SECTION: nav */
-var VIEWS={home:'workbench',select:'semi-auto-select',library:'product-library',profit:'profit-calc',traffic:'traffic-analysis'};
+var VIEWS={home:'workbench',select:'semi-auto-select',library:'product-library',profit:'profit-calc'};
 var hist=['home'], hi=0, current='home';
 function paintNav(){ $('#navBack').disabled = hi<=0; $('#navFwd').disabled = hi>=hist.length-1; }
 function go(view, push){
@@ -871,7 +749,7 @@ $('#tabClose').onclick=function(){ if(browserMode){ closeBrowser(); } else { toa
 $('#btnSettings').onclick=function(){ toast('设置（演示）'); };
 $('#btnCache').onclick=function(){ toast('缓存已清理 · 释放 128 MB（演示）','ok'); };
 paintNav();
-/* 支持 #select / #library / #profit / #traffic / #flow 直达，便于截图与分享定位 */
+/* 支持 #select / #library / #profit 直达，便于截图与分享定位 */
 (function(){
   var h=(location.hash||'').replace(/^#\/?/,'');
   if(VIEWS[h]){ go(h,false); }
@@ -1060,71 +938,6 @@ function calcProfit(){
 $$('.p-in').forEach(function(i){ i.addEventListener('input',calcProfit); });
 $('#pReset').onclick=function(){ $$('.p-in').forEach(function(i){ i.value=P_DEFAULT[i.dataset.key]; }); calcProfit(); toast('已恢复示例口径'); };
 calcProfit();
-/* SECTION: traffic */
-var connected=false;
-$('#btnConnect').onclick=function(){
-  if(native('data:traffic')){ toast('已从本机商品库读取流量指标','ok'); return; }
-  if(connected){ toast('已连接（演示）'); return; }
-  var b=$('#btnConnect'); b.disabled=true; b.textContent='连接中…';
-  setTimeout(function(){
-    connected=true; b.disabled=false; b.textContent='已连接 · 重新拉取';
-    var vals={ctr:[4.8,function(v){return v.toFixed(1)+'%';}],uv:[12400,function(v){return Math.round(v).toLocaleString();}],sales:[386,function(v){return Math.round(v).toLocaleString();}],gmv:[25430,function(v){return 'RM'+Math.round(v).toLocaleString();}],cvr:[3.1,function(v){return v.toFixed(1)+'%';}]};
-    $$('#tStats .v').forEach(function(n){ var cfg=vals[n.dataset.t]; tween(n,cfg[0],cfg[1]); });
-    drawChart();
-    $('#chartNote').textContent='演示曲线 · 每日 02:00 自动更新';
-    $('#chartEmpty').hidden=true;
-    var opts=['防晒衣类目点击率高于均值 1.6pt，建议追加达人短视频投放。','榨汁杯转化率 3.1% 低于类目 4.0%，优先优化主图与前三屏详情。','封口机近 7 天增量 +21%，可小量补货并测试 RM19.9 → RM22.9 价格带。'];
-    var box=$('#optList'); box.innerHTML='';
-    opts.forEach(function(t,i){ var d=el('div','opt-item'); d.style.animationDelay=(i*0.1)+'s'; d.appendChild(el('i')); d.appendChild(el('span',null,t)); box.appendChild(d); });
-    toast('TK 卖家后台已连接（演示）','ok');
-  },1100);
-};
-function drawChart(){
-  var data=(window.CHART_DATA&&window.CHART_DATA.length>1)?window.CHART_DATA.slice():[320,410,380,520,610,580,720];
-  var W=600,H=200,pad=14,max=Math.max(800,Math.max.apply(null,data)*1.12);
-  var n=data.length;
-  var pts=data.map(function(v,i){ return [pad+i*(W-2*pad)/(n-1), H-10-(v/max)*(H-40)]; });
-  var dLine='M'+pts.map(function(p){return p[0].toFixed(1)+' '+p[1].toFixed(1);}).join(' L');
-  var dArea=dLine+' L'+(W-pad)+' '+(H-10)+' L'+pad+' '+(H-10)+' Z';
-  var line=$('#chartLine'), area=$('#chartArea');
-  line.setAttribute('d',dLine); area.setAttribute('d',dArea);
-  var len=line.getTotalLength();
-  line.style.strokeDasharray=len; line.style.strokeDashoffset=len;
-  line.getBoundingClientRect();
-  line.style.transition='stroke-dashoffset 1.1s cubic-bezier(.22,.61,.21,1)';
-  line.style.strokeDashoffset='0';
-  area.style.transition='opacity .8s ease .5s'; area.setAttribute('opacity','1');
-  var dots=$('#chartDots'); dots.innerHTML='';
-  pts.forEach(function(p,i){
-    var c=document.createElementNS('http://www.w3.org/2000/svg','circle');
-    c.setAttribute('cx',p[0]); c.setAttribute('cy',p[1]); c.setAttribute('r','3.4');
-    c.setAttribute('fill','#FFFFFF'); c.setAttribute('stroke','#7C8794'); c.setAttribute('stroke-width','1.6');
-    c.style.opacity='0'; c.style.transition='opacity .3s ease '+(0.15*i+0.3)+'s';
-    dots.appendChild(c); requestAnimationFrame(function(){ c.style.opacity='1'; });
-  });
-}
-function applyTraffic(t){
-  connected = true;
-  var b=$('#btnConnect'); if(b){ b.disabled=false; b.textContent='已连接 · 重新拉取'; }
-  $$('#tStats .v').forEach(function(n){
-    var k=n.dataset.t, v=t[k];
-    if(v===null||v===undefined){
-      if(n.firstChild) n.firstChild.nodeValue='—';
-      if(n.children[0]) n.children[0].textContent='';
-      return;
-    }
-    var txt = (k==='gmv'?'RM':'')
-      + ((k==='ctr'||k==='cvr') ? (Math.round(v*10)/10).toFixed(1)+'%' : Math.round(v).toLocaleString());
-    if(n.firstChild) n.firstChild.nodeValue=txt;
-  });
-  window.CHART_DATA = (t.series&&t.series.length>1)?t.series:null;
-  if(window.CHART_DATA){ drawChart(); $('#chartEmpty').hidden=true; }
-  else { $('#chartEmpty').hidden=false; }
-  drawHomeTrend();
-  $('#chartNote').textContent = t.note || '本机商品库聚合';
-  var box=$('#optList'); box.innerHTML='';
-  (t.opts||[]).forEach(function(s,i){ var d=el('div','opt-item'); d.style.animationDelay=(i*0.1)+'s'; d.appendChild(el('i')); d.appendChild(el('span',null,s)); box.appendChild(d); });
-}
 /* SECTION: browser-mode */
 /* 浏览器不再是独立窗口：顶部标签就是浏览器标签，内容区交给宿主内嵌的 WebView2 覆盖。
    页面侧只负责标签文字 / 地址栏 / 内容区让位，真实网页渲染在 Python 侧的第二个 WebView2。 */

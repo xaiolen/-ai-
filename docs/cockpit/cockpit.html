@@ -342,36 +342,6 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
     </div>
   </section>
 
-  <!-- ══════════ 流量 ══════════ -->
-  <section class="page" id="p-traffic" style="grid-template-rows:112px 1fr 1fr">
-    <div class="kpirow" id="kpi-traffic" style="grid-column:1/13;grid-template-columns:repeat(5,1fr)"></div>
-    <div class="card" style="grid-column:1/6;grid-row:2">
-      <div class="hd"><i class="dot am"></i><div><div class="t">渠道曝光量 × 点击率</div><div class="en">EXPOSURE&nbsp;×&nbsp;CTR&nbsp;BY&nbsp;CHANNEL</div></div>
-        <div class="sp"><span class="tag am" id="tg-texp">1,248.6 万</span></div></div>
-      <div class="body" style="height:calc(100% - 42px)"><div class="chart" id="chartChTraf" data-chart="true"></div></div>
-    </div>
-    <div class="card" style="grid-column:6/10;grid-row:2">
-      <div class="hd"><i class="dot"></i><div><div class="t">分时流量与转化率</div><div class="en">HOURLY&nbsp;TRAFFIC&nbsp;×&nbsp;CVR</div></div>
-        <div class="sp"><span class="tag" id="tg-peakhour">高峰 20-22</span></div></div>
-      <div class="body" style="height:calc(100% - 42px)"><div class="chart" id="chartHourFlow" data-chart="true"></div></div>
-    </div>
-    <div class="card" style="grid-column:10/13;grid-row:2">
-      <div class="hd"><i class="dot"></i><div><div class="t">流量来源结构</div><div class="en">TRAFFIC&nbsp;SOURCES</div></div>
-        <div class="sp"><span class="tag gy">内容场 vs 货架场</span></div></div>
-      <div class="body" style="height:calc(100% - 42px)"><div class="chart" id="chartSrcPie" data-chart="true"></div></div>
-    </div>
-    <div class="card" style="grid-column:1/6;grid-row:3">
-      <div class="hd"><i class="dot am"></i><div><div class="t">搜索关键词 Top 10</div><div class="en">TOP&nbsp;SEARCH&nbsp;KEYWORDS</div></div>
-        <div class="sp"><span class="tag am" id="tg-words">词量合计 —</span></div></div>
-      <div class="body" style="height:calc(100% - 42px)"><div class="chart" id="chartWords" data-chart="true"></div></div>
-    </div>
-    <div class="card" style="grid-column:6/13;grid-row:3">
-      <div class="hd"><i class="dot"></i><div><div class="t">三大场景流量质量对比</div><div class="en">SCENARIO&nbsp;QUALITY&nbsp;COMPARE</div></div>
-        <div class="sp"><span class="tag">曝光占比 / 点击率 / 转化率</span></div></div>
-      <div class="body" style="height:calc(100% - 42px)"><div class="chart" id="chartScene" data-chart="true"></div></div>
-    </div>
-  </section>
-
   <!-- ══════════ 转化 ══════════ -->
   <section class="page" id="p-conversion" style="grid-template-rows:112px 1fr 1fr">
     <div class="kpirow" id="kpi-conversion" style="grid-column:1/13;grid-template-columns:repeat(5,1fr)"></div>
@@ -620,12 +590,6 @@ function renderKpis(d){
     + kpiCard({zh:'Top10 成交额集中度',en:'TOP10 CONCENTRATION',amber:true,val:f1(d.topShare),unit:'%',d:'▲ 1.8pt 环比'})
     + kpiCard({zh:'加权平均毛利率',en:'WEIGHTED GPR',amber:true,val:f1(d.gprW),unit:'%',d:'▼ 0.9pt 环比',dir:'dn'});
 
-  document.getElementById('kpi-traffic').innerHTML =
-      kpiCard({zh:'商品曝光量',en:'EXPOSURE',val:fmtI(d.expo),unit:'PV',d:'▲ '+f1(p.delta.expo)+'% 环比'})
-    + kpiCard({zh:'访客数',en:'VISITORS',val:fmtI(d.visitors),unit:'UV',d:'▲ 9.6% 环比'})
-    + kpiCard({zh:'点击率 CTR',en:'CTR',val:f1(p.ctr*100),unit:'%',d:'▲ 0.6pt 环比'})
-    + kpiCard({zh:'人均停留时长',en:'AVG STAY',amber:true,val:p.stay,d:'▲ 4s 环比'})
-    + kpiCard({zh:'新增粉丝',en:'NEW FANS',amber:true,val:'+'+fmtI(p.fans),unit:'人',d:'▲ 11.2% 环比'});
 
   document.getElementById('kpi-conversion').innerHTML =
       kpiCard({zh:'支付转化率',en:'PAID CVR',val:f2(d.cvr),unit:'%',d:'▼ '+f2(Math.abs(p.delta.cvr))+'pt 环比',dir:'dn'})
@@ -668,9 +632,6 @@ function renderText(d){
   txt('tg-newshare', '新品占比 ' + f1(p.weeks.s[p.weeks.s.length-1]) + '%');
   var sl = sum(p.slow.map(function(s){ return s.v; }));
   txt('tg-slowsum', '占用 ' + p.cur + f1(sl) + ' 万');
-  txt('tg-texp', f1(d.expoW) + ' 万');
-  txt('tg-peakhour', '高峰 ' + BUCKETS[p.bGmv.indexOf(Math.max.apply(null,p.bGmv))]);
-  txt('tg-words', '词量合计 ' + f1(sum(p.words.map(function(w){return w.v;}))) + ' 万');
   txt('tg-f2', '曝光→支付 ' + f2(d.orders/d.expo*100) + '%');
   var best = p.ch[0]; p.ch.forEach(function(c){ if(c.cvr>best.cvr) best=c; });
   txt('tg-bestch', '最优 ' + best.n);
@@ -1060,7 +1021,7 @@ reg('chartTop10', function(p, d){
   };
 });
 
-/* ── 曝光渠道（总览 / 流量页共用横向条） ── */
+/* ── 曝光渠道（总览 / 转化页共用横向条） ── */
 reg('chartChannel', function(p, d){
   var ch = p.ch, tot = sum(ch.map(function(c){return c.e;}));
   return { animationDuration:1000, grid:{left:78,right:86,top:4,bottom:2},
@@ -1212,93 +1173,6 @@ reg('chartSlowStock', function(p, d){
       showBackground:true,backgroundStyle:{color:'rgba(255,255,255,.05)',borderRadius:[0,5,5,0]},
       label:{show:true,position:'right',distance:6,fontFamily:NUMF,fontSize:11,color:'#ffb3b3',
         formatter:function(x){ return p.cur+f1(x.value)+'万·'+f1(x.value/tot*100)+'%'; }}}]};
-});
-
-/* ══════════ 流量页图表 ══════════ */
-reg('chartChTraf', function(p, d){
-  var ch = p.ch;
-  return { animationDuration:1100, grid:{left:52,right:50,top:32,bottom:56,containLabel:true},
-    legend: LEG({data:['曝光量(万PV)','点击率']}),
-    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(47,230,212,.06)'}},
-      formatter:function(ps){ var c=ch[ps[0].dataIndex];
-        return c.n+'<br/>曝光量：'+f2(c.e)+' 万 PV<br/>点击率：'+f2(c.cvr)+'%'; }}),
-    xAxis:{type:'category',data:ch.map(function(c){return c.n;}),axisLine:{lineStyle:{color:'rgba(255,255,255,.16)'}},
-      axisTick:{show:false},axisLabel:{color:AXIS,fontFamily:FONT,fontSize:10,interval:0,rotate:26}},
-    yAxis:[
-      {type:'value',axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5},splitLine:{lineStyle:{color:SPLIT}}},
-      {type:'value',axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5,formatter:'{value}%'},splitLine:{show:false}}],
-    series:[
-      {name:'曝光量(万PV)',type:'bar',yAxisIndex:0,barWidth:'44%',data:ch.map(function(c){return c.e;}),
-       itemStyle:{color:grad(0,0,0,1,'rgba(95,240,226,.95)','rgba(34,150,238,.28)'),borderRadius:[4,4,0,0]},
-       label:{show:true,position:'top',color:'#b8f4ec',fontFamily:NUMF,fontSize:9.5,formatter:function(x){return f1(x.value);}}},
-      {name:'点击率',type:'line',yAxisIndex:1,data:ch.map(function(c){return c.cvr;}),smooth:true,symbol:'circle',symbolSize:6,
-       lineStyle:{color:AM,width:2.2,shadowColor:'rgba(255,178,90,.6)',shadowBlur:12},itemStyle:{color:AM},label:{show:false}}]};
-});
-reg('chartHourFlow', function(p, d){
-  var expo = p.bGmv.map(function(v,i){ return Number((d.expoW*(v/sum(p.bGmv))).toFixed(1)); });
-  return { animationDuration:1100, grid:{left:48,right:48,top:32,bottom:56,containLabel:true},
-    legend: LEG({data:['曝光量(万PV)','支付转化率']}),
-    tooltip: TIP({trigger:'axis',axisPointer:{type:'line',lineStyle:{color:'rgba(47,230,212,.45)'}},
-      formatter:function(ps){ var i=ps[0].dataIndex;
-        return BUCKETS[i]+'<br/>曝光量：'+f1(expo[i])+' 万 PV<br/>支付转化率：'+f2(p.cvrH[i])+'%<br/>成交额：'+p.cur+f1(p.bGmv[i])+' '+p.wu.slice(0,2); }}),
-    xAxis:{type:'category',data:BUCKETS,boundaryGap:false,axisLine:{lineStyle:{color:'rgba(255,255,255,.16)'}},
-      axisTick:{show:false},axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10,interval:1,rotate:26}},
-    yAxis:[
-      {type:'value',axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5},splitLine:{lineStyle:{color:SPLIT}}},
-      {type:'value',axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5,formatter:'{value}%'},splitLine:{show:false}}],
-    series:[
-      {name:'曝光量(万PV)',type:'line',yAxisIndex:0,data:expo,smooth:true,symbol:'none',
-       lineStyle:{color:CY,width:2,shadowColor:'rgba(47,230,212,.6)',shadowBlur:14},
-       areaStyle:{opacity:.22,color:grad(0,0,0,1,'rgba(47,230,212,.55)','rgba(47,230,212,0)')}},
-      {name:'支付转化率',type:'line',yAxisIndex:1,data:p.cvrH,smooth:true,symbol:'circle',symbolSize:5,
-       lineStyle:{color:AM,width:2,shadowColor:'rgba(255,178,90,.55)',shadowBlur:12},itemStyle:{color:AM},label:{show:false}}]};
-});
-reg('chartSrcPie', function(p, d){
-  var gs = cur === 'dy'
-    ? [{n:'内容场 直播+短视频',idx:[2,3]},{n:'货架场 搜索+推荐',idx:[0,1]},{n:'站内活动',idx:[4]},{n:'站外广告',idx:[5]}]
-    : [{n:'达人+直播带货',idx:[0,1]},{n:'商城+搜索',idx:[2,3]},{n:'广告投流',idx:[4]},{n:'店铺主页',idx:[5]}];
-  var data = gs.map(function(g){ var v=0; g.idx.forEach(function(i){ v+=p.ch[i].e; }); return {name:g.n, value:Number(v.toFixed(2))}; });
-  return { animationDuration:1000, color:['#2fe6d4','#4a9df0','#ffb25a','#c79bff'],
-    tooltip: TIP({formatter:function(x){ return x.name+'<br/>曝光：'+f2(x.value)+' 万 PV<br/>占比：'+f1(x.percent)+'%'; }}),
-    legend: LEG({type:'scroll'}),
-    series:[{type:'pie',radius:['42%','66%'],center:['50%','44%'],
-      itemStyle:{borderColor:'rgba(6,12,16,.85)',borderWidth:2},
-      label:{color:'rgba(226,242,242,.82)',fontFamily:NUMF,fontSize:10.5,formatter:'{d}%',edgeDistance:'20%'},
-      labelLine:{length:6,length2:5,lineStyle:{color:'rgba(255,255,255,.25)'}},
-      data:data}]};
-});
-reg('chartWords', function(p, d){
-  var w = p.words, tot = sum(w.map(function(x){return x.v;}));
-  return { animationDuration:1100, grid:{left:cur==='dy'?104:150,right:80,top:4,bottom:2},
-    tooltip: TIP({borderColor:'rgba(255,178,90,.4)',formatter:function(x){ var c=w[x.dataIndex];
-      return c.n+'<br/>搜索词量：'+f1(c.v)+' 万<br/>占比：'+f1(c.v/tot*100)+'%'; }}),
-    xAxis:{type:'value',show:false,max:function(v){return v.max*1.22;}},
-    yAxis:{type:'category',data:w.map(function(x){return x.n;}),inverse:true,axisLine:{show:false},axisTick:{show:false},
-      axisLabel:{color:'rgba(226,242,242,.82)',fontFamily:cur==='dy'?FONT:NUMF,fontSize:cur==='dy'?11.5:10.5,width:cur==='dy'?96:140,overflow:'truncate'}},
-    series:[{type:'bar',barWidth:'54%',data:w.map(function(x){return x.v;}),
-      itemStyle:{color:grad(0,0,1,0,'rgba(34,150,238,.5)','rgba(95,240,226,.95)'),borderRadius:[0,5,5,0]},
-      showBackground:true,backgroundStyle:{color:'rgba(255,255,255,.05)',borderRadius:[0,5,5,0]},
-      label:{show:true,position:'right',distance:6,fontFamily:NUMF,fontSize:10.5,color:'#b8f4ec',
-        formatter:function(x){ return f1(x.value)+'万'; }}}]};
-});
-reg('chartScene', function(p, d){
-  var s = p.scene;
-  return { animationDuration:1100, grid:{left:46,right:20,top:30,bottom:52,containLabel:true},
-    legend: LEG({data:['曝光占比','点击率','支付转化率']}),
-    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(47,230,212,.06)'}},
-      formatter:function(ps){ var c=s[ps[0].dataIndex];
-        return c.n+'<br/>曝光占比：'+f1(c.e)+'%<br/>点击率：'+f1(c.ctr)+'%<br/>支付转化率：'+f2(c.cvr)+'%'; }}),
-    xAxis:{type:'category',data:s.map(function(x){return x.n;}),axisLine:{lineStyle:{color:'rgba(255,255,255,.16)'}},
-      axisTick:{show:false},axisLabel:{color:AXIS,fontFamily:FONT,fontSize:11}},
-    yAxis:{type:'value',axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5,formatter:'{value}%'},splitLine:{lineStyle:{color:SPLIT}}},
-    series:[
-      {name:'曝光占比',type:'bar',barWidth:'22%',data:s.map(function(x){return x.e;}),
-       itemStyle:{color:grad(0,0,0,1,'rgba(95,240,226,.95)','rgba(34,150,238,.3)'),borderRadius:[4,4,0,0]},label:{show:false}},
-      {name:'点击率',type:'bar',barWidth:'22%',data:s.map(function(x){return x.ctr;}),
-       itemStyle:{color:grad(0,0,0,1,'rgba(255,178,90,.95)','rgba(255,138,61,.4)'),borderRadius:[4,4,0,0]},label:{show:false}},
-      {name:'支付转化率',type:'bar',barWidth:'22%',data:s.map(function(x){return x.cvr;}),
-       itemStyle:{color:grad(0,0,0,1,'rgba(62,224,138,.95)','rgba(62,224,138,.35)'),borderRadius:[4,4,0,0]},
-       label:{show:true,position:'top',color:'#9dfbd0',fontFamily:NUMF,fontSize:10,formatter:function(x){return f1(x.value)+'%';}}}]};
 });
 
 /* ══════════ 转化页图表 ══════════ */

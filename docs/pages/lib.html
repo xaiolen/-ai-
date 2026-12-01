@@ -185,8 +185,6 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品</button>
       <button data-pg="lib" class="on"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库</button>
       <button data-pg="profit"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算</button>
-      <button data-pg="traffic" style="pointer-events:none;opacity:.45"><svg viewBox="0 0 24 24"><path d="M4 17l5-6 4 3 6-8"/></svg>流量分析</button>
-      <button data-pg="flow" style="pointer-events:none;opacity:.45"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="6" height="6" rx="1.5"/><rect x="14" y="13" width="6" height="6" rx="1.5"/><path d="M10 8h4a2 2 0 0 1 2 2v3"/></svg>积木流程</button>
     </nav>
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
@@ -198,15 +196,15 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
     <div>
       <div class="crumb">工作台 <b>/</b> 商品库</div>
       <div class="h1row" style="margin-top:8px">
-        <h1>商品库<s>本机已采集全量商品 · 支持离线浏览与批量导出</s></h1>
-        <div class="sp"><span class="pill am"><i></i>3 件商品缺图，可重试</span><button class="btn sm gh" data-act="lib_backup">备份数据库</button><button class="btn sm" data-act="lib_export">导出 CSV</button></div>
+        <h1>商品库<s>接入店铺后实时拉取本机商品 · 支持批量导出</s></h1>
+        <div class="sp"><button class="btn sm gh" data-act="lib_backup">备份数据库</button><button class="btn sm" data-act="lib_export">导出 CSV</button></div>
       </div>
     </div>
     <div class="band" style="grid-template-columns:repeat(4,1fr)">
-      <div><div class="lb">在库商品</div><div class="v">1,284<s>件</s></div><div class="d"><b class="up">↑ 128</b> 近 7 天新增</div></div>
-      <div><div class="lb">近 7 天动销</div><div class="v">382<s>件</s></div><div class="d">占比 <b>29.8%</b></div></div>
-      <div><div class="lb">平均 AI 分</div><div class="v">71.4<s>/100</s></div><div class="d"><b class="up">↑ 2.6</b> 环比上周</div></div>
-      <div><div class="lb">素材完整度</div><div class="v">97.6<s>%</s></div><div class="d"><b class="dn">↓ 0.4pt</b> 缺图 3 件</div></div>
+      <div><div class="lb">在库商品</div><div class="v">0<s>件</s></div><div class="d">接入店铺后实时拉取</div></div>
+      <div><div class="lb">近 7 天动销</div><div class="v">0<s>件</s></div><div class="d">占比 <b>0.0%</b></div></div>
+      <div><div class="lb">平均 AI 分</div><div class="v">0.0<s>/100</s></div><div class="d">接入店铺后实时拉取</div></div>
+      <div><div class="lb">素材完整度</div><div class="v">0<s>%</s></div><div class="d">接入店铺后实时拉取</div></div>
     </div>
     <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
       <div class="ch">
@@ -222,8 +220,8 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       </div>
       <div class="tw" style="flex:1;min-height:0" id="lib-table"></div>
       <div style="padding:11px 18px;display:flex;align-items:center;gap:14px;border-top:1px solid var(--line2)">
-        <span class="hint">共 <b style="color:var(--ink);font-weight:500">1,284</b> 条 · 每页 50</span>
-        <div class="sp" style="margin-left:auto;display:flex;gap:6px"><button class="btn sm gh">上一页</button><span class="tag nu">1 / 26</span><button class="btn sm gh">下一页</button></div>
+        <span class="hint">共 <b style="color:var(--ink);font-weight:500">0</b> 条 · 每页 50</span>
+        <div class="sp" style="margin-left:auto;display:flex;gap:6px"><button class="btn sm gh">上一页</button><span class="tag nu">1 / 1</span><button class="btn sm gh">下一页</button></div>
       </div>
     </div>
   </section>
@@ -427,7 +425,7 @@ function renderTables(){
         '<span class="tag ' + tag + '">' + p.adv + '</span>', '<span class="tag nu">已入池</span>',
         '<a class="lnk" href="#">1688 同款</a>'];
     }));
-  var LIB_ROWS = (window.__LIB_ROWS && window.__LIB_ROWS.length) ? window.__LIB_ROWS : LIB.map(function(r){
+  var LIB_ROWS = Array.isArray(window.__LIB_ROWS) ? window.__LIB_ROWS : LIB.map(function(r){
     return { site:r[0], rank:r[1], title:r[2], cat:r[3], price:r[4], ship:r[5], com:r[6],
       sale:r[7], s7:r[8], pop:r[9], daren:r[10], mode:r[11], ai:r[12], first:r[13], img:'', key:'', platform:'' };
   });
@@ -533,7 +531,7 @@ function renderProfit(){
     ]
   });
 }
-/* 流量 / 工作台图表 */
+/* 工作台图表 */
 function days(n){
   var out = [], d = new Date();
   for(var i=n-1;i>=0;i--){ var t = new Date(d.getTime()-i*86400000); out.push((t.getMonth()+1)+'/'+t.getDate()); }
@@ -668,16 +666,24 @@ document.addEventListener('click', function(e){
   var del = document.getElementById('lib-del-btn');
   if(del){
     del.addEventListener('click', function(){
-      var picked = [];
+      var idx = [], picked = [];
       document.querySelectorAll('.lib-chk').forEach(function(c){
         if(!c.checked) return;
-        var r = window.__LIB_ROWS[Number(c.getAttribute('data-i'))];
+        var i = Number(c.getAttribute('data-i'));
+        var r = window.__LIB_ROWS[i];
+        idx.push(i);
         if(r && r.key) picked.push({ platform: r.platform, key: r.key });
       });
-      if(!picked.length){ window.__xyToast('还没有勾选要删除的商品。', 'warn'); return; }
-      if(window.chrome && window.chrome.webview){
+      if(!idx.length){ window.__xyToast('还没有勾选要删除的商品。', 'warn'); return; }
+      // 本地先移除勾选行并重绘；带 key 的真实行再回传后端持久化删除
+      var rows = (window.__LIB_ROWS || []).slice();
+      idx.sort(function(a,b){ return b-a; }).forEach(function(i){ rows.splice(i,1); });
+      window.__LIB_ROWS = rows;
+      if(picked.length && window.chrome && window.chrome.webview){
         window.chrome.webview.postMessage('act:lib_delete:' + JSON.stringify({ items: picked }));
       }
+      renderTables();
+      if(all) all.checked = false;
     });
   }
 })();

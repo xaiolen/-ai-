@@ -346,111 +346,7 @@ def test_success_conclusion() -> None:
     print("[ok] 成功经验摘要：空结果/无成功动作不写，路径可追溯")
 
 
-def test_workflow_templates() -> None:
-    from . import workflow_templates as wt
-    from .ops import OP_MAP
-    tpls = wt.list_templates()
-    assert len(tpls) >= 6
-    keys = [t["key"] for t in tpls]
-    for k in ("api_product_scan", "browser_product_scan",
-              "feigua_scan", "kaogujia_scan", "ali1688_scan",
-              "multi_keyword_scan"):
-        assert k in keys, k
-
-    # 每条模板生成的节点都已在注册表，且 Workflow 可序列化。
-    for t in tpls:
-        wf = wt.build_workflow(t["key"], {})
-        types = [s.type for s in wf.steps]
-        assert types, t["key"]
-        assert all(x in OP_MAP for x in types), (t["key"], types)
-        wf.to_dict()
-
-    api = wt.build_workflow("api_product_scan",
-                            {"keywords": "car mount", "top": "5"}).steps
-    assert api[0].type == "fastmoss_api_status"
-    assert api[1].params["keywords"] == "car mount"
-    assert api[1].params["save_to"] == "products"
-    clean = [s for s in api if s.type == "product_clean"][0]
-    assert clean.params["top"] == "5" and clean.params["save_to"] == "products_clean"
-
-    br = wt.build_workflow("browser_product_scan",
-                           {"keywords": "dash cam", "region": "US"}).steps
-    assert br[0].type == "browser_open"
-    assert "region=US" in br[0].params["url"] and "dash%20cam" in br[0].params["url"]
-    assert br[2].type == "browser_products"
-
-    # 第三方数据站榜单采集：默认市场 CN，清洗段按站点标注。
-    site_cases = [
-        ("feigua_scan", "feigua.cn", "飞瓜"),
-        ("kaogujia_scan", "kaogujia.com", "考古加"),
-    ]
-    for tkey, domain, plat in site_cases:
-        st = wt.build_workflow(tkey, {"keywords": "衣架"}).steps
-        assert st[0].type == "browser_open"
-        assert domain in st[0].params["url"], (tkey, st[0].params["url"])
-        clean = [s for s in st if s.type == "product_clean"][0]
-        assert clean.params["platform"] == plat and clean.params["market"] == "CN", tkey
-
-    # 1688 货源比价：关键词拼进搜索 URL，清洗段标注 1688、市场 CN。
-    ali = wt.build_workflow("ali1688_scan", {"keywords": "手机支架"}).steps
-    assert ali[0].type == "browser_open"
-    assert "1688.com" in ali[0].params["url"] and "%E6%89%8B%E6%9C%BA" in ali[0].params["url"]
-    ali_clean = [s for s in ali if s.type == "product_clean"][0]
-    assert ali_clean.params["platform"] == "1688" and ali_clean.params["market"] == "CN"
-
-    # 多关键词轮询：逗号拆成 3 词，各存 products_i，merge_lists 合并到 products，再接清洗段。
-    mk = wt.build_workflow("multi_keyword_scan",
-                           {"keywords": "phone holder, car mount, dash cam", "region": "MY"}).steps
-    opens = [s for s in mk if s.type == "browser_open"]
-    prods = [s for s in mk if s.type == "browser_products"]
-    assert len(opens) == 3 and len(prods) == 3
-    assert [p.params["save_to"] for p in prods] == ["products_1", "products_2", "products_3"]
-    assert "words=phone%20holder" in opens[0].params["url"]
-    assert "words=car%20mount" in opens[1].params["url"]
-    assert "words=dash%20cam" in opens[2].params["url"]
-    merger = [s for s in mk if s.type == "merge_lists"][0]
-    assert merger.params["sources"] == "products_1,products_2,products_3"
-    assert merger.params["save_to"] == "products"
-    mk_clean = [s for s in mk if s.type == "product_clean"][0]
-    assert mk_clean.params["source"] == "products"
-
-    # 超 8 词截断到 8；单词也正常落 products_1。
-    many = wt.build_workflow("multi_keyword_scan",
-                             {"keywords": ",".join(f"kw{i}" for i in range(12))}).steps
-    assert len([s for s in many if s.type == "browser_products"]) == 8
-    one = wt.build_workflow("multi_keyword_scan", {"keywords": "solo"}).steps
-    assert [s for s in one if s.type == "browser_products"][0].params["save_to"] == "products_1"
-
-    # 参数规整：非法枚举回落默认；负数/越界 clamp；价格区间反向纠正；非整数回落默认。
-    n = wt.normalize_params({
-        "region": "XX", "sort_by": "乱序", "commission_min": "-5",
-        "price_min": "200", "price_max": "50", "top": "abc", "wait": "999",
-    })
-    assert n["region"] == "MY" and n["sort_by"] == "近7天GMV"
-    assert n["commission_min"] == "0"
-    assert n["price_min"] == "50" and n["price_max"] == "200"
-    assert n["top"] == "10" and n["wait"] == "120"
-    # 合法枚举与数值原样保留。
-    n2 = wt.normalize_params({"region": "JP", "sort_by": "近7天销量", "top": "8"})
-    assert n2["region"] == "JP" and n2["sort_by"] == "近7天销量" and n2["top"] == "8"
-
-    # 自然语言关键词分流：平台专属词优先，通用选品词兜底，问答/空句不命中。
-    assert wt.match_template_by_text("帮我在1688找一下车支架货源") == "ali1688_scan"
-    assert wt.match_template_by_text("飞瓜数据选品") == "feigua_scan"
-    assert wt.match_template_by_text("考古加好货库") == "kaogujia_scan"
-    assert wt.match_template_by_text("多个关键词轮询选品") == "multi_keyword_scan"
-    assert wt.match_template_by_text("用 FastMoss API 直连选品") == "api_product_scan"
-    assert wt.match_template_by_text("帮我找爆款商品") == "browser_product_scan"
-    assert wt.match_template_by_text("飞瓜是什么") is None, "提问句不应触发模板"
-    assert wt.match_template_by_text("你好") is None
-    assert wt.match_template_by_text("") is None
-
-    try:
-        wt.build_workflow("not_exists")
-        assert False, "未知模板应抛 ValueError"
-    except ValueError:
-        pass
-
+def test_merge_lists_executor() -> None:
     # merge_lists 执行器：多来源拼接、按标题+链接去重、缺失变量兜底；可关闭去重。
     from types import SimpleNamespace
     from .ops_std import run_merge_lists
@@ -465,7 +361,7 @@ def test_workflow_templates() -> None:
                            log=lambda *a, **k: None)
     r2 = run_merge_lists(ctx2, {"sources": "a,b", "save_to": "m", "dedupe": "false"})
     assert r2.ok and r2.data["count"] == 2
-    print("[ok] 流程模板库：多条选品链路固化、节点已注册、参数覆盖、未知模板兜底")
+    print("[ok] merge_lists 执行器：多来源拼接、去重、缺失变量兜底、可关闭去重")
 
 
 def test_backoff() -> None:
@@ -872,7 +768,7 @@ def main() -> int:
              test_yingdao_lib, test_yingdao_exec, test_memory_store, test_observation,
              test_task_state, test_model_router, test_agent_review,
              test_agent_eval, test_subgoal_split, test_trail_compaction,
-             test_subgoal_rule, test_success_conclusion, test_workflow_templates,
+             test_subgoal_rule, test_success_conclusion, test_merge_lists_executor,
              test_complex_endpoint,
              test_threshold_parse, test_profit_estimate, test_knowledge_repo, test_browser_profile_proxy,
              test_backoff, test_selection_table, test_feigua_platform,

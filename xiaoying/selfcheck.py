@@ -602,7 +602,7 @@ class SelfCheck:
             self._add("fm_api", "FastMoss API", True if has else None,
                       "已配置 Key，可直接 API 取数" if has
                       else "未配置 Key（不影响网页通道，也不消耗额度）",
-                      "" if has else "想用 API 就在积木流程的 FastMoss 指令里填 Key")
+                      "" if has else "想用 API 可在设置里填 FastMoss Key")
         except Exception as e:
             self._add("fm_api", "FastMoss API", None, f"状态读取失败：{e}", "")
 

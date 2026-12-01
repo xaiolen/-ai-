@@ -887,9 +887,9 @@ class App(tk.Tk):
         logo.create_oval(1, 1, 29, 29, fill=C["nav"], outline="")
         logo.create_text(15, 15, text="莹", fill="#fff", font=(self.th["family"], 11, "bold"))
 
-        tk.Label(top, text="小莹 · 积木流程", bg=C["panel"], fg=C["text"],
+        tk.Label(top, text="小莹 AI", bg=C["panel"], fg=C["text"],
                  font=(self.th["family"], 12, "bold")).pack(side="left")
-        tk.Label(top, text="智能流程助手", bg=C["panel"], fg=C["sub"],
+        tk.Label(top, text="选品助手", bg=C["panel"], fg=C["sub"],
                  font=(self.th["family"], 9)).pack(side="left", padx=8, pady=(3, 0))
 
         # 常用入口单独做成显眼按钮，不和普通工具挤在一起
@@ -1978,7 +1978,7 @@ class App(tk.Tk):
         C = theme.C
         head = tk.Frame(self.right, bg=C["panel"])
         head.pack(fill="x", padx=12, pady=(10, 2))
-        tk.Label(head, text="智能流程助手", bg=C["panel"], fg=C["text"],
+        tk.Label(head, text="AI 助手", bg=C["panel"], fg=C["text"],
                  font=(self.th["family"], 11, "bold")).pack(side="left")
         self.agent_state = tk.Label(head, text="● 在线", bg=C["panel"], fg=C["ok"],
                                     font=(self.th["family"], 8))
@@ -2246,13 +2246,6 @@ class App(tk.Tk):
         if (self.assistant.available and self.wf.steps and
                 re.match(r"^(把|将|在最后|在开头|删掉|删除|改成|换成|加一步|调整|改一下)", text)):
             self._suggest_canvas(text)
-            return
-
-        # ---- 自然语言确定性分流：选品类指令直接打开对应固化模板，不绕 CUA ----
-        from . import workflow_templates as wt
-        tpl_key = wt.match_template_by_text(text)
-        if tpl_key:
-            self._open_template_dialog(tpl_key)
             return
 
         # ---- 一句话执行：查/打开/下载/操作屏幕走通用执行路由 ----
@@ -2561,17 +2554,6 @@ class App(tk.Tk):
             self.wf.path = None
             self.render_steps()
             self._append_chat("bot", "已放入采集模板：打开网页 → 等待 → AI 提取。改 URL 就能跑。")
-        elif kind in ("api_scan", "browser_scan",
-                      "feigua", "kaogujia", "ali1688", "multi"):
-            tpl_key = {
-                "api_scan": "api_product_scan",
-                "browser_scan": "browser_product_scan",
-                "feigua": "feigua_scan",
-                "kaogujia": "kaogujia_scan",
-                "ali1688": "ali1688_scan",
-                "multi": "multi_keyword_scan",
-            }[kind]
-            self._open_template_dialog(tpl_key)
         else:
             self._append_chat(
                 "bot",
@@ -2581,97 +2563,6 @@ class App(tk.Tk):
                 "3) 调度层 OpenCore：作业队列 + HTTP API（/api/health、/api/jobs）。\n"
                 "用法：双击指令 → 改参数 → 运行；或直接让我生成流程。",
             )
-
-    def _open_template_dialog(self, tpl_key: str) -> None:
-        """从固化模板新建流程：弹窗收集参数 → build_workflow 填入画布。"""
-        from . import workflow_templates as wt
-        C = theme.C
-        tpl = wt.get_template(tpl_key)
-        if tpl is None:
-            self._append_chat("bot", f"未知流程模板：{tpl_key}")
-            return
-
-        win = tk.Toplevel(self)
-        win.title(f"模板 · {tpl['name']}")
-        win.configure(bg=C["bg"])
-        win.geometry("520x600")
-        self.update_idletasks()
-        px, py = self.winfo_rootx(), self.winfo_rooty()
-        pw, ph = self.winfo_width(), self.winfo_height()
-        x = px + max(0, (pw - 520) // 2)
-        y = py + max(0, (ph - 600) // 3)
-        win.geometry("520x600+%d+%d" % (x, y))
-        win.transient(self)
-        win.grab_set()
-
-        head = tk.Frame(win, bg=C["bg"])
-        head.pack(fill="x", padx=16, pady=(14, 2))
-        tk.Label(head, text=tpl["name"], bg=C["bg"], fg=C["text"],
-                 font=(self.th["family"], 12, "bold")).pack(anchor="w")
-        tk.Label(head, text=tpl["desc"], bg=C["bg"], fg=C["sub"],
-                 font=(self.th["family"], 8), wraplength=480, justify="left").pack(anchor="w", pady=(2, 0))
-
-        body = tk.Frame(win, bg=C["bg"])
-        body.pack(fill="both", expand=True, padx=16, pady=10)
-
-        vars_: Dict[str, tk.StringVar] = {}
-        for key in tpl["params"]:
-            f = wt.PARAM_FIELDS.get(key)
-            if not f:
-                continue
-            row = tk.Frame(body, bg=C["bg"])
-            row.pack(fill="x", pady=(0, 6))
-            tk.Label(row, text=f["label"], bg=C["bg"], fg=C["sub"],
-                     font=(self.th["family"], 8), width=14, anchor="w").pack(side="left")
-            var = tk.StringVar(value=str(f.get("default", "")))
-            vars_[key] = var
-            if f.get("type") == "enum" and f.get("options"):
-                ttk.Combobox(row, textvariable=var, values=f["options"], width=22,
-                              state="readonly", font=(self.th["family"], 9)).pack(
-                    side="left", fill="x", expand=True, ipady=3)
-            else:
-                tk.Entry(row, textvariable=var, bg=C["panel"], fg=C["text"], relief="flat",
-                         insertbackground=C["text"], font=(self.th["family"], 9)).pack(
-                    side="left", fill="x", expand=True, ipady=4)
-            hint = str(f.get("hint") or "")
-            if hint:
-                tk.Label(body, text=hint, bg=C["bg"], fg=C["sub"],
-                         font=(self.th["family"], 7)).pack(anchor="w", padx=(110, 0), pady=(0, 4))
-
-        status = tk.Label(body, text="", bg=C["bg"], fg=C["err"],
-                          font=(self.th["family"], 8), wraplength=480, justify="left")
-        status.pack(anchor="w", pady=(4, 0))
-
-        def collect() -> Dict[str, str]:
-            out: Dict[str, str] = {}
-            for k, v in vars_.items():
-                raw = v.get().strip()
-                out[k] = raw if raw else str(wt.PARAM_FIELDS[k].get("default", ""))
-            return out
-
-        def do_ok():
-            params = collect()
-            try:
-                wf = wt.build_workflow(tpl_key, params)
-            except Exception as e:
-                status.configure(text=f"模板生成失败：{e}")
-                return
-            self.wf = wf
-            self.wf.path = None
-            self.render_steps()
-            win.destroy()
-            self._append_chat(
-                "bot", f"已放入「{wf.name}」：关键词/地区/阈值可在各节点上改，改完直接运行。")
-
-        def do_cancel():
-            win.destroy()
-
-        bar = tk.Frame(win, bg=C["bg"])
-        bar.pack(fill="x", padx=16, pady=(0, 14))
-        tk.Button(bar, text="取消", bg=C["panel2"], fg=C["text"], relief="flat",
-                  font=(self.th["family"], 9), command=do_cancel).pack(side="right", padx=(8, 0))
-        tk.Button(bar, text="生成流程", bg=C["accent"], fg=C["text"], relief="flat",
-                  font=(self.th["family"], 9, "bold"), command=do_ok).pack(side="right")
 
     # ------------------------------------------------------------ 运行
     def _make_ctx(self) -> Ctx:
@@ -3037,10 +2928,6 @@ class App(tk.Tk):
             self.withdraw()
             self._workbench = open_workbench(self)
         except Exception as exc:
-            try:
-                self.show_main()
-            except Exception:
-                pass
             messagebox.showerror("工作台", "打开工作台失败：\n" + str(exc))
 
     @staticmethod
@@ -4519,7 +4406,10 @@ def main():
     except Exception as exc:
         boot("workbench failed: " + repr(exc))
         app._hide_splash()
-        app.deiconify()
+        try:
+            app.destroy()
+        except Exception:
+            pass
     boot("mainloop enter")
     app.mainloop()
 
