@@ -16,7 +16,7 @@ from urllib.parse import urljoin
 from typing import Any, Dict, Iterable, List, Optional
 
 from .config import ROOT
-from . import selection_calibration
+from . import markets, selection_calibration
 
 RUNTIME = ROOT / "runtime"
 OUTPUT_DIR = RUNTIME / "selection"
@@ -239,6 +239,7 @@ FIELDS = [
     "AI分", "AI等级", "AI标签", "AI评分口径", "数据完整度",
     "规则分", "AI分校准", "AI补全", "AI置信度",
     "单件佣金估算", "7天佣金池估算", "估算单件净利", "估算净利率", "利润口径",
+    "1688采购价", "采购价来源",
     "跟品建议", "跟品理由", "风险提示",
     "销量口径", "筛选口径",
     "7天数据来源", "数据可信度", "GMV校验", "缺失字段", "数据校验",
@@ -960,6 +961,20 @@ def _assumption(assumptions: Optional[Dict[str, Any]], key: str, default: float)
         return default
 
 
+def _fx_for_row(row: Dict[str, Any]) -> float:
+    """按行内国家名取离线汇率（1 本币 = ? CNY）；对不上返回 0，由调用方回落假设。"""
+    name = str(row.get("国家/地区") or "").strip()
+    if not name:
+        return 0.0
+    for mname, market in markets.MARKETS.items():
+        if mname in name or name in mname:
+            try:
+                return float(market.get("fx") or 0.0)
+            except Exception:
+                return 0.0
+    return 0.0
+
+
 def estimate_profit(row: Dict[str, Any],
                     assumptions: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """按成本率假设估算单件净利与净利率；缺售价则不可估算，回落佣金口径。
@@ -997,7 +1012,19 @@ def estimate_profit(row: Dict[str, Any],
 
     eff = max(0.0, 1.0 - ret - cod)
     rev = price * eff
-    goods = price * goods_ratio
+    # 商品成本：行内有 1688 真实采购价(CNY)且汇率可用时，按真实采购价折本币；
+    # 否则回落售价成本率假设。缺汇率不臆造，仍按假设口径标注。
+    profit_label = _PROFIT_LABEL_ESTIMATE
+    cny_cost = num(row.get("1688采购价"))
+    real_goods = 0.0
+    if cny_cost > 0:
+        fx = _assumption(assumptions, "fx_cny_per_local", 0.0)
+        if fx <= 0:
+            fx = _fx_for_row(row)
+        if fx > 0:
+            real_goods = cny_cost / fx
+            profit_label = "真实采购价（1688 · CNY 折本币）"
+    goods = real_goods if real_goods > 0 else price * goods_ratio
     duty_cost = goods * duty_r
     last_cost = last_myr * (1 + ret + cod)
     wh_cost = wh_myr * (1 + ret + cod)
@@ -1018,7 +1045,7 @@ def estimate_profit(row: Dict[str, Any],
         "可估算": True,
         "估算单件净利": round(profit, 2),
         "估算净利率": round(margin, 4),
-        "利润口径": _PROFIT_LABEL_ESTIMATE,
+        "利润口径": profit_label,
     }
 
 

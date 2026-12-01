@@ -523,6 +523,13 @@ def test_profit_estimate() -> None:
     high_cost = selection_data.estimate_profit(row, {"goods_cost_ratio": 0.85, "ad_cost_myr": 0})
     assert high_cost["估算净利率"] < 0, "高成本假设下应为负毛利"
 
+    real = selection_data.estimate_profit(
+        {"售价下限": 65.9, "佣金比例": 10, "国家/地区": "马来西亚", "1688采购价": 18})
+    assert "真实采购价" in real["利润口径"], "有采购价且汇率可用时按真实成本口径"
+    nofx = selection_data.estimate_profit(
+        {"售价下限": 65.9, "佣金比例": 10, "国家/地区": "火星", "1688采购价": 18})
+    assert "估算" in nofx["利润口径"], "对不上汇率时回落成本率假设，不臆造折算"
+
     # 阈值归一：带百分号 18% -> 0.18；小数 0.15 保持小数；裸数字 20 -> 0.20。
     p = SelectionPipeline.__new__(SelectionPipeline)
     p._prefs = {}

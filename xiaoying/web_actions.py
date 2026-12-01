@@ -333,6 +333,61 @@ def _open_login(ui: Any) -> None:
     _ensure_native(ui, "selection", then="_open_login_page")
 
 
+# ------------------------------------------------------------- 1688 以图搜款
+
+def _image_at(rows: list, idx: Any) -> str:
+    """按回灌顺序取第 idx 行的主图；越界 / 无主图返回空串。"""
+    try:
+        i = int(idx)
+        row = rows[i]
+    except Exception:
+        return ""
+    return str((row or {}).get("主图") or "").strip()
+
+
+def _start_img_search(ui: Any, img: str, where: str) -> None:
+    def go() -> None:
+        try:
+            ui._open_1688_by_image(img)
+        except Exception as exc:
+            app_log.error("web-img-search", exc, where)
+            toast(ui, "打开 1688 图搜失败。", "error")
+
+    _after(ui, 0, go)
+
+
+def _pick_img_search(ui: Any, payload: Dict[str, Any]) -> None:
+    """选品结果表「搜同款」：按行索引取本次结果主图去 1688 图搜。"""
+    rows = list(getattr(ui, "rows", None) or [])
+    img = _image_at(rows, payload.get("idx"))
+    if not img:
+        toast(ui, "这条商品没有可上传的主图；登录后重跑可补全。", "warn")
+        return
+    _start_img_search(ui, img, "pick")
+
+
+def _lib_img_search(ui: Any, payload: Dict[str, Any]) -> None:
+    """商品库「搜同款」：按回灌顺序取该行主图去 1688 图搜。"""
+    rows = list(getattr(ui, "_products_rows", {}).values())
+    img = _image_at(rows, payload.get("idx"))
+    if not img:
+        toast(ui, "这条商品没有可上传的主图；登录后重跑可补全。", "warn")
+        return
+    _start_img_search(ui, img, "lib")
+
+
+def _img_search_latest(ui: Any, payload: Dict[str, Any]) -> None:
+    """顶部「以图搜款」：取商品库最近一张有主图的商品去 1688 图搜。"""
+    def go() -> None:
+        try:
+            ui._image_search_latest()
+        except Exception as exc:
+            app_log.error("web-img-search", exc, "latest")
+            toast(ui, "打开 1688 图搜失败。", "error")
+
+    _after(ui, 0, go)
+
+
 # ------------------------------------------------------------- 占位动作
 
 def _todo(ui: Any, what: str) -> None:
@@ -361,6 +416,10 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     # 利润（参数表暂未接可编辑输入，先占位；_save_profit_template 留待后续接入）
     "profit_save": lambda ui, p: _todo(ui, "保存利润模板"),
     "profit_import": lambda ui, p: _todo(ui, "导入店铺费率"),
+    # 1688 以图搜款
+    "pick_img_search": lambda ui, p: _pick_img_search(ui, p),
+    "lib_img_search": lambda ui, p: _lib_img_search(ui, p),
+    "img_search_latest": lambda ui, p: _img_search_latest(ui, p),
     # 登录
     "login": lambda ui, p: _open_login(ui),
 }

@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .config import ROOT
 from . import secret_vault
@@ -208,48 +208,69 @@ def normalize_product(item: Dict[str, Any], region: str = "MY") -> Dict[str, Any
     }
 
 
-def _post(path: str, payload: Dict[str, Any], key: str, timeout: float = 30.0) -> Dict[str, Any]:
+def _post(path: str, payload: Dict[str, Any], key: str, timeout: float = 30.0,
+          retries: int = 2) -> Dict[str, Any]:
+    """POST OpenAPI，对可重试错误做有限次指数退避。
+
+    重试：429 限流、5xx 服务端、URLError 网络抖动 / 超时、返回非 JSON。
+    不重试：401 / 403（凭据或权限问题，重试无意义）、其它 4xx、业务 code 报错。
+    """
     raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        BASE_URL + path,
-        data=raw,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Authorization": "Bearer " + key,
-            "User-Agent": "XiaoyingAI/3.13.0 (+Windows; FastMoss OpenAPI)",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            BASE_URL + path,
+            data=raw,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": "Bearer " + key,
+                "User-Agent": "XiaoyingAI/3.13.0 (+Windows; FastMoss OpenAPI)",
+            },
+        )
+        body = ""
         try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read().decode("utf-8", "replace")
             data = json.loads(body)
-        except Exception:
-            data = {}
-        msg = data.get("message") or data.get("msg") or body[:200] or f"HTTP {e.code}"
-        if e.code == 401:
-            msg = "API Key 无效或已过期（401）：请到 FastMoss 控制台重新复制 client_secret"
-        elif e.code == 403:
-            msg = "当前套餐/权限不允许该接口（403）：请确认已开通 OpenAPI 试用或套餐"
-        elif e.code == 429:
-            msg = "请求太频繁（429）：稍等几秒再试"
-        raise FastMossApiError(str(msg)) from None
-    except urllib.error.URLError as e:
-        raise FastMossApiError(f"连不上 FastMoss OpenAPI：{e.reason}") from None
-    try:
-        data = json.loads(body)
-    except Exception:
-        raise FastMossApiError("FastMoss 返回的不是 JSON：" + body[:200]) from None
-    if not isinstance(data, dict):
-        raise FastMossApiError("FastMoss 返回格式异常")
-    if data.get("code") not in (0, "0", None):
-        msg = data.get("message") or data.get("msg") or data.get("error") or f"code={data.get('code')}"
-        raise FastMossApiError(f"FastMoss 接口错误：{msg}")
-    return data
+            if not isinstance(data, dict):
+                raise FastMossApiError("FastMoss 返回格式异常")
+            if data.get("code") not in (0, "0", None):
+                msg = data.get("message") or data.get("msg") or data.get("error") or f"code={data.get('code')}"
+                raise FastMossApiError(f"FastMoss 接口错误：{msg}")
+            return data
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")
+            try:
+                data = json.loads(body)
+            except Exception:
+                data = {}
+            msg = data.get("message") or data.get("msg") or body[:200] or f"HTTP {e.code}"
+            if e.code == 401:
+                msg = "API Key 无效或已过期（401）：请到 FastMoss 控制台重新复制 client_secret"
+            elif e.code == 403:
+                msg = "当前套餐/权限不允许该接口（403）：请确认已开通 OpenAPI 试用或套餐"
+            elif e.code == 429:
+                msg = "请求太频繁（429）：稍等几秒再试"
+            last_exc = FastMossApiError(str(msg))
+            if (e.code == 429 or 500 <= e.code < 600) and attempt < retries:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise last_exc from None
+        except urllib.error.URLError as e:
+            last_exc = FastMossApiError(f"连不上 FastMoss OpenAPI：{e.reason}")
+            if attempt < retries:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise last_exc from None
+        except ValueError:
+            last_exc = FastMossApiError("FastMoss 返回的不是 JSON：" + body[:200])
+            if attempt < retries:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise last_exc from None
+    raise last_exc or FastMossApiError("请求失败")
 
 
 def search_products(keywords: str, region: str = "MY", pagesize: int = 10,

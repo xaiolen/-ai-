@@ -3622,22 +3622,44 @@ class Workbench(tk.Toplevel):
             except Exception:
                 pass
             return
+        # 在主文档与一层 iframe 内查找 file input；跨域 iframe 取不到 contentDocument 时跳过。
+        js_find = ("(function(){function f(d){if(!d)return null;"
+                   "var i=d.querySelector('input[type=file]');if(i)return i;"
+                   "var fr=d.querySelectorAll('iframe');"
+                   "for(var k=0;k<fr.length;k++){try{var j=fr[k].contentDocument;"
+                   "if(j){var x=f(j);if(x)return x;}}catch(e){}}return null;}"
+                   "return f(document)?'yes':'no';})()")
+        js_click = ("(function(){function f(d){if(!d)return null;"
+                    "var i=d.querySelector('input[type=file]');if(i)return i;"
+                    "var fr=d.querySelectorAll('iframe');"
+                    "for(var k=0;k<fr.length;k++){try{var j=fr[k].contentDocument;"
+                    "if(j){var x=f(j);if(x)return x;}}catch(e){}}return null;}"
+                    "var i=f(document);if(i){i.click();return 'clicked';}return 'none';})()")
         try:
             b = browser()
             r = b.start("https://s.1688.com/youyuan/index.htm")
             if r.get("ok"):
                 b.show()
-                b.call("upload_files", {"files": [local]}, timeout=10)
-                # 页面上的 file input 一点就会弹文件选择框，壳子把待注入的文件塞进去
-                js = ("var i=document.querySelector('input[type=file]');"
-                      "if(!i){var f=document.querySelectorAll('iframe');"
-                      "for(var k=0;k<f.length;k++){try{var j=f[k].contentDocument;"
-                      "if(j){i=j.querySelector('input[type=file]');break;}}catch(e){}}}"
-                      "if(i){i.click();'clicked'}else{'none'}")
-                b.call("eval", {"js": js}, timeout=10)
-                post("ok", "已打开 1688 图搜页并上传主图。")
-                return
-            post("warn", f"内置浏览器没起来：{r.get('error')}，改用系统浏览器")
+                # 等上传控件就绪（约 8 秒，0.5 秒轮询一次），避免页面没加载完就注入。
+                ready = False
+                for _ in range(16):
+                    chk = b.call("eval", {"js": js_find}, timeout=10)
+                    if chk.get("result") in (True, "yes"):
+                        ready = True
+                        break
+                    time.sleep(0.5)
+                if ready:
+                    b.call("upload_files", {"files": [local]}, timeout=10)
+                    # 页面上的 file input 一点就会弹文件选择框，壳子把待注入的文件塞进去
+                    click = b.call("eval", {"js": js_click}, timeout=10)
+                    if click.get("result") == "clicked":
+                        post("ok", "已打开 1688 图搜页并上传主图。")
+                        return
+                    post("warn", "没找到可上传的文件入口，改走剪贴板兜底。")
+                else:
+                    post("warn", "1688 图搜页上传控件未就绪，改走剪贴板兜底。")
+            else:
+                post("warn", f"内置浏览器没起来：{r.get('error')}，改用系统浏览器")
         except Exception as exc:
             post("warn", f"上传 1688 图搜失败：{exc}")
 

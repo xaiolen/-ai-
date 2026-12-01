@@ -439,24 +439,29 @@ function table(host, head, rows){
   el(host).innerHTML = h + '</tbody></table>';
 }
 function renderTables(){
-  var PICK_ROWS = (window.__PICK_ROWS && window.__PICK_ROWS.length) ? window.__PICK_ROWS : PICK;
+  var PICK_ROWS = Array.isArray(window.__PICK_ROWS) ? window.__PICK_ROWS : [];
   window.__PICK_ROWS = PICK_ROWS;
-  table('pick-table',
-    ['商品','排名','总 GMV','总销量','达人','售价','运费','佣金','7 天','AI 分','建议','状态','操作'],
-    PICK_ROWS.map(function(p){
-      var tag = p.ai >= 75 ? 'ok' : (p.ai >= 65 ? 'nu' : (p.ai >= 60 ? 'wa' : 'nu'));
-      var img = p.img || '';
-      var imgCell = img
-        ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="">'
-        : '<span class="prod-img ph"></span>';
-      return ['<div class="th">' + imgCell + '<span class="clamp">' + (p.t||'') + '</span></div>',
-        '<span class="n">' + p.r + '</span>', '<span class="n">' + p.gmv + '</span>', '<span class="n">' + p.sale + '</span>',
-        '<span class="n">' + p.daren + '</span>', '<span class="n">' + p.price + '</span>', '<span class="n">' + p.ship + '</span>',
-        '<span class="n">' + p.com + '</span>', '<span class="n up">' + p.s7 + '</span>',
-        '<span class="n" style="font-weight:500">' + p.ai + '</span>',
-        '<span class="tag ' + tag + '">' + p.adv + '</span>', '<span class="tag nu">已入池</span>',
-        '<a class="lnk" href="#">1688 同款</a>'];
-    }));
+  var pickHead = ['商品','排名','总 GMV','总销量','达人','售价','运费','佣金','7 天','AI 分','建议','状态','操作'];
+  if(!PICK_ROWS.length){
+    el('pick-table').innerHTML = '<table><thead><tr>' + pickHead.map(function(x){ return '<th>' + x + '</th>'; }).join('') +
+      '</tr></thead><tbody><tr><td colspan="13" style="padding:56px 0;text-align:center;color:var(--ink3,#98a1b0);font-size:13px">暂无选品结果，先跑一轮选品。</td></tr></tbody></table>';
+  } else {
+    table('pick-table', pickHead,
+      PICK_ROWS.map(function(p, i){
+        var tag = p.ai >= 75 ? 'ok' : (p.ai >= 65 ? 'nu' : (p.ai >= 60 ? 'wa' : 'nu'));
+        var img = p.img || '';
+        var imgCell = img
+          ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="">'
+          : '<span class="prod-img ph"></span>';
+        return ['<div class="th">' + imgCell + '<span class="clamp">' + (p.t||'') + '</span></div>',
+          '<span class="n">' + p.r + '</span>', '<span class="n">' + p.gmv + '</span>', '<span class="n">' + p.sale + '</span>',
+          '<span class="n">' + p.daren + '</span>', '<span class="n">' + p.price + '</span>', '<span class="n">' + p.ship + '</span>',
+          '<span class="n">' + p.com + '</span>', '<span class="n up">' + p.s7 + '</span>',
+          '<span class="n" style="font-weight:500">' + p.ai + '</span>',
+          '<span class="tag ' + tag + '">' + p.adv + '</span>', '<span class="tag nu">已入池</span>',
+          '<a class="lnk" href="javascript:void(0)" data-act="pick_img_search" data-i="' + i + '">搜同款</a>'];
+      }));
+  }
   table('lib-table',
     ['站点','排名','商品标题','类目','售价','运费','佣金','总销量','近 7 天','人气','达人','物流','AI 分','首次采集'],
     LIB.map(function(r){
@@ -659,11 +664,17 @@ window.__xyToast = function(msg, kind){
   t.appendChild(bar); t.appendChild(tx); wrap.appendChild(t);
   setTimeout(function(){ t.style.transition = 'opacity .25s'; t.style.opacity = '0'; setTimeout(function(){ t.remove(); }, 260); }, 3600);
 };
-/* 动作按钮委托：data-act → postMessage('act:<name>') */
+/* 动作按钮委托：data-act → postMessage('act:<name>')；带 data-i 时随行索引传 payload */
 document.addEventListener('click', function(e){
   var b = e.target.closest('[data-act]'); if(!b) return;
+  if(!(window.chrome && window.chrome.webview)) return;
   var act = b.getAttribute('data-act');
-  if(window.chrome && window.chrome.webview){ window.chrome.webview.postMessage('act:' + act); }
+  var idx = b.getAttribute('data-i');
+  if(idx !== null && idx !== ''){
+    window.chrome.webview.postMessage('act:' + act + ':' + JSON.stringify({ idx: Number(idx) }));
+  } else {
+    window.chrome.webview.postMessage('act:' + act);
+  }
 });
 /* 选品结果：主图灯箱放大 */
 (function(){

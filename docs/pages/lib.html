@@ -419,10 +419,10 @@ function renderTables(){
     }));
   var LIB_ROWS = Array.isArray(window.__LIB_ROWS) ? window.__LIB_ROWS : [];
   window.__LIB_ROWS = LIB_ROWS;
-  var libHead = ['','主图','站点','排名','商品标题','类目','售价','运费','佣金','总销量','近 7 天','人气','达人','物流','AI 分','首次采集'];
+  var libHead = ['','主图','站点','排名','商品标题','类目','售价','运费','佣金','总销量','近 7 天','人气','达人','物流','AI 分','首次采集','搜同款'];
   var libBody;
   if(!LIB_ROWS.length){
-    libBody = '<tr><td colspan="16" style="padding:56px 0;text-align:center;color:var(--ink3,#98a1b0);font-size:13px">暂无商品，接入店铺后自动拉取本机商品</td></tr>';
+    libBody = '<tr><td colspan="17" style="padding:56px 0;text-align:center;color:var(--ink3,#98a1b0);font-size:13px">暂无商品，接入店铺后自动拉取本机商品</td></tr>';
   } else {
     libBody = LIB_ROWS.map(function(r, i){
       var img = r.img || '';
@@ -438,7 +438,8 @@ function renderTables(){
         '<span class="n">' + (r.sale||'') + '</span>','<span class="n">' + (r.s7||'') + '</span>',
         '<span class="n">' + (r.pop||'') + '</span>','<span class="n">' + (r.daren||'') + '</span>',
         '<span class="n">' + (r.mode||'') + '</span>',
-        '<span class="n" style="font-weight:500">' + (r.ai||'') + '</span>','<span class="n">' + (r.first||'') + '</span>'];
+        '<span class="n" style="font-weight:500">' + (r.ai||'') + '</span>','<span class="n">' + (r.first||'') + '</span>',
+        '<a class="lnk" href="javascript:void(0)" data-act="lib_img_search" data-i="' + i + '">搜同款</a>'];
       return '<tr>' + cells.map(function(c){ return '<td>' + c + '</td>'; }).join('') + '</tr>';
     }).join('');
   }
@@ -635,11 +636,17 @@ window.__xyToast = function(msg, kind){
   t.appendChild(bar); t.appendChild(tx); wrap.appendChild(t);
   setTimeout(function(){ t.style.transition = 'opacity .25s'; t.style.opacity = '0'; setTimeout(function(){ t.remove(); }, 260); }, 3600);
 };
-/* 动作按钮委托：data-act → postMessage('act:<name>') */
+/* 动作按钮委托：data-act → postMessage('act:<name>')；带 data-i 时随行索引传 payload */
 document.addEventListener('click', function(e){
   var b = e.target.closest('[data-act]'); if(!b) return;
+  if(!(window.chrome && window.chrome.webview)) return;
   var act = b.getAttribute('data-act');
-  if(window.chrome && window.chrome.webview){ window.chrome.webview.postMessage('act:' + act); }
+  var idx = b.getAttribute('data-i');
+  if(idx !== null && idx !== ''){
+    window.chrome.webview.postMessage('act:' + act + ':' + JSON.stringify({ idx: Number(idx) }));
+  } else {
+    window.chrome.webview.postMessage('act:' + act);
+  }
 });
 /* 商品库：全选联动 / 主图灯箱放大 / 删除选中回传 */
 (function(){
