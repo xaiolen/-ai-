@@ -71,7 +71,6 @@ def _write_crash(where: str, text: str) -> str:
         return ""
 from .screen import capture, downscale
 from .selector_store import get_store as get_selector_store
-from .splash import SplashPlayer
 from .vision import OCR, LLM
 from .workflow import Runner, Step, Workflow
 
@@ -324,82 +323,16 @@ class App(tk.Tk):
         self.after(120, self._poll)
 
     def _show_splash(self):
-        """启动动画：优先交给 WebView2 高刷宿主，失败才退回 Tk 静态加载窗。"""
+        """开屏动画已移除：启动不再播放引导动画，主窗直接进入工作台。"""
         self._splash = None
         self._tk_splash = None
-        if os.environ.get("XIAOYING_NO_SPLASH") == "1":
-            return
-        try:
-            player = SplashPlayer()
-            if not player.is_first_run_today():
-                return
-            if player.start():
-                self._splash = player
-                return
-        except Exception:
-            pass
-        self._show_tk_splash()
-
-    def _show_tk_splash(self):
-        """旧版 Tk 加载窗，仅作为 WebView2 不可用时的兜底。"""
-        try:
-            sp = tk.Toplevel(self)
-            sp.overrideredirect(True)
-            sp.configure(bg=theme.C["panel"])
-            w, h = 420, 150
-            x = max(0, (self.winfo_screenwidth() - w) // 2)
-            y = max(0, (self.winfo_screenheight() - h) // 3)
-            sp.geometry(f"{w}x{h}+{x}+{y}")
-            tk.Frame(sp, bg=theme.C["accent"], height=4).pack(fill="x")
-            tk.Label(sp, text="小莹正在启动", bg=theme.C["panel"], fg=theme.C["text"],
-                     font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w", padx=24, pady=(18, 2))
-            tk.Label(sp, text="正在准备工作台、流程自动化与本地模型服务…", bg=theme.C["panel"], fg=theme.C["sub"],
-                     font=("Microsoft YaHei UI", 9)).pack(anchor="w", padx=24)
-            tk.Label(sp, text="小莹  ·  智能自动化", bg=theme.C["panel"], fg=theme.C["sub"],
-                     font=("Microsoft YaHei UI", 8)).pack(anchor="w", padx=24, pady=(14, 0))
-            sp.attributes("-topmost", True)
-            sp.update()
-            self._tk_splash = sp
-            # 兜底加载窗最多陪 4.5 秒：开屏是“表示正在启动”，不是让用户看动画等进度
-            self.after(4500, self._hide_splash)
-        except Exception:
-            self._tk_splash = None
 
     def _hide_splash(self, force: bool = False):
-        """主界面就绪后让动画自然播完；退出程序时用 force 立即结束。"""
-        player = getattr(self, "_splash", None)
+        """退出程序时用 force 立即收尾；正常就绪后直接显示工作台。"""
         self._splash = None
-        if player is not None:
-            try:
-                if force:
-                    player.stop(force=True)
-                else:
-                    player.request_close()
-            except Exception:
-                pass
-        sp = getattr(self, "_tk_splash", None)
         self._tk_splash = None
-        if sp is not None:
-            try:
-                sp.destroy()
-            except Exception:
-                pass
         if force:
             return
-        if player is None:
-            self._reveal_workbench()
-            return
-        self.after(200, self._wait_splash_closed, player)
-
-    def _wait_splash_closed(self, player):
-        """等启动动画进程真正退出后再显示工作台，避免动画后面露出主界面。"""
-        try:
-            proc = getattr(player, "proc", None)
-            if proc is not None and proc.poll() is None:
-                self.after(200, self._wait_splash_closed, player)
-                return
-        except Exception:
-            pass
         self._reveal_workbench()
 
     def _reveal_workbench(self, force_show: bool = False):
@@ -3265,7 +3198,7 @@ class App(tk.Tk):
                 if paths:
                     _row("webview2", True, "已安装 · " + os.path.basename(os.path.dirname(paths[0])))
                 else:
-                    _row("webview2", False, "未检测到（内置浏览器/启动动画可能打不开）")
+                    _row("webview2", False, "未检测到（内置浏览器可能打不开）")
             except Exception as exc:
                 _row("webview2", False, "检测失败", str(exc)[:80])
             # 磁盘

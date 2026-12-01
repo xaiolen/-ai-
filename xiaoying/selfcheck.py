@@ -53,7 +53,6 @@ REQUIRED_FILES = [
     "run_autopilot.py",
     "run_gateway.py",
     "xiaoying_browser_host.py",
-    "xiaoying_splash_host.py",
     "config.example.json",
     "requirements.txt",
     "README.md",

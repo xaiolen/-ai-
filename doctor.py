@@ -359,7 +359,7 @@ def check_all() -> List[Dict[str, Any]]:
     except Exception:
         pass
     items.append(_item("webview2", "WebView2", True if wv else False,
-                       "已安装" if wv else "缺少 WebView2（内置浏览器/启动动画会打不开）",
+                       "已安装" if wv else "缺少 WebView2（内置浏览器会打不开）",
                        "" if wv else "自动修复会尝试静默安装"))
 
     # 磁盘 / 修复补丁 / 最近崩溃
