@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 
 from .config import ROOT
 from . import secret_vault
+from . import __version__
 
 RUNTIME = ROOT / "runtime"
 KEY_PATH = RUNTIME / "fastmoss_api.json"
@@ -144,8 +145,10 @@ def status() -> Dict[str, Any]:
 def _num(value: Any) -> float:
     text = str(value or "").replace(",", "").replace("\u00a0", "").strip()
     mult = 1.0
-    if text.endswith("万"):
-        mult, text = 1e4, text[:-1]
+    for unit, factor in (("亿", 1e8), ("万", 1e4), ("千", 1e3)):
+        if unit in text:
+            mult = factor
+            break
     m = re.search(r"-?[0-9]+(?:\.[0-9]+)?", text)
     try:
         return float(m.group(0)) * mult if m else 0.0
@@ -226,7 +229,7 @@ def _post(path: str, payload: Dict[str, Any], key: str, timeout: float = 30.0,
                 "Content-Type": "application/json",
                 "Accept": "application/json",
                 "Authorization": "Bearer " + key,
-                "User-Agent": "XiaoyingAI/3.13.0 (+Windows; FastMoss OpenAPI)",
+                "User-Agent": f"XiaoyingAI/{__version__} (+Windows; FastMoss OpenAPI)",
             },
         )
         body = ""

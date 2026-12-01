@@ -501,6 +501,26 @@ def test_threshold_parse() -> None:
     print("[ok] 佣金/利润阈值百分比解析")
 
 
+def test_fastmoss_api() -> None:
+    from . import fastmoss_api
+    from . import __version__
+    assert fastmoss_api._num("1.2万") == 12000.0
+    assert fastmoss_api._num("3.5亿") == 3.5e8
+    assert fastmoss_api._num("2千") == 2000.0
+    assert fastmoss_api._num("1,234") == 1234.0
+    assert fastmoss_api._num("--") == 0.0
+    row = fastmoss_api.normalize_product({
+        "product_id": "P1", "title": "测试", "price": "RM 25.90",
+        "commission_rate": "12.5%", "day7_units_sold": "320", "creator_count": "18",
+    }, region="MY")
+    assert row["商品ID"] == "P1"
+    assert abs(row["售价数值"] - 25.90) < 1e-9
+    assert abs(row["佣金比例"] - 12.5) < 1e-9
+    assert row["近7天销量"] == 320
+    assert fastmoss_api.__version__ == __version__
+    print("[ok] FastMoss API：单位换算/字段映射/版本号跟随")
+
+
 def test_profit_estimate() -> None:
     from . import selection_data, config
     from .selection_pipeline import SelectionPipeline
@@ -780,7 +800,7 @@ def main() -> int:
              test_agent_eval, test_subgoal_split, test_trail_compaction,
              test_subgoal_rule, test_success_conclusion, test_merge_lists_executor,
              test_complex_endpoint,
-             test_threshold_parse, test_profit_estimate, test_knowledge_repo, test_browser_profile_proxy,
+             test_threshold_parse, test_fastmoss_api, test_profit_estimate, test_knowledge_repo, test_browser_profile_proxy,
              test_backoff, test_selection_table, test_feigua_platform,
              test_retention_cleanup, test_backup_restore, test_app_log,
              test_ui_backup_actions, test_feigua_row_mapping, test_selection_brain,
