@@ -379,6 +379,13 @@ class App(tk.Tk):
             pass
 
     def _on_close(self):
+        # 点叉即退：主线程第一步先 withdraw 把窗口从屏幕隐藏（毫秒级），随后只做
+        # 不阻塞的标志置位；所有会阻塞的服务停止 / 线程 join / WebView2 宿主释放 /
+        # 子进程清理全部丢到后台 daemon 线程，主线程不等待，立即 destroy 退出 mainloop。
+        try:
+            self.withdraw()
+        except Exception:
+            pass
         try:
             self._hide_splash(force=True)
         except Exception:
@@ -386,44 +393,6 @@ class App(tk.Tk):
         try:
             self.abort.set()
             self.debug.stop()
-        except Exception:
-            pass
-        try:
-            if getattr(self, "gateway", None):
-                self.gateway.stop()
-        except Exception:
-            pass
-        try:
-            from .browser import browser
-            browser().close()
-        except Exception:
-            pass
-        try:
-            if getattr(self, "ollama", None):
-                self.ollama.stop()
-        except Exception:
-            pass
-        try:
-            wb = getattr(self, "_workbench", None)
-            if wb is not None:
-                wb.stop_event.set()
-                if getattr(wb, "worker", None) and wb.worker.is_alive():
-                    wb.worker.join(timeout=15)
-        except Exception:
-            pass
-        # 优雅释放 WebView2 宿主（驾驶舱/银白两套）与帧钟，再走兜底杀树，
-        # 避免点叉后 msedgewebview2 子进程或动画 after 链残留。
-        try:
-            wb = getattr(self, "_workbench", None)
-            if wb is not None:
-                from . import cockpit_web, silver_web
-                cockpit_web.shutdown(wb)
-                silver_web.shutdown(wb)
-        except Exception:
-            pass
-        try:
-            from .frame_clock import shutdown_all
-            shutdown_all()
         except Exception:
             pass
         try:
@@ -438,14 +407,64 @@ class App(tk.Tk):
             self._instance_lock.release()
         except Exception:
             pass
-        # 兜底：按安装目录清理所有残留子进程（浏览器 host、选品/网关线程派生进程、
-        # 模型子进程等），避免点叉叉后后台仍有进程在跑。排除当前主进程自身。
+
+        def _close_bg():
+            try:
+                wb = getattr(self, "_workbench", None)
+                if wb is not None:
+                    try:
+                        wb.stop_event.set()
+                        if getattr(wb, "worker", None) and wb.worker.is_alive():
+                            wb.worker.join(timeout=3)
+                    except Exception:
+                        pass
+                # 先兜底清理残留子进程（浏览器 host、选品/网关线程派生进程、模型子进程等），
+                # 排除当前主进程自身；再做各服务的优雅释放。
+                try:
+                    from . import proc_util
+                    proc_util.kill_root_tree(str(ROOT), None, self_pid=os.getpid())
+                except Exception:
+                    pass
+                try:
+                    if getattr(self, "gateway", None):
+                        self.gateway.stop()
+                except Exception:
+                    pass
+                try:
+                    from .browser import browser
+                    browser().close()
+                except Exception:
+                    pass
+                try:
+                    if getattr(self, "ollama", None):
+                        self.ollama.stop()
+                except Exception:
+                    pass
+                # 优雅释放 WebView2 宿主（驾驶舱/银白两套）与帧钟。
+                try:
+                    if wb is not None:
+                        from . import cockpit_web, silver_web
+                        cockpit_web.shutdown(wb)
+                        silver_web.shutdown(wb)
+                except Exception:
+                    pass
+                try:
+                    from .frame_clock import shutdown_all
+                    shutdown_all()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
         try:
-            from . import proc_util
-            proc_util.kill_root_tree(str(ROOT), None, self_pid=os.getpid())
+            _t = threading.Thread(target=_close_bg, name="close-bg", daemon=True)
+            _t.start()
         except Exception:
             pass
-        self.destroy()
+        try:
+            self.destroy()
+        except Exception:
+            pass
 
     def _idle_work_off(self) -> bool:
         """「不点开始就不干活」：设置里 no_idle_work 默认开。

@@ -272,14 +272,6 @@ var PICK = [
   { t:'车载无线吸尘器 大吸力便携', r:'TOP 18', gmv:'RM 61.2k', sale:'4.6k', daren:'141', price:'RM 89.00', ship:'7.60', com:'6%', s7:'+3%', ai:58, adv:'暂不' },
   { t:'LED 化妆镜 三色光可调', r:'TOP 22', gmv:'RM 48.9k', sale:'7.8k', daren:'221', price:'RM 33.50', ship:'3.90', com:'8%', s7:'+12%', ai:71, adv:'观察' }
 ];
-var LIB = [
-  ['马来西亚','TOP 03','便携折叠洗衣机 迷你家用宿舍两用','洗衣机/清洁电器','RM 79.90','6.50','6%','12.8k','3.1k','92','412','本地仓','86','03-18'],
-  ['马来西亚','TOP 07','磁吸无线充电支架 三合一可折叠','手机配件','RM 45.90','4.80','8%','9.4k','2.4k','88','268','本地仓','74','03-18'],
-  ['泰国','TOP 11','宠物自动喂食器 定时定量 4L','宠物用品','RM 139.00','8.20','6%','6.1k','1.8k','81','196','跨境直发','79','03-17'],
-  ['马来西亚','TOP 14','高腰塑形裤 无痕收腹 提臀','女士内衣','RM 39.90','4.20','9%','11.2k','2.9k','77','503','本地仓','62','03-17'],
-  ['新加坡','TOP 18','车载无线吸尘器 大吸力便携','汽车用品','RM 89.00','7.60','6%','4.6k','0.9k','69','141','跨境直发','58','03-16'],
-  ['马来西亚','TOP 22','LED 化妆镜 三色光可调','美妆工具','RM 33.50','3.90','8%','7.8k','2.2k','74','221','本地仓','71','03-16']
-];
 var LOGS = [
   ['ok','10:15:03','已切换到 FastMoss 榜单 · 马来西亚 / 美妆个护'],
   ['', '10:15:04','网页模式启动：不消耗 FastMoss 额度'],
@@ -425,19 +417,19 @@ function renderTables(){
         '<span class="tag ' + tag + '">' + p.adv + '</span>', '<span class="tag nu">已入池</span>',
         '<a class="lnk" href="#">1688 同款</a>'];
     }));
-  var LIB_ROWS = Array.isArray(window.__LIB_ROWS) ? window.__LIB_ROWS : LIB.map(function(r){
-    return { site:r[0], rank:r[1], title:r[2], cat:r[3], price:r[4], ship:r[5], com:r[6],
-      sale:r[7], s7:r[8], pop:r[9], daren:r[10], mode:r[11], ai:r[12], first:r[13], img:'', key:'', platform:'' };
-  });
+  var LIB_ROWS = Array.isArray(window.__LIB_ROWS) ? window.__LIB_ROWS : [];
   window.__LIB_ROWS = LIB_ROWS;
-  table('lib-table',
-    ['','主图','站点','排名','商品标题','类目','售价','运费','佣金','总销量','近 7 天','人气','达人','物流','AI 分','首次采集'],
-    LIB_ROWS.map(function(r, i){
+  var libHead = ['','主图','站点','排名','商品标题','类目','售价','运费','佣金','总销量','近 7 天','人气','达人','物流','AI 分','首次采集'];
+  var libBody;
+  if(!LIB_ROWS.length){
+    libBody = '<tr><td colspan="16" style="padding:56px 0;text-align:center;color:var(--ink3,#98a1b0);font-size:13px">暂无商品，接入店铺后自动拉取本机商品</td></tr>';
+  } else {
+    libBody = LIB_ROWS.map(function(r, i){
       var img = r.img || '';
       var imgCell = img
         ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="">'
         : '<span class="prod-img ph"></span>';
-      return ['<input type="checkbox" class="lib-chk" data-i="' + i + '">',
+      var cells = ['<input type="checkbox" class="lib-chk" data-i="' + i + '">',
         imgCell,
         '<span class="n">' + (r.site||'') + '</span>','<span class="n">' + (r.rank||'') + '</span>',
         '<span class="clamp">' + (r.title||'') + '</span>',
@@ -447,7 +439,10 @@ function renderTables(){
         '<span class="n">' + (r.pop||'') + '</span>','<span class="n">' + (r.daren||'') + '</span>',
         '<span class="n">' + (r.mode||'') + '</span>',
         '<span class="n" style="font-weight:500">' + (r.ai||'') + '</span>','<span class="n">' + (r.first||'') + '</span>'];
-    }));
+      return '<tr>' + cells.map(function(c){ return '<td>' + c + '</td>'; }).join('') + '</tr>';
+    }).join('');
+  }
+  el('lib-table').innerHTML = '<table><thead><tr>' + libHead.map(function(x){ return '<th>' + x + '</th>'; }).join('') + '</tr></thead><tbody>' + libBody + '</tbody></table>';
 }
 /* 后端真实行回灌：Python 导航完成后注入 __LIB_ROWS 并重渲染商品库表 */
 window.__hydrateLib = function(rows){

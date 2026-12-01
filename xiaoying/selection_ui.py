@@ -7245,33 +7245,84 @@ class Workbench(tk.Toplevel):
             pass
 
     def _close(self) -> None:
+        # 点叉即退：先 withdraw 隐藏窗口；宿主释放、浏览器关闭、流水线中止、线程池
+        # 与子进程清理全部丢后台 daemon 线程，主线程不弹确认框、不 join 等待，直接销毁。
+        try:
+            self.withdraw()
+        except Exception:
+            pass
         try:
             cursor_layer.detach()
         except Exception:
             pass
         try:
-            from . import silver_web
-            silver_web.shutdown(self)
-        except Exception:
-            pass
-        try:
-            from . import cockpit_web
-            cockpit_web.shutdown(self)
-        except Exception:
-            pass
-        if self.worker and self.worker.is_alive():
-            if not messagebox.askyesno("流水线在跑", "关闭工作台会中止流水线，确定吗？", parent=self):
-                return
             self.stop_event.set()
+        except Exception:
+            pass
+
+        def _close_bg():
             try:
-                from .browser import browser
-                browser().close()
+                if self.worker and self.worker.is_alive():
+                    try:
+                        self.worker.join(timeout=3)
+                    except Exception:
+                        pass
+                try:
+                    browser().close()
+                except Exception:
+                    pass
+                # 根窗 App 侧服务停止（程序内 destroy 不会再走 App._on_close，这里兜底）
+                try:
+                    _app = getattr(self, "app", None)
+                    if _app is not None:
+                        try:
+                            _app.abort.set()
+                        except Exception:
+                            pass
+                        try:
+                            _app.debug.stop()
+                        except Exception:
+                            pass
+                        if getattr(_app, "gateway", None):
+                            try:
+                                _app.gateway.stop()
+                            except Exception:
+                                pass
+                        if getattr(_app, "ollama", None):
+                            try:
+                                _app.ollama.stop()
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                try:
+                    from . import proc_util
+                    from .config import ROOT
+                    proc_util.kill_root_tree(str(ROOT), None, self_pid=os.getpid())
+                except Exception:
+                    pass
+                try:
+                    from . import silver_web
+                    silver_web.shutdown(self)
+                except Exception:
+                    pass
+                try:
+                    from . import cockpit_web
+                    cockpit_web.shutdown(self)
+                except Exception:
+                    pass
+                try:
+                    from .frame_clock import shutdown_all
+                    shutdown_all()
+                except Exception:
+                    pass
             except Exception:
                 pass
-            try:
-                self.worker.join(timeout=20)
-            except Exception:
-                pass
+
+        try:
+            threading.Thread(target=_close_bg, name="wb-close-bg", daemon=True).start()
+        except Exception:
+            pass
         try:
             if getattr(self, "_thumb_pool", None) is not None:
                 self._thumb_pool.shutdown(wait=False, cancel_futures=True)
@@ -7290,10 +7341,13 @@ class Workbench(tk.Toplevel):
             except Exception:
                 pass
         try:
+            self._remember_geometry()
+        except Exception:
+            pass
+        try:
             self.app.destroy()
         except Exception:
             pass
-        self._remember_geometry()
         self.destroy()
 
     # ------------------------------------------------------------ 网页回灌
