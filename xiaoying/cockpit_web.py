@@ -116,6 +116,14 @@ def _create(ui):
             if key in _PAGE_URL:
                 ui.after(0, lambda k=key: navigate_page(ui, k))
             return
+        # 静态稿按钮动作：跑榜 / 导出 / 备份 / 存库 / 登录等桥接回 Python 流水线
+        if text.startswith("act:"):
+            try:
+                from . import web_actions
+                ui.after(0, lambda t=text: web_actions.dispatch(ui, t))
+            except Exception:
+                pass
+            return
         fn = _OPEN_MAP.get(text)
         if not fn:
             return

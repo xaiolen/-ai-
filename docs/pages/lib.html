@@ -150,6 +150,18 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 ::-webkit-scrollbar-track{background:transparent}
 
 /* 单页版：仅本页可切换，其余入口已禁用 */
+/* 动作回灌 toast（Python 经 host.js 调 window.__xyToast） */
+#xy-toast-wrap{position:fixed;top:22px;left:50%;transform:translateX(-50%);z-index:9999;
+  display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
+.xy-toast{pointer-events:auto;display:flex;align-items:center;gap:10px;max-width:560px;
+  padding:11px 16px;border-radius:12px;background:rgba(13,20,32,.92);color:#eef3f7;font-size:13px;
+  line-height:1.5;box-shadow:0 12px 30px -12px rgba(13,20,32,.5);border:1px solid rgba(255,255,255,.08);
+  animation:xytoast-in .18s ease}
+.xy-toast .bar{width:3px;align-self:stretch;border-radius:3px;background:var(--accent)}
+.xy-toast.ok .bar{background:var(--ok)}
+.xy-toast.warn .bar{background:var(--warn)}
+.xy-toast.error .bar{background:var(--bad)}
+@keyframes xytoast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 </style>
 </head>
 <body>
@@ -181,7 +193,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       <div class="crumb">工作台 <b>/</b> 商品库</div>
       <div class="h1row" style="margin-top:8px">
         <h1>商品库<s>本机已采集全量商品 · 支持离线浏览与批量导出</s></h1>
-        <div class="sp"><span class="pill am"><i></i>3 件商品缺图，可重试</span><button class="btn sm gh">备份数据库</button><button class="btn sm">导出 CSV</button></div>
+        <div class="sp"><span class="pill am"><i></i>3 件商品缺图，可重试</span><button class="btn sm gh" data-act="lib_backup">备份数据库</button><button class="btn sm" data-act="lib_export">导出 CSV</button></div>
       </div>
     </div>
     <div class="band" style="grid-template-columns:repeat(4,1fr)">
@@ -193,9 +205,9 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
     <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
       <div class="ch">
         <span class="chk"><i></i>全选</span>
-        <button class="btn sm gh" style="color:var(--bad)">删除选中</button>
-        <button class="btn sm gh">重试缺图</button>
-        <button class="btn sm gh">合并重复主题</button>
+        <button class="btn sm gh" style="color:var(--bad)" data-act="lib_delete">删除选中</button>
+        <button class="btn sm gh" data-act="lib_retry_img">重试缺图</button>
+        <button class="btn sm gh" data-act="lib_merge">合并重复主题</button>
         <div class="sp">
           <span class="fld"><label>平台</label><select class="inp" style="width:118px"><option>全部平台</option><option>TikTok 马来西亚</option><option>TikTok 泰国</option><option>抖音</option></select></span>
           <span class="fld"><input class="inp" style="width:210px" placeholder="搜索标题 / 类目 / 达人"></span>
@@ -381,9 +393,6 @@ function renderFilters(){
   h += '<div class="frow"><div class="k">采集方式</div><div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">'
     + '<span class="chip on">以图搜款 · 从商品库取最近一张主图</span><span class="chk"><i></i>同时采集投资分析</span>'
     + '<span class="hint">详情页多开一次可提速度，略增风险</span></div></div>';
-  h += '<div class="frow"><div class="k">上架时间</div><div class="fld">'
-    + '<input class="inp" style="width:140px" placeholder="YYYY-MM-DD"><span class="hint">→</span>'
-    + '<input class="inp" style="width:140px" placeholder="留空 = 不限"><span class="hint">可选</span></div></div>';
   el('filters').innerHTML = h;
   el('filters').addEventListener('click', function(e){
     var c = e.target.closest('.chip'); if(!c || c.classList.contains('more')) return;
@@ -596,6 +605,23 @@ document.getElementById('nav').addEventListener('click', function(e){
   if(NAV_KEY[pg] && window.chrome && window.chrome.webview){
     window.chrome.webview.postMessage('page:' + NAV_KEY[pg]);
   }
+});
+/* Python 回灌 toast：宿主经 host.js 调 window.__xyToast(msg, kind) */
+window.__xyToast = function(msg, kind){
+  kind = kind || 'info';
+  var wrap = document.getElementById('xy-toast-wrap');
+  if(!wrap){ wrap = document.createElement('div'); wrap.id = 'xy-toast-wrap'; document.body.appendChild(wrap); }
+  var t = document.createElement('div'); t.className = 'xy-toast ' + kind;
+  var bar = document.createElement('span'); bar.className = 'bar';
+  var tx = document.createElement('span'); tx.textContent = String(msg == null ? '' : msg);
+  t.appendChild(bar); t.appendChild(tx); wrap.appendChild(t);
+  setTimeout(function(){ t.style.transition = 'opacity .25s'; t.style.opacity = '0'; setTimeout(function(){ t.remove(); }, 260); }, 3600);
+};
+/* 动作按钮委托：data-act → postMessage('act:<name>') */
+document.addEventListener('click', function(e){
+  var b = e.target.closest('[data-act]'); if(!b) return;
+  var act = b.getAttribute('data-act');
+  if(window.chrome && window.chrome.webview){ window.chrome.webview.postMessage('act:' + act); }
 });
 /* 启动 */
 var stage = document.getElementById('stage');
