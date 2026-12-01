@@ -554,6 +554,9 @@ def test_profit_estimate() -> None:
     assert 0.0 <= norm["return_rate"] <= 1.0, "非法退货率回落默认且在区间内"
     bad = selection_data.normalize_profit_cfg({"min_margin": "150"})
     assert bad["min_margin"] == 1.0, "比率越顶 clamp 到 1"
+    # 汇率覆盖键必须被规整保留，不能被白名单丢弃；0 表示未覆盖。
+    fx_norm = selection_data.normalize_profit_cfg({"fx_cny_per_local": "7.24"})
+    assert abs(fx_norm["fx_cny_per_local"] - 7.24) < 1e-9, "汇率覆盖键保留"
     print("[ok] 估算利润口径：缺售价回落、成本假设估算、净利率阈值归一、假设配置规整")
 
 

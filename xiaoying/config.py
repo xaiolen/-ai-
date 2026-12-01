@@ -299,6 +299,7 @@ DEFAULTS: Dict[str, Any] = {
         "cod_resale_ratio": 0.80,  # 拒收退回可二次销售比例
         "retfee_myr": 3.0,         # 退货处理费 MYR/次
         "codfee_myr": 6.5,         # COD 拒收处理费 MYR/次
+        "fx_cny_per_local": 0.0,   # 汇率覆盖（1 本币 = ? CNY）；0 回落按国家名匹配离线表
     },
     # 在线仓库知识库：知识文档放 GitHub/Gitee 静态仓库，运行时抓 raw 文本按关键词召回。
     # enabled=false 或 owner/repo/files 为空时不联网，静默回落本地记忆。

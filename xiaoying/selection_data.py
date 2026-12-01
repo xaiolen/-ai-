@@ -1055,6 +1055,8 @@ PROFIT_RATIO_KEYS = ("goods_cost_ratio", "duty_rate", "platform_rate", "payment_
                      "resale_ratio", "cod_resale_ratio")
 PROFIT_MONEY_KEYS = ("last_cost_myr", "wh_cost_myr", "other_cost_myr", "ad_cost_myr",
                      "retfee_myr", "codfee_myr")
+# 离线汇率覆盖（1 本币 = ? CNY）；0 表示未覆盖，回落按国家名匹配离线表。
+PROFIT_FX_KEYS = ("fx_cny_per_local",)
 
 
 def _ratio_value(raw: Any, default: float) -> float:
@@ -1092,6 +1094,8 @@ def normalize_profit_cfg(raw: Optional[Dict[str, Any]],
         out[k] = round(_ratio_value(raw.get(k, d.get(k)), float(d.get(k, 0.0))), 4)
     for k in PROFIT_MONEY_KEYS:
         out[k] = round(_money_value(raw.get(k, d.get(k)), float(d.get(k, 0.0))), 2)
+    for k in PROFIT_FX_KEYS:
+        out[k] = round(_money_value(raw.get(k, d.get(k)), float(d.get(k, 0.0))), 4)
     return out
 
 

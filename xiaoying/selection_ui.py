@@ -3601,9 +3601,21 @@ class Workbench(tk.Toplevel):
         注意：整段（下载主图 / 起浏览器 / 注入文件 / 剪贴板兜底）都可能耗时几秒到二十秒，
         一律放后台线程，主线程只更新状态文字，绝不冻界面。
         """
+        # 重入保护：连续点两行会起两个 worker 抢同一浏览器的文件注入队列，
+        # 待上一次收尾（含兜底）后再允许下一次。
+        if getattr(self, "_img_search_busy", False):
+            self.log("上一次 1688 图搜还在准备，请稍候再点。", "warn")
+            return
+        self._img_search_busy = True
         self.log("正在准备主图并打开 1688 图搜页…", "info")
-        threading.Thread(target=self._image_search_worker, args=(img,),
-                         name="img-search-1688", daemon=True).start()
+
+        def _run() -> None:
+            try:
+                self._image_search_worker(img)
+            finally:
+                self._img_search_busy = False
+
+        threading.Thread(target=_run, name="img-search-1688", daemon=True).start()
 
     def _image_search_worker(self, img: str) -> None:
         """后台线程：下载主图 → 起浏览器 → 注入上传；失败退回剪贴板兜底。"""
@@ -3637,7 +3649,9 @@ class Workbench(tk.Toplevel):
                     "var i=f(document);if(i){i.click();return 'clicked';}return 'none';})()")
         try:
             b = browser()
-            r = b.start("https://s.1688.com/youyuan/index.htm")
+            # 用 new_tab 而不是 start：浏览器已在跑榜单时 start 只复用进程、不导航，
+            # 会停留在旧页面找不到上传控件；new_tab 另开标签并切过去，保留榜单页。
+            r = b.new_tab("https://s.1688.com/youyuan/index.htm")
             if r.get("ok"):
                 b.show()
                 # 等上传控件就绪（约 8 秒，0.5 秒轮询一次），避免页面没加载完就注入。
@@ -3673,28 +3687,36 @@ class Workbench(tk.Toplevel):
             post("warn", f"以图搜款打开失败：{exc}")
 
     def _localize_image(self, img: str) -> str:
-        """把主图变成本地绝对路径：本地文件直接用，http 链接先下载到缓存目录。"""
+        """把主图变成本地绝对路径：本地文件直接用，http 链接先下载到缓存目录。
+
+        下载走 imagefetch（curl 优先 + 图片 magic 校验），与流水线主图一致：
+        FastMoss 图床会按 Python TLS 指纹返回 567 拦截码，裸 urllib 容易把
+        HTML 错误页当成图存下来，再上传给 1688 就搜不到同款。
+        """
         img = str(img or "").strip()
         if not img:
             return ""
         if not img.lower().startswith("http"):
             return img if os.path.exists(img) else ""
         try:
+            from .config import ROOT
             import hashlib
-            import urllib.request
-            cache = os.path.join(os.path.dirname(os.path.dirname(
-                os.path.abspath(__file__))), "runtime", "cache", "img_search")
-            os.makedirs(cache, exist_ok=True)
+            cache = ROOT / "runtime" / "cache" / "img_search"
+            cache.mkdir(parents=True, exist_ok=True)
             ext = os.path.splitext(img.split("?")[0])[1].lower() or ".jpg"
             if ext not in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
                 ext = ".jpg"
-            dst = os.path.join(cache, hashlib.md5(img.encode("utf-8")).hexdigest() + ext)
-            if os.path.exists(dst) and os.path.getsize(dst) > 1024:
-                return dst
-            req = urllib.request.Request(img, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=12) as resp, open(dst, "wb") as f:
-                f.write(resp.read())
-            return dst if os.path.getsize(dst) > 1024 else ""
+            dst = cache / (hashlib.md5(img.encode("utf-8")).hexdigest() + ext)
+            # 复用旧缓存前先校验是真图片，避免历史坏文件（HTML 错误页）被再次上传。
+            if dst.exists() and dst.stat().st_size > 1024:
+                try:
+                    if imagefetch.looks_like_image(dst.read_bytes()[:512]):
+                        return str(dst)
+                except Exception:
+                    pass
+            if imagefetch.save(img, dst, timeout=12):
+                return str(dst) if dst.exists() and dst.stat().st_size > 1024 else ""
+            return ""
         except Exception as exc:
             # 这里可能跑在后台线程，不能直接动 Tk 控件，只记日志
             app_log.warn("主图落盘", exc, img[:120])
