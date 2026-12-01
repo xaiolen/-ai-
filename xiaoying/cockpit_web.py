@@ -270,6 +270,12 @@ def navigate_page(ui, key: str) -> None:
         st["page"] = key
         host.show()
         st["visible"] = True
+        # 导航完成后把内存真实行 / 主图回灌到对应静态稿（内部走 when_ready 排队）
+        try:
+            from . import web_actions
+            web_actions.hydrate(ui, key)
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -277,6 +283,22 @@ def navigate_page(ui, key: str) -> None:
 def current_page(ui) -> str:
     st = _state(ui)
     return (st or {}).get("page", "home")
+
+
+def refresh_hydrate(ui) -> None:
+    """内存行变化（跑完一轮 / 删除 / 重试缺图）后，对当前已打开的选品 / 商品库
+    静态稿重新回灌一次；不在这两页或宿主未就绪时静默返回。"""
+    st = _state(ui)
+    if not st or not st.get("host"):
+        return
+    key = st.get("page")
+    if key not in ("selection", "products"):
+        return
+    try:
+        from . import web_actions
+        web_actions.hydrate(ui, key)
+    except Exception:
+        pass
 
 
 def set_visible(ui, visible: bool) -> None:

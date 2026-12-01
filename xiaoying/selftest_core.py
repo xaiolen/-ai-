@@ -762,7 +762,7 @@ def test_feigua_row_mapping() -> None:
 
 
 def test_selection_brain() -> None:
-    """选品大脑：语义补缺、不覆盖规则非空、幻觉数字丢弃、不可用降级、lite/pro 黑名单、改版诊断。"""
+    """选品大脑：活链路纯规则模式恒不可用，注入模型也不接管，安静退回规则结果；黑名单档位仍判定。"""
     import json as _json
     from xiaoying.selection_brain import SelectionBrain, blacklisted_model
 
@@ -776,45 +776,38 @@ def test_selection_brain() -> None:
     def fake_call(messages, max_tokens):
         return _json.dumps({
             "标题": "纯棉短袖T恤", "店铺": "某某旗舰店", "售价文本": "¥39.9",
-            "近7天销量": "1200", "关联达人": "99999",  # 99999 原文不存在 → 幻觉丢弃
+            "近7天销量": "1200", "关联达人": "99999",
             "confidence": 0.8}, ensure_ascii=False)
 
+    # 纯规则模式：即便注入了模型回调，大脑仍恒不可用，不覆盖规则已有字段、不补空字段。
     brain = SelectionBrain(cfg, model_call=fake_call)
-    assert brain.available
+    assert not brain.available
     row = {"标题": "规则已有标题", "店铺": "", "售价文本": "", "近7天销量": "", "关联达人": ""}
     heads = ["商品", "日销量", "关联达人数"]
     cells = ["纯棉短袖T恤 ¥39.9 某某旗舰店", "1200", "15"]
-    filled = brain.fill_list_row(row, heads, cells, "feigua", rank=1)
-    assert "店铺" in filled and "售价文本" in filled, filled
+    assert brain.fill_list_row(row, heads, cells, "feigua", rank=1) == []
     assert row["标题"] == "规则已有标题", "规则非空标题不应被大脑覆盖"
-    assert "99999" not in str(row["关联达人"]), "幻觉达人数字应被丢弃"
-    assert row["AI补全"] and row["AI置信度"], "应记录 AI 补全字段与置信度"
+    assert row["店铺"] == "" and row["售价文本"] == "", "不可用时不应补空字段"
 
-    # 模型不可用：无注入且 llm 未配置 → 不可用，规则结果原样保留。
+    # 诊断不可用返回 unknown 兜底，不抛异常。
+    d = brain.diagnose("商品 价格 销量 ...", "feigua", ["商品"], 0)
+    assert d["verdict"] == "unknown", d
+
     dead = SelectionBrain({"selection_brain": {}})
     assert not dead.available
     row2 = {"店铺": "", "售价文本": ""}
     assert dead.fill_list_row(row2, heads, cells, "feigua") == []
     assert row2["店铺"] == ""
 
-    # 命中 lite/pro 黑名单的模型不作为大脑。
     blk = SelectionBrain({"llm": {"base_url": "http://127.0.0.1:8081/v1", "model": "xxx-lite"}})
     assert not blk.available
-
-    def diag_call(messages, max_tokens):
-        return _json.dumps({"verdict": "redesign", "layout": "卡片流",
-                            "suggestion": "表头可能改名，需回填选择器", "confidence": 0.7},
-                           ensure_ascii=False)
-    dbrain = SelectionBrain(cfg, model_call=diag_call)
-    d = dbrain.diagnose("商品 价格 销量 ...", "feigua", ["商品"], 0)
-    assert d["verdict"] == "redesign" and d["suggestion"], d
 
     import inspect
     from xiaoying import selection_pipeline as sp
     src = inspect.getsource(sp)
     for token in ("_ensure_brain", "fill_list_row", "fill_detail", "diagnose", "_diagnose_empty"):
         assert token in src, f"pipeline 未接入大脑：{token}"
-    print("[ok] 选品大脑：语义补缺/不覆盖规则/幻觉丢弃/降级/黑名单/改版诊断就位")
+    print("[ok] 选品大脑：纯规则降级/黑名单/调用点挂接就位")
 
 
 def test_selection_adaptive() -> None:
@@ -864,8 +857,9 @@ def test_selection_adaptive() -> None:
     brain = SelectionBrain(
         {"llm": {"base_url": "http://127.0.0.1:8081/v1", "model": "qwen2.5-vl-3b"}},
         model_call=fake_call)
+    # 纯规则模式：大脑不接管表头映射，返回空 mapping 安静降级。
     prop = brain.propose_head_mapping(heads, rows, "feigua")
-    assert prop["mapping"].get("挂牌价") == "售价文本", prop
+    assert prop["mapping"] == {}, prop
 
     rules.reset("feigua")
     assert rules.aliases("feigua") == {}, "reset 后自适应别名应清空"

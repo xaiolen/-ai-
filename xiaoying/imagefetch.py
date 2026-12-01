@@ -16,14 +16,21 @@ FastMoss 图床（s.500fd.com）对 Python 的 TLS 指纹会直接返回
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.request
 from pathlib import Path
 from typing import Optional
+
+try:
+    from .config import ROOT
+except Exception:  # 独立脚本运行时兜底
+    ROOT = Path.cwd()
 
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -142,3 +149,68 @@ def open_image(url: str, timeout: int = 10,
         return im.convert("RGB")
     except Exception:
         return None
+
+
+# ---- 缩略图缓存：同一 URL/文件只下载解码一次，磁盘落小图 + 内存 LRU ----
+_THUMB_DIR = ROOT / "runtime" / "selection" / "images" / "thumbs"
+_THUMB_LOCK = threading.Lock()
+_THUMB_MEM: dict = {}
+_THUMB_MEM_MAX = 300
+
+
+def _thumb_key(url: str) -> str:
+    return hashlib.md5(url.strip().encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def get_thumb(url: str, size: int = 44):
+    """返回缩好尺寸的 PIL.Image(RGB)；命中内存/磁盘缓存不再重新下载解码。
+
+    失败返回 None。线程安全：工作线程可调用，返回的是独立 PIL 图像，
+    PhotoImage 仍需在主线程再建（Tk 非线程安全）。
+    """
+    url = str(url or "").strip()
+    if not url:
+        return None
+    try:
+        from PIL import Image
+    except Exception:
+        return None
+    with _THUMB_LOCK:
+        cached = _THUMB_MEM.get(url)
+        if cached is not None:
+            return cached
+    im = None
+    if os.path.isfile(url):
+        try:
+            im = Image.open(url).convert("RGB")
+            im.thumbnail((size, size))
+        except Exception:
+            im = None
+    else:
+        tp = _THUMB_DIR / f"{_thumb_key(url)}.png"
+        if tp.exists():
+            try:
+                im = Image.open(tp)
+                im.load()
+                im = im.convert("RGB")
+            except Exception:
+                im = None
+        if im is None:
+            im = open_image(url)
+            if im is not None:
+                im.thumbnail((size, size))
+                try:
+                    tp.parent.mkdir(parents=True, exist_ok=True)
+                    im.save(tp, "PNG")
+                except Exception:
+                    pass
+    if im is None:
+        return None
+    with _THUMB_LOCK:
+        if len(_THUMB_MEM) >= _THUMB_MEM_MAX:
+            try:
+                _THUMB_MEM.pop(next(iter(_THUMB_MEM)), None)
+            except Exception:
+                pass
+        _THUMB_MEM[url] = im
+    return im

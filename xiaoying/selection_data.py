@@ -933,6 +933,7 @@ DEFAULT_PROFIT_ASSUMPTIONS: Dict[str, float] = {
     "duty_rate": 0.0,
     "platform_rate": 0.06,
     "payment_rate": 0.02,
+    "withdraw_rate": 0.01,
     "creator_rate": 0.10,
     "tax_rate": 0.0,
     "last_cost_myr": 6.5,
@@ -976,6 +977,7 @@ def estimate_profit(row: Dict[str, Any],
     duty_r = _assumption(assumptions, "duty_rate", a["duty_rate"])
     platform_r = _assumption(assumptions, "platform_rate", a["platform_rate"])
     pay_r = _assumption(assumptions, "payment_rate", a["payment_rate"])
+    withdraw_r = _assumption(assumptions, "withdraw_rate", a["withdraw_rate"])
     tax_r = _assumption(assumptions, "tax_rate", a["tax_rate"])
     last_myr = _assumption(assumptions, "last_cost_myr", a["last_cost_myr"])
     wh_myr = _assumption(assumptions, "wh_cost_myr", a["wh_cost_myr"])
@@ -1004,10 +1006,12 @@ def estimate_profit(row: Dict[str, Any],
     loss = ret * goods * (1 - resale) + cod * goods * (1 - cod_resale)
     comm_cost = price * platform_r * eff
     pay_cost = price * pay_r * eff
+    withdraw_cost = price * withdraw_r * eff
     creator_cost = price * creator_r * eff
     tax_cost = price * tax_r * eff
     total = sum([goods, duty_cost, last_cost, wh_cost, ret_cost, cod_cost, loss,
-                 comm_cost, pay_cost, creator_cost, tax_cost, ad_myr, other_myr])
+                 comm_cost, pay_cost, withdraw_cost, creator_cost, tax_cost,
+                 ad_myr, other_myr])
     profit = rev - total
     margin = profit / price if price else 0.0
     return {
@@ -1020,7 +1024,7 @@ def estimate_profit(row: Dict[str, Any],
 
 # 批量选品 profit 配置段的字段分组：比率(0..1) / 固定单均费用(≥0)。
 PROFIT_RATIO_KEYS = ("goods_cost_ratio", "duty_rate", "platform_rate", "payment_rate",
-                     "creator_rate", "tax_rate", "return_rate", "cod_rate",
+                     "withdraw_rate", "creator_rate", "tax_rate", "return_rate", "cod_rate",
                      "resale_ratio", "cod_resale_ratio")
 PROFIT_MONEY_KEYS = ("last_cost_myr", "wh_cost_myr", "other_cost_myr", "ad_cost_myr",
                      "retfee_myr", "codfee_myr")

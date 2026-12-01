@@ -297,6 +297,10 @@ class CockpitHost:
         self._occl_since = 0.0
         self._render_paused = False
         self._gate_chk = 0.0
+        # 导航完成时序：新页未加载完前，回灌数据的 JS 先排队，NavigationCompleted
+        # 回调里再 flush，避免注入打在旧页 / 空白页上被页面初始化覆盖。
+        self._nav_done = False
+        self._pending_js: list = []
 
 
     # ---------- 线程安全 API ----------
@@ -313,6 +317,10 @@ class CockpitHost:
 
     def js(self, body: str) -> None:
         self._q.put(("js", body))
+
+    def js_when_ready(self, body: str) -> None:
+        """导航完成后再执行的 JS：页面未就绪时先排队，就绪回调里 flush。"""
+        self._q.put(("js_deferred", body))
 
     def resize(self, x: int, y: int, w: int, h: int) -> None:
         self._q.put(("move", (int(x), int(y), int(w), int(h))))
@@ -557,6 +565,22 @@ class CockpitHost:
                     pass
             core.WebMessageReceived += _on_msg
         try:
+            def _on_nav_completed(sender, args):
+                try:
+                    self._nav_done = True
+                    pending = self._pending_js
+                    self._pending_js = []
+                    for body in pending:
+                        try:
+                            core.ExecuteScriptAsync(body)
+                        except Exception:
+                            pass
+                except Exception:
+                    _log("nav completed flush failed " + traceback.format_exc()[-200:])
+            core.NavigationCompleted += _on_nav_completed
+        except Exception:
+            _log("事件 NavigationCompleted 挂载失败 " + traceback.format_exc()[-300:])
+        try:
             core.Settings.AreDefaultContextMenusEnabled = False
             core.Settings.IsStatusBarEnabled = False
             core.Settings.AreDevToolsEnabled = False
@@ -668,9 +692,17 @@ class CockpitHost:
                 elif kind == "nav":
                     # 导航到新页后旧心跳计时作废，避免跨页残留时间戳在新页首跳前被误判假死
                     self._last_hb = time.time()
+                    # 新页加载完成前，旧的待注入数据作废，等待 NavigationCompleted 重新收集
+                    self._nav_done = False
+                    self._pending_js = []
                     core.Navigate(payload)
                 elif kind == "js":
                     core.ExecuteScriptAsync(payload)
+                elif kind == "js_deferred":
+                    if self._nav_done:
+                        core.ExecuteScriptAsync(payload)
+                    else:
+                        self._pending_js.append(payload)
                 elif kind == "hide":
                     self._visible = False
                     _USER32.ShowWindow(self._child_hwnd, 0)

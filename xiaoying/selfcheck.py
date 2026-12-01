@@ -512,7 +512,7 @@ class SelfCheck:
     # 只留"像登录凭证"的名字；uid/sat 太泛（_rdt_uuid 会误判），已剔除
     _AUTH_HINTS = ("token", "sessionid", "session_id", "jsessionid", "phpsessid",
                    "auth", "login", "jwt", "sso", "user_id", "member", "remember",
-                   "access_key", "refresh", "satoken", "aspnet")
+                   "access_key", "refresh", "satoken", "aspnet", "fd_tk")
     _TRACK_HINTS = ("_ga", "_gid", "_gcl", "_fbp", "_ttp", "_tt", "hm_lvt", "hm_lp",
                     "yjsu", "rdt_uuid", "amplitude", "fp_visid", "fp_idt", "utm",
                     "gdpr", "viewport", "_clck", "_clsk", "_uetsid", "csrftoken",

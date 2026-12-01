@@ -250,6 +250,8 @@ class App(tk.Tk):
         self._ocr_probe_started = False
         self._startup_checks_started = False
         self._log_see_job = None
+        self._log_buf: list = []
+        self._log_flush_job = None
         self._cmd_search_job = None
         self.oc = OpenCore(self.cfg, self._make_ctx)
         self.oc.log = lambda m, l="info": self.log(m, l)
@@ -489,6 +491,14 @@ class App(tk.Tk):
         try:
             from .frame_clock import shutdown_all
             shutdown_all()
+        except Exception:
+            pass
+        try:
+            for _jattr in ("_log_flush_job", "_log_see_job"):
+                _job = getattr(self, _jattr, None)
+                if _job:
+                    self.after_cancel(_job)
+                    setattr(self, _jattr, None)
         except Exception:
             pass
         try:
@@ -4058,12 +4068,36 @@ class App(tk.Tk):
         if threading.current_thread() is not threading.main_thread():
             self.q.put(("log", msg, level))
             return
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", f"[{time.strftime('%H:%M:%S')}] {msg}\n", level)
-        # 连续日志只安排一次滚动，避免每条日志都触发一次全量布局
-        if not self._log_see_job:
-            self._log_see_job = self.after(40, self._scroll_log)
-        self.log_text.configure(state="disabled")
+        self._enqueue_log(msg, level)
+
+    def _enqueue_log(self, msg, level):
+        self._log_buf.append((msg, level))
+        if len(self._log_buf) > 200:
+            self._flush_log()
+            return
+        if not self._log_flush_job:
+            self._log_flush_job = self.after(30, self._flush_log)
+
+    def _flush_log(self):
+        self._log_flush_job = None
+        if not getattr(self, "log_text", None):
+            self._log_buf.clear()
+            return
+        batch = self._log_buf[:]
+        self._log_buf.clear()
+        if not batch:
+            return
+        try:
+            self.log_text.configure(state="normal")
+            stamp = time.strftime('%H:%M:%S')
+            for msg, level in batch:
+                self.log_text.insert("end", f"[{stamp}] {msg}\n", level)
+            # 连续日志只安排一次滚动，避免每条日志都触发一次全量布局
+            if not self._log_see_job:
+                self._log_see_job = self.after(40, self._scroll_log)
+            self.log_text.configure(state="disabled")
+        except Exception:
+            pass
 
     def _scroll_log(self):
         self._log_see_job = None

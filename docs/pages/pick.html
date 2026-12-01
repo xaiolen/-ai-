@@ -117,6 +117,14 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .th{display:inline-flex;align-items:center;gap:8px}
 .thumb{width:26px;height:26px;border-radius:7px;flex:none;background:linear-gradient(145deg,#f2f4f7,#dfe3ea);
   border:1px solid var(--line);box-shadow:inset 0 1px 0 #fff}
+.prod-img{width:40px;height:40px;border-radius:8px;object-fit:cover;flex:none;cursor:zoom-in;
+  border:1px solid var(--line);background:linear-gradient(145deg,#f2f4f7,#dfe3ea)}
+.prod-img.ph{cursor:default}
+#pick-lightbox{position:fixed;inset:0;z-index:9998;display:none;align-items:center;justify-content:center;
+  background:rgba(13,20,32,.78);cursor:zoom-out}
+#pick-lightbox.on{display:flex}
+#pick-lightbox img{max-width:80vw;max-height:80vh;border-radius:14px;box-shadow:0 24px 60px -20px rgba(0,0,0,.6)}
+#pick-lightbox .lb-x{position:absolute;top:22px;right:28px;color:#fff;font-size:26px;line-height:1;cursor:pointer;opacity:.85}
 .tag{display:inline-flex;align-items:center;font-size:11px;padding:3px 8px;border-radius:6px;letter-spacing:.2px;white-space:nowrap}
 .tag.ok{color:var(--ok);background:rgba(18,160,106,.08)}
 .tag.wa{color:var(--warn);background:rgba(176,116,26,.09)}
@@ -433,11 +441,17 @@ function table(host, head, rows){
   el(host).innerHTML = h + '</tbody></table>';
 }
 function renderTables(){
+  var PICK_ROWS = (window.__PICK_ROWS && window.__PICK_ROWS.length) ? window.__PICK_ROWS : PICK;
+  window.__PICK_ROWS = PICK_ROWS;
   table('pick-table',
     ['商品','排名','总 GMV','总销量','达人','售价','运费','佣金','7 天','AI 分','建议','状态','操作'],
-    PICK.map(function(p){
+    PICK_ROWS.map(function(p){
       var tag = p.ai >= 75 ? 'ok' : (p.ai >= 65 ? 'nu' : (p.ai >= 60 ? 'wa' : 'nu'));
-      return ['<div class="th"><span class="thumb"></span><span class="clamp">' + p.t + '</span></div>',
+      var img = p.img || '';
+      var imgCell = img
+        ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="">'
+        : '<span class="prod-img ph"></span>';
+      return ['<div class="th">' + imgCell + '<span class="clamp">' + (p.t||'') + '</span></div>',
         '<span class="n">' + p.r + '</span>', '<span class="n">' + p.gmv + '</span>', '<span class="n">' + p.sale + '</span>',
         '<span class="n">' + p.daren + '</span>', '<span class="n">' + p.price + '</span>', '<span class="n">' + p.ship + '</span>',
         '<span class="n">' + p.com + '</span>', '<span class="n up">' + p.s7 + '</span>',
@@ -456,6 +470,12 @@ function renderTables(){
         '<span class="n" style="font-weight:500">' + r[12] + '</span>','<span class="n">' + r[13] + '</span>'];
     }));
 }
+/* 后端真实行回灌：Python 导航完成后注入 __PICK_ROWS 并重渲染选品表 */
+window.__hydratePick = function(rows){
+  if(!Array.isArray(rows)) return;
+  window.__PICK_ROWS = rows;
+  if(typeof renderTables === 'function') renderTables();
+};
 function renderLogs(){
   el('logs').innerHTML = LOGS.map(function(l){
     return '<div><em>' + l[1] + '</em><s><i class="dot ' + (l[0] || '') + '"></i>' + l[2] + '</s></div>';
@@ -647,6 +667,18 @@ document.addEventListener('click', function(e){
   var act = b.getAttribute('data-act');
   if(window.chrome && window.chrome.webview){ window.chrome.webview.postMessage('act:' + act); }
 });
+/* 选品结果：主图灯箱放大 */
+(function(){
+  var lb = document.createElement('div'); lb.id = 'pick-lightbox';
+  lb.innerHTML = '<span class="lb-x">×</span><img alt="">';
+  document.body.appendChild(lb);
+  var lbImg = lb.querySelector('img');
+  lb.addEventListener('click', function(){ lb.classList.remove('on'); lbImg.src = ''; });
+  document.addEventListener('click', function(e){
+    var im = e.target.closest('.prod-img[data-full]');
+    if(im){ lbImg.src = im.getAttribute('data-full'); lb.classList.add('on'); }
+  });
+})();
 /* 渲染层心跳：宿主收不到 hb 会判定假死并重载（与驾驶舱同一协议） */
 (function(){
   function hb(){ try{ if(window.chrome && window.chrome.webview){ window.chrome.webview.postMessage('hb'); } }catch(e){} }

@@ -142,6 +142,116 @@ def _save_profit_template(ui: Any, payload: Dict[str, Any]) -> None:
     threading.Thread(target=work, daemon=True, name="web-profit-template").start()
 
 
+def _lib_delete(ui: Any, payload: Dict[str, Any]) -> None:
+    """按前端勾选的 (platform, product_key) 批量删除本机商品库。"""
+    from . import selection_store
+
+    raw = payload.get("items") or []
+    items = [(str(i.get("platform") or ""), str(i.get("key") or "")) for i in raw]
+    items = [(p, k) for p, k in items if p and k]
+    if not items:
+        toast(ui, "还没有勾选要删除的商品。", "warn")
+        return
+
+    def work() -> None:
+        try:
+            n = selection_store.delete_products(items)
+
+            def done() -> None:
+                toast(ui, f"已删除 {n} 个商品。", "ok")
+                # 删库后重建内存商品库并回灌当前静态稿（内部后台取数→主线程灌表）
+                try:
+                    ui._refresh_products()
+                except Exception:
+                    pass
+        except Exception as exc:
+            app_log.error("web-lib-delete", exc)
+
+            def done() -> None:
+                toast(ui, f"删除失败：{exc}", "error")
+
+        _after(ui, 0, done)
+
+    threading.Thread(target=work, daemon=True, name="web-lib-delete").start()
+
+
+# ------------------------------------------------------------- 行回灌
+
+def _s(v: Any) -> str:
+    return "" if v is None else str(v)
+
+
+def _lib_row(r: Dict[str, Any]) -> Dict[str, Any]:
+    from . import selection_data
+    pkey = str(r.get("_platform_key") or "")
+    pname = selection_data.PLATFORMS.get(pkey, {}).get("name", pkey)
+    return {
+        "site": pname,
+        "rank": _s(r.get("排名")),
+        "title": _s(r.get("标题")),
+        "cat": _s(r.get("类目")),
+        "price": _s(r.get("售价下限")),
+        "ship": _s(r.get("运费")),
+        "com": _s(r.get("佣金比例")),
+        "sale": _s(r.get("总销量")),
+        "s7": _s(r.get("近7天销量")),
+        "pop": _s(r.get("人气指标")),
+        "daren": _s(r.get("关联达人")),
+        "mode": _s(r.get("物流类型")),
+        "ai": _s(r.get("AI分")),
+        "first": _s(r.get("首次采集时间"))[:16],
+        "img": _s(r.get("主图")),
+        "key": _s(r.get("_key")),
+        "platform": pkey,
+    }
+
+
+def _pick_row(r: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "t": _s(r.get("标题")),
+        "r": _s(r.get("排名")),
+        "gmv": _s(r.get("总GMV") or r.get("总销售额")),
+        "sale": _s(r.get("总销量")),
+        "daren": _s(r.get("关联达人")),
+        "price": _s(r.get("售价下限")),
+        "ship": _s(r.get("运费")),
+        "com": _s(r.get("佣金比例")),
+        "s7": _s(r.get("近7天销量")),
+        "ai": _s(r.get("AI分")),
+        "adv": _s(r.get("跟品建议") or r.get("AI等级")),
+        "img": _s(r.get("主图")),
+    }
+
+
+def hydrate(ui: Any, key: str) -> None:
+    """导航到三页后，把内存里的真实行 / 主图回灌到对应静态稿。
+
+    经 ``js_when_ready`` 排队，等 NavigationCompleted 后再注入，避免打在旧页 /
+    空白页被页面初始化覆盖。后端无数据时不回灌，保留页面自带静态示例占位。
+    """
+    host = _host(ui)
+    if host is None:
+        return
+    try:
+        if key == "products":
+            rows = [_lib_row(r) for r in
+                    getattr(ui, "_products_rows", {}).values()]
+            if not rows:
+                return
+            body = ("try{window.__hydrateLib&&window.__hydrateLib(%s);}catch(e){}"
+                    % json.dumps(rows, ensure_ascii=False))
+            host.js_when_ready(body)
+        elif key == "selection":
+            rows = [_pick_row(r) for r in (getattr(ui, "rows", None) or [])]
+            if not rows:
+                return
+            body = ("try{window.__hydratePick&&window.__hydratePick(%s);}catch(e){}"
+                    % json.dumps(rows, ensure_ascii=False))
+            host.js_when_ready(body)
+    except Exception as exc:
+        app_log.error("web-hydrate", exc, key)
+
+
 # ------------------------------------------------------------- 兜底原生
 
 def _ensure_native(ui: Any, kind: str, then: Optional[str] = None,
@@ -245,7 +355,7 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     # 商品库
     "lib_backup": lambda ui, p: _backup_db(ui),
     "lib_export": lambda ui, p: _export_all(ui),
-    "lib_delete": lambda ui, p: _todo(ui, "删除选中"),
+    "lib_delete": lambda ui, p: _lib_delete(ui, p),
     "lib_retry_img": lambda ui, p: _todo(ui, "重试缺图"),
     "lib_merge": lambda ui, p: _todo(ui, "合并重复主题"),
     # 利润（参数表暂未接可编辑输入，先占位；_save_profit_template 留待后续接入）

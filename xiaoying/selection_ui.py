@@ -419,9 +419,12 @@ class Workbench(tk.Toplevel):
         self._search_job = None
         self._tree_last_see = 0.0
         self._tree_last_status = 0.0
+        self._auth_probing = False
         self._thumb_generation = 0
         self._thumb_pool = None
         self._log_see_job = None
+        self._log_buf: list = []
+        self._log_flush_job = None
 
         self._build_home()
         self.bind("<Control-b>", lambda _e: self._open_browser())
@@ -642,6 +645,9 @@ class Workbench(tk.Toplevel):
         self._home_dirty = True
         self._home_bg_photo = None
         self._home_bg_key = None
+        self._home_bg_pil = None
+        self._home_bg_gen = 0
+        self._home_bg_thread = None
         self._metrics_cache = None
         self._metrics_ts = 0.0
         self._fm_cache = None
@@ -2168,29 +2174,24 @@ class Workbench(tk.Toplevel):
                                  content_w - rules_w - gap, rules_h, m, fm_ok)
         return True
 
-    def _draw_cosmic_background(self, w: int, h: int) -> None:
-        self._home_bg_item = None
-        key = (int(w), int(h))
-        if self._home_bg_photo is not None and self._home_bg_key == key:
-            self._home_bg_item = self.home.create_image(
-                0, 0, anchor="nw", image=self._home_bg_photo, tags="home_bg")
-            return
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                            "assets", "home_cosmic_bg.png")
+    def _bg_asset_path(self) -> str:
+        asset_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets")
+        path = os.path.join(asset_dir, "home_cosmic_bg.jpg")
+        if not os.path.exists(path):
+            path = os.path.join(asset_dir, "home_cosmic_bg.png")
+        return path
+
+    def _raise_flow_above_bg(self) -> None:
+        flow = getattr(self, "_home_flow", None)
+        if flow is not None and getattr(self, "_home_bg_item", None):
+            try:
+                flow.raise_above(self._home_bg_item)
+            except Exception:
+                pass
+
+    def _paint_bg_fallback(self, w: int, h: int) -> None:
+        # 纯 Canvas 兜底：没有图片也不让首页变白
         try:
-            if Image is None or not os.path.exists(path):
-                raise RuntimeError("cosmic background missing")
-            im = Image.open(path).convert("RGB")
-            im = ImageOps.fit(im, (w, h), method=Image.LANCZOS)
-            # 压暗一档，保证白色字和 KPI 在星云上仍然清楚
-            overlay = Image.new("RGBA", (w, h), (4, 2, 16, 58))
-            im = Image.alpha_composite(im.convert("RGBA"), overlay).convert("RGB")
-            self._home_bg_photo = ImageTk.PhotoImage(im)
-            self._home_bg_key = key
-            self._home_bg_item = self.home.create_image(
-                0, 0, anchor="nw", image=self._home_bg_photo, tags="home_bg")
-        except Exception:
-            # 纯 Canvas 兜底：没有图片也不让首页变白
             base = self._vgrad(0, 0, w, h, "#070313", "#180A35", tags="home_bg")
             self._home_bg_item = base
             oval = self.home.create_oval(w * 0.15, h * 0.52, w * 1.15, h * 1.25,
@@ -2202,6 +2203,60 @@ class Workbench(tk.Toplevel):
                 r = 1 if i % 5 else 2
                 self._home_bg_item = self.home.create_oval(
                     x, y, x + r, y + r, fill="#8B7AC8", outline="", tags="home_bg")
+        except Exception:
+            pass
+
+    def _draw_cosmic_background(self, w: int, h: int) -> None:
+        self._home_bg_item = None
+        key = (int(w), int(h))
+        # 命中已烘好的 PIL 缓存：主线程只包一层 PhotoImage 直接贴图
+        if self._home_bg_pil is not None and self._home_bg_key == key:
+            try:
+                self._home_bg_photo = ImageTk.PhotoImage(self._home_bg_pil, master=self.home)
+                self._home_bg_item = self.home.create_image(
+                    0, 0, anchor="nw", image=self._home_bg_photo, tags="home_bg")
+                self._raise_flow_above_bg()
+                return
+            except Exception:
+                self._home_bg_pil = None
+        # 未命中：先铺兜底渐变避免空白，PIL 解码/缩放/合成挪到后台线程，
+        # 烘完经主线程队列回包再贴图，首屏主线程不被图片处理卡住。
+        self._paint_bg_fallback(w, h)
+        self._raise_flow_above_bg()
+        path = self._bg_asset_path()
+        if Image is None or ImageTk is None or not os.path.exists(path):
+            return
+        self._home_bg_gen += 1
+        gen = self._home_bg_gen
+        t = threading.Thread(target=self._bg_bake, args=(path, w, h, key, gen),
+                             daemon=True, name="home-bg-bake")
+        self._home_bg_thread = t
+        t.start()
+
+    def _bg_bake(self, path: str, w: int, h: int, key, gen: int) -> None:
+        try:
+            im = Image.open(path).convert("RGB")
+            im = ImageOps.fit(im, (w, h), method=Image.LANCZOS)
+            # 压暗一档，保证白色字和 KPI 在星云上仍然清楚
+            overlay = Image.new("RGBA", (w, h), (4, 2, 16, 58))
+            im = Image.alpha_composite(im.convert("RGBA"), overlay).convert("RGB")
+        except Exception:
+            return
+        # 回主线程建 PhotoImage 并贴图；代际不符则丢弃旧结果
+        self._ui_post(lambda im=im, key=key, gen=gen: self._bg_baked(im, key, gen))
+
+    def _bg_baked(self, im, key, gen: int) -> None:
+        if gen != self._home_bg_gen:
+            return
+        try:
+            self._home_bg_pil = im
+            self._home_bg_key = key
+            self._home_bg_photo = ImageTk.PhotoImage(im, master=self.home)
+            self._home_bg_item = self.home.create_image(
+                0, 0, anchor="nw", image=self._home_bg_photo, tags="home_bg")
+            self._raise_flow_above_bg()
+        except Exception:
+            pass
 
     def _cosmic_panel(self, x1: float, y1: float, x2: float, y2: float,
                       r: int = 20, fill: str = "#0D0824",
@@ -3144,11 +3199,15 @@ class Workbench(tk.Toplevel):
         self._prod_thumb_q: "queue.Queue" = queue.Queue()
         self._prod_thumb_gen = 0
         self._prod_cache_fp = None
+        self._prod_build_gen = 0
+        self._prod_drain_job = None
+        self._prod_thumb_job = None
         if not hasattr(self, "_thumb_placeholder"):
             self._build_placeholder(self.products_tree)
         self._pump_prod_thumbs()
 
     def _refresh_products(self) -> None:
+        """主线程入口：读筛选条件后把读库/过滤/排序挪到后台线程，避免阻塞界面。"""
         tree = getattr(self, "products_tree", None)
         if tree is None:
             return
@@ -3156,31 +3215,58 @@ class Workbench(tk.Toplevel):
             sel_name = self.product_platform_var.get()
             sel_key = next((k for k, n in self._product_plat_map.items() if n == sel_name), "全部")
             kw = self.product_keyword_var.get().strip().lower()
+        except Exception:
+            return
+        # 作废上一轮未完成的构建结果（新请求到达时旧回调直接丢弃）
+        gen = getattr(self, "_prod_build_gen", 0) + 1
+        self._prod_build_gen = gen
+        platforms = list(self.PRODUCT_PLATFORMS)
+
+        def _worker() -> None:
             rows: List[Dict[str, Any]] = []
-            for p in self.PRODUCT_PLATFORMS:
-                for r in selection_store.latest_rows(p, limit=0):
-                    r["_platform_key"] = p
-                    rows.append(r)
+            fp = None
+            try:
+                for p in platforms:
+                    for r in selection_store.latest_rows(p, limit=0):
+                        r["_platform_key"] = p
+                        rows.append(r)
 
-            def _keep(r: Dict[str, Any]) -> bool:
-                if sel_key != "全部" and r.get("_platform_key") != sel_key:
-                    return False
-                if kw:
-                    blob = " ".join(str(r.get(k) or "") for k in
-                                    ("标题", "店铺", "类目", "商品ID")).lower()
-                    if kw not in blob:
+                def _keep(r: Dict[str, Any]) -> bool:
+                    if sel_key != "全部" and r.get("_platform_key") != sel_key:
                         return False
-                return True
+                    if kw:
+                        blob = " ".join(str(r.get(k) or "") for k in
+                                        ("标题", "店铺", "类目", "商品ID")).lower()
+                        if kw not in blob:
+                            return False
+                    return True
 
-            rows = [r for r in rows if _keep(r)]
-            rows.sort(key=lambda r: str(r.get("最近采集时间") or r.get("采集时间") or ""),
-                      reverse=True)
-            # 切回商品库时，若筛选条件与库内数据都没变，直接复用已有表格行，
-            # 不再整表 delete/insert 重建（库越大这一下主线程阻塞越明显）。
-            fp = (sel_key, kw, len(rows),
-                  max((str(r.get("最近采集时间") or r.get("采集时间") or "") for r in rows), default=""),
-                  tuple(sum(1 for r in rows if r.get("_platform_key") == p) for p in self.PRODUCT_PLATFORMS))
-            if self._prod_cache_fp == fp and tree.get_children():
+                rows = [r for r in rows if _keep(r)]
+                rows.sort(key=lambda r: str(r.get("最近采集时间") or r.get("采集时间") or ""),
+                          reverse=True)
+                fp = (sel_key, kw, len(rows),
+                      max((str(r.get("最近采集时间") or r.get("采集时间") or "") for r in rows), default=""),
+                      tuple(sum(1 for r in rows if r.get("_platform_key") == p) for p in platforms))
+            except Exception as exc:
+                app_log.error("商品库加载", exc)
+                rows, fp = [], None
+            try:
+                self.after(0, lambda: self._prod_build_done(gen, rows, fp))
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, name="products-load", daemon=True).start()
+
+    def _prod_build_done(self, gen: int, rows: List[Dict[str, Any]], fp) -> None:
+        """后台取数回到主线程：指纹未变就复用，否则清表后分批灌入。"""
+        if gen != getattr(self, "_prod_build_gen", 0):
+            return
+        tree = getattr(self, "products_tree", None)
+        if tree is None:
+            return
+        try:
+            # 筛选条件与库内数据都没变，直接复用已有表格行，不整表重建
+            if fp is not None and self._prod_cache_fp == fp and tree.get_children():
                 self.product_count_var.set(f"共 {len(rows)} 个商品")
                 return
             self._prod_cache_fp = fp
@@ -3189,67 +3275,81 @@ class Workbench(tk.Toplevel):
             self._prod_thumbs.clear()
             self._prod_thumb_failed.clear()
             self._prod_thumb_gen = getattr(self, "_prod_thumb_gen", 0) + 1
-            gen = self._prod_thumb_gen
             if self.product_all_var.get():
                 self.product_all_var.set(False)
-            for r in rows:
-                pkey = str(r.get("_platform_key") or "")
-                pname = selection_data.PLATFORMS.get(pkey, {}).get("name", pkey)
-                price_n = selection_data.num(r.get("售价下限"))
-                price_text = (f"{r.get('币种', '')}{price_n:g}" if price_n
-                              else str(r.get("售价下限") or "") or "—")
-                ship_n = selection_data.num(r.get("运费"))
-                ship_text = (f"{r.get('币种', '')}{ship_n:g}" if ship_n
-                             else str(r.get("运费") or "") or "—")
-                commission = str(r.get("佣金比例") or "").strip() or "—"
-                link_text = str(r.get("商品链接") or r.get("TikTok链接") or "").strip()
-                if link_text.lower().startswith(("http://", "https://")):
-                    # 去掉协议头，多一点有效字符落在列宽里
-                    link_text = link_text.split("://", 1)[-1]
-                link_text = link_text or "—"
-                has_img = bool(str(r.get("主图") or "").strip())
-                values = (
-                    self._fit_text(pname, self._prod_widths["platform"] - 12, self._prod_font),
-                    str(r.get("排名") or "") or "—",
-                    self._fit_text(r.get("标题"), self._prod_widths["title"] - 12, self._prod_font),
-                    self._fit_text(link_text, self._prod_widths["link"] - 12, self._prod_font),
-                    "1688主页" if has_img else "无图",
-                    self._fit_text(r.get("类目"), self._prod_widths["category"] - 12, self._prod_font),
-                    price_text, ship_text, commission,
-                    self._fmt(r.get("总销量")) or "—",
-                    self._fmt(r.get("近7天销量")) or "—",
-                    str(r.get("人气指标") or "") or "—",
-                    self._fmt(r.get("关联达人")) or "—",
-                    self._fit_text(r.get("物流类型"), self._prod_widths["logistics"] - 12, self._prod_font),
-                    str(r.get("AI分") or "") or "—",
-                    str(r.get("首次采集时间") or "")[:16],
-                    str(r.get("最近采集时间") or "")[:16],
-                    "删除",
-                )
-                _row_idx = len(self._products_rows)
-                row_tag = ("even",) if _row_idx % 2 == 1 else ()
-                iid = tree.insert("", "end", values=values, tags=row_tag,
-                                  image=getattr(self, "_thumb_placeholder", None) or "")
-                self._products_rows[iid] = r
-                url = str(r.get("主图") or "").strip()
-                if url.lower().startswith("http") or (url and os.path.isfile(url)):
-                    pool = getattr(self, "_thumb_pool", None)
-                    if pool is not None:
-                        pool.submit(self._load_prod_thumb, url, iid, gen)
-                    else:
-                        threading.Thread(target=self._load_prod_thumb,
-                                         args=(url, iid, gen), daemon=True).start()
-            self.product_count_var.set(f"共 {len(rows)} 个商品")
-            # 商品库一刷完，光标就落到表格上：看图、抓图都是这一块的事
-            if rows:
-                self._cursor_fan_widgets(("products_tree",), purpose="刷新商品库")
-                self._cursor_idle_soon(3000)
+            self._drain_prod_rows(rows, gen, 0)
         except Exception as exc:
             app_log.error("商品库加载", exc)
             try:
                 self.product_count_var.set(f"加载失败：{exc}")
             except Exception:
                 pass
+
+    def _drain_prod_rows(self, rows: List[Dict[str, Any]], gen: int,
+                          start: int, batch: int = 60) -> None:
+        """分批把商品行灌进表格；每批之间让出主线程，避免一次性插入上千行卡顿。"""
+        tree = getattr(self, "products_tree", None)
+        if tree is None or gen != getattr(self, "_prod_build_gen", 0):
+            return
+        end = min(len(rows), start + batch)
+        thumb_gen = self._prod_thumb_gen
+        for r in rows[start:end]:
+            pkey = str(r.get("_platform_key") or "")
+            pname = selection_data.PLATFORMS.get(pkey, {}).get("name", pkey)
+            price_n = selection_data.num(r.get("售价下限"))
+            price_text = (f"{r.get('币种', '')}{price_n:g}" if price_n
+                          else str(r.get("售价下限") or "") or "—")
+            ship_n = selection_data.num(r.get("运费"))
+            ship_text = (f"{r.get('币种', '')}{ship_n:g}" if ship_n
+                         else str(r.get("运费") or "") or "—")
+            commission = str(r.get("佣金比例") or "").strip() or "—"
+            link_text = str(r.get("商品链接") or r.get("TikTok链接") or "").strip()
+            if link_text.lower().startswith(("http://", "https://")):
+                link_text = link_text.split("://", 1)[-1]
+            link_text = link_text or "—"
+            has_img = bool(str(r.get("主图") or "").strip())
+            values = (
+                self._fit_text(pname, self._prod_widths["platform"] - 12, self._prod_font),
+                str(r.get("排名") or "") or "—",
+                self._fit_text(r.get("标题"), self._prod_widths["title"] - 12, self._prod_font),
+                self._fit_text(link_text, self._prod_widths["link"] - 12, self._prod_font),
+                "1688主页" if has_img else "无图",
+                self._fit_text(r.get("类目"), self._prod_widths["category"] - 12, self._prod_font),
+                price_text, ship_text, commission,
+                self._fmt(r.get("总销量")) or "—",
+                self._fmt(r.get("近7天销量")) or "—",
+                str(r.get("人气指标") or "") or "—",
+                self._fmt(r.get("关联达人")) or "—",
+                self._fit_text(r.get("物流类型"), self._prod_widths["logistics"] - 12, self._prod_font),
+                str(r.get("AI分") or "") or "—",
+                str(r.get("首次采集时间") or "")[:16],
+                str(r.get("最近采集时间") or "")[:16],
+                "删除",
+            )
+            _row_idx = len(self._products_rows)
+            row_tag = ("even",) if _row_idx % 2 == 1 else ()
+            iid = tree.insert("", "end", values=values, tags=row_tag,
+                              image=getattr(self, "_thumb_placeholder", None) or "")
+            self._products_rows[iid] = r
+            url = str(r.get("主图") or "").strip()
+            if url.lower().startswith("http") or (url and os.path.isfile(url)):
+                pool = getattr(self, "_thumb_pool", None)
+                if pool is not None:
+                    pool.submit(self._load_prod_thumb, url, iid, thumb_gen)
+                else:
+                    threading.Thread(target=self._load_prod_thumb,
+                                     args=(url, iid, thumb_gen), daemon=True).start()
+        if end < len(rows):
+            self._prod_drain_job = self.after(
+                0, lambda: self._drain_prod_rows(rows, gen, end, batch))
+            return
+        self.product_count_var.set(f"共 {len(rows)} 个商品")
+        # 商品库一刷完，光标就落到表格上：看图、抓图都是这一块的事
+        if rows:
+            self._cursor_fan_widgets(("products_tree",), purpose="刷新商品库")
+            self._cursor_idle_soon(3000)
+        # 当前若开着商品库静态稿，把最新行回灌到网页
+        self._sync_web_hydrate()
 
     # ------------------------------------------------------------ 商品库：主图 / 链接 / 删除
     def _build_placeholder(self, master=None) -> None:
@@ -3269,19 +3369,12 @@ class Workbench(tk.Toplevel):
             self._thumb_placeholder = None
 
     def _load_prod_thumb(self, url: str, iid: str, gen: int = 0) -> None:
-        """商品库缩略图：工作线程下载 + 缩图，失败也回占位，主线程统一挂。"""
+        """商品库缩略图：工作线程取缓存/下载缩图，失败回占位，主线程统一挂。"""
         im = None
         load_exc: Optional[BaseException] = None
         try:
-            if url.lower().startswith("http"):
-                # 图床对 Python TLS 指纹会回 567，统一走 imagefetch（curl 优先）
-                im = imagefetch.open_image(url, timeout=10)
-                if im is not None:
-                    im.thumbnail((44, 44))
-            else:
-                if Image is not None:
-                    im = Image.open(url).convert("RGB")
-                    im.thumbnail((44, 44))
+            # 走统一缩略图缓存：同图命中内存/磁盘，不重复下载解码
+            im = imagefetch.get_thumb(url, size=44)
         except Exception as exc:
             im = None
             load_exc = exc
@@ -3329,9 +3422,9 @@ class Workbench(tk.Toplevel):
         n = 0 if did else min(3, getattr(self, "_prod_thumb_idle", 0) + 1)
         self._prod_thumb_idle = n
         try:
-            self.after(min(480, 80 * (2 ** n)), self._pump_prod_thumbs)
+            self._prod_thumb_job = self.after(min(480, 80 * (2 ** n)), self._pump_prod_thumbs)
         except Exception:
-            pass
+            self._prod_thumb_job = None
 
     def _mark_thumb_failed(self, iid: str, failed: bool) -> None:
         """缺图行打浅红标记；成功后还原斑马纹底。"""
@@ -4520,9 +4613,19 @@ class Workbench(tk.Toplevel):
             return "检测失败"
 
     def _refresh_auth_async(self) -> None:
+        # 已有一次探测在途就跳过：多次排队并发抢内置浏览器只会徒增占用
+        if getattr(self, "_auth_probing", False):
+            return
+        self._auth_probing = True
+
         def work() -> None:
-            result = self._probe_auth()
+            try:
+                result = self._probe_auth()
+            except Exception:
+                result = "检测失败"
+
             def apply() -> None:
+                self._auth_probing = False
                 try:
                     self.auth_var.set("登录：" + result)
                     self._refresh_unified_status()
@@ -4531,7 +4634,8 @@ class Workbench(tk.Toplevel):
             try:
                 self.after(0, apply)
             except Exception:
-                pass
+                self._auth_probing = False
+
         threading.Thread(target=work, daemon=True).start()
 
     def _open_login_page(self) -> None:
@@ -5555,6 +5659,8 @@ class Workbench(tk.Toplevel):
         # 收工：光标先在大屏上走一圈确认数据，再缩回一个点
         self._cursor_fan_widgets(("tree", "log_text", "start_btn"), purpose="采集完成")
         self._cursor_idle_soon(5000)
+        # 当前若开着选品静态稿，把本轮结果回灌到网页
+        self._sync_web_hydrate()
 
     def _auto_export(self) -> None:
         try:
@@ -5606,6 +5712,7 @@ class Workbench(tk.Toplevel):
                              "rank_type": rank_type, "category": ""}
             self._refresh_tree()
             self.status_var.set(f"已载入上次总表 · {len(rows)} 条")
+            self._sync_web_hydrate()
             self.log(f"已载入 {selection_data.PLATFORMS[platform]['name']} 上次总表："
                      f"{len(rows)} 条；可以排序、搜索或导出，不会重跑。", "ok")
         except Exception as exc:
@@ -5781,45 +5888,22 @@ class Workbench(tk.Toplevel):
         return iid
 
     def _load_thumb(self, url: str, iid: str, gen: int = 0) -> None:
-        """工作线程只下载 + 解码缩图，成品塞进队列；PhotoImage 归主线程建（Tk 非线程安全）。"""
+        """工作线程取缓存/下载缩图，成品塞进队列；PhotoImage 归主线程建（Tk 非线程安全）。"""
+        im = None
         try:
-            if url.lower().startswith("http"):
-                import urllib.request
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0",
-                                                           "Referer": "https://www.fastmoss.com/"})
-                raw = urllib.request.urlopen(req, timeout=8).read(2_500_000)
-            else:
-                with open(url, "rb") as f:
-                    raw = f.read(2_500_000)
+            # 走统一缩略图缓存：同图命中内存/磁盘，不重复下载解码
+            im = imagefetch.get_thumb(url, size=44)
         except Exception:
-            # 下载/解码失败也要回一条空记录，主线程补占位图，避免整格白掉
-            try:
-                q = getattr(self, "_thumb_q", None)
-                if q is not None:
-                    q.put((iid, gen, None))
-            except Exception:
-                pass
-            return
+            im = None
         try:
-            import io
-            if Image is None:
-                return
-            im = Image.open(io.BytesIO(raw)).convert("RGB")
-            # 44px 图适配 52 行高，留出上下内边距，主图不再贴着标题文字
-            im.thumbnail((44, 44))
             q = getattr(self, "_thumb_q", None)
-            if q is None:
-                return
-            q.put((iid, gen, im))
-            self._thumb_idle = 0
+            if q is not None:
+                q.put((iid, gen, im))
+            if im is not None:
+                self._thumb_idle = 0
         except Exception:
-            try:
-                q = getattr(self, "_thumb_q", None)
-                if q is not None:
-                    q.put((iid, gen, None))
-            except Exception:
-                pass
-            return
+            pass
+        return
 
     def _pump_thumbs(self) -> None:
         """主线程把队列里的缩略图挂到行上；单帧限量，避免几百行同时建图卡界面。"""
@@ -5895,12 +5979,25 @@ class Workbench(tk.Toplevel):
                 self.tree.delete(*children)
             self._thumbs.clear()
             self._row_data.clear()
-            for row in self._rows_for_display():
-                if self._matches(row):
-                    self._insert_values(row)
-            self._update_sort_arrows()
+            pending = [row for row in self._rows_for_display() if self._matches(row)]
+            self._drain_tree_rows(pending, 0)
         except Exception:
-            pass
+            self._update_empty()
+
+    def _drain_tree_rows(self, pending: List[Dict[str, Any]], start: int,
+                         batch: int = 60) -> None:
+        """分批把选品行灌进表格；每批之间让出主线程，避免一次性插入上千行卡顿。"""
+        tree = getattr(self, "tree", None)
+        if tree is None:
+            return
+        end = min(len(pending), start + batch)
+        for row in pending[start:end]:
+            self._insert_values(row)
+        if end < len(pending):
+            self._tree_drain_job = self.after(
+                0, lambda: self._drain_tree_rows(pending, end, batch))
+            return
+        self._update_sort_arrows()
         self._update_empty()
 
     def _on_tree_click(self, event) -> None:
@@ -7196,6 +7293,18 @@ class Workbench(tk.Toplevel):
                 self._thumb_pool.shutdown(wait=False, cancel_futures=True)
         except Exception:
             pass
+        # 集中取消残留 after 定时器，避免窗口销毁后泵/动效空转占用 CPU
+        for _jattr in ("_thumb_job", "_prod_thumb_job", "_prod_drain_job",
+                       "_tree_drain_job", "_dash_anim_job", "_home_draw_job",
+                       "_search_job", "_log_see_job", "_log_flush_job",
+                       "_cursor_idle_job"):
+            try:
+                _job = getattr(self, _jattr, None)
+                if _job:
+                    self.after_cancel(_job)
+                    setattr(self, _jattr, None)
+            except Exception:
+                pass
         try:
             if hasattr(self.app, "show_main"):
                 self.app.show_main()
@@ -7207,14 +7316,51 @@ class Workbench(tk.Toplevel):
         self._remember_geometry()
         self.destroy()
 
+    # ------------------------------------------------------------ 网页回灌
+    def _sync_web_hydrate(self) -> None:
+        """内存行变化后，若当前正打开选品 / 商品库静态稿，重新回灌一次。"""
+        try:
+            from . import cockpit_web
+            cockpit_web.refresh_hydrate(self)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ 日志
     def log(self, text: str, level: str = "info") -> None:
         if not hasattr(self, "log_text"):
             return
         try:
+            if threading.current_thread() is not threading.main_thread():
+                self._ui_post(lambda t=text, l=level: self._enqueue_log(t, l))
+                return
+            self._enqueue_log(text, level)
+        except Exception:
+            pass
+
+    def _enqueue_log(self, text: str, level: str) -> None:
+        self._log_buf.append((text, level))
+        # 极端洪峰下攒满就立刻 flush 一批，避免缓冲无限膨胀
+        if len(self._log_buf) > 200:
+            self._flush_log()
+            return
+        if not self._log_flush_job:
+            self._log_flush_job = self.after(30, self._flush_log)
+
+    def _flush_log(self) -> None:
+        self._log_flush_job = None
+        if not getattr(self, "log_text", None):
+            self._log_buf.clear()
+            return
+        batch = self._log_buf[:]
+        self._log_buf.clear()
+        if not batch:
+            return
+        try:
             self.log_text.configure(state="normal")
-            tag = level if level in ("warn", "error", "ok") else ()
-            self.log_text.insert("end", f"[{time.strftime('%H:%M:%S')}] {text}\n", tag)
+            stamp = time.strftime("%H:%M:%S")
+            for text, level in batch:
+                tag = level if level in ("warn", "error", "ok") else ()
+                self.log_text.insert("end", f"[{stamp}] {text}\n", tag)
             if not getattr(self, "_log_see_job", None):
                 self._log_see_job = self.after(40, self._scroll_log)
             self.log_text.configure(state="disabled")
