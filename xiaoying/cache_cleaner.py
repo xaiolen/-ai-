@@ -17,12 +17,13 @@ TARGETS = {
     "failures": RUNTIME / "failures",
     "images": RUNTIME / "selection" / "images",
     "tmp": RUNTIME / "tmp",
+    "img_search": RUNTIME / "cache" / "img_search",
 }
 # 选品导出快照：只清 selection 根层的 csv/json，不动 images 子目录与 selection_store.db。
 EXPORT_DIR = RUNTIME / "selection"
 EXPORT_SUFFIX = {".csv", ".json"}
 
-DEFAULT_DAYS = {"logs": 15, "failures": 15, "images": 15, "tmp": 3, "exports": 15}
+DEFAULT_DAYS = {"logs": 15, "failures": 15, "images": 15, "tmp": 3, "exports": 15, "img_search": 15}
 
 # 保留期仅允许这三档；其余非法值回落默认 15 天。
 KEEP_DAYS_CHOICES = (7, 15, 30)
@@ -138,7 +139,7 @@ def clean_db_history(days: int | None = None) -> Dict[str, object]:
 
 def auto_clean(cfg: dict | None = None) -> Dict[str, object]:
     days = _keep_days(cfg)
-    res = clean(("logs", "failures", "images", "tmp", "exports"), days=days)
+    res = clean(("logs", "failures", "images", "tmp", "exports", "img_search"), days=days)
     res["db"] = clean_db_history(days)
     return res
 

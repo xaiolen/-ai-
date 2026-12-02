@@ -114,34 +114,6 @@ def _backup_db(ui: Any) -> None:
     threading.Thread(target=work, daemon=True, name="web-backup").start()
 
 
-def _save_profit_template(ui: Any, payload: Dict[str, Any]) -> None:
-    """把利润页参数存入 config.json 的 profit_template 段。"""
-    from . import config
-
-    data = dict(payload.get("params") or payload or {})
-    if not data:
-        toast(ui, "没有可保存的利润参数。", "warn")
-        return
-
-    def work() -> None:
-        try:
-            cfg = config.load_config()
-            cfg["profit_template"] = data
-            config.save_config(cfg)
-
-            def done() -> None:
-                toast(ui, "利润模板已保存。", "ok")
-        except Exception as exc:
-            app_log.error("web-profit-template", exc)
-
-            def done() -> None:
-                toast(ui, f"保存模板失败：{exc}", "error")
-
-        _after(ui, 0, done)
-
-    threading.Thread(target=work, daemon=True, name="web-profit-template").start()
-
-
 def _lib_delete(ui: Any, payload: Dict[str, Any]) -> None:
     """按前端勾选的 (platform, product_key) 批量删除本机商品库。"""
     from . import selection_store
@@ -390,11 +362,6 @@ def _img_search_latest(ui: Any, payload: Dict[str, Any]) -> None:
 
 # ------------------------------------------------------------- 占位动作
 
-def _todo(ui: Any, what: str) -> None:
-    """尚未在静态稿内接通的动作：明确提示在原生页操作，不做假反馈。"""
-    toast(ui, f"「{what}」需在原生工作台操作，下版接入静态页。", "warn")
-
-
 # ------------------------------------------------------------- 分发
 
 _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
@@ -405,17 +372,10 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     "pick_pause": lambda ui, p: _pick_pause(ui),
     "pick_stop": lambda ui, p: _pick_stop(ui),
     "pick_export": lambda ui, p: _export_all(ui),
-    "pick_preset": lambda ui, p: _todo(ui, "保存筛选预设"),
-    "pick_batch": lambda ui, p: _todo(ui, "批量操作"),
     # 商品库
     "lib_backup": lambda ui, p: _backup_db(ui),
     "lib_export": lambda ui, p: _export_all(ui),
     "lib_delete": lambda ui, p: _lib_delete(ui, p),
-    "lib_retry_img": lambda ui, p: _todo(ui, "重试缺图"),
-    "lib_merge": lambda ui, p: _todo(ui, "合并重复主题"),
-    # 利润（参数表暂未接可编辑输入，先占位；_save_profit_template 留待后续接入）
-    "profit_save": lambda ui, p: _todo(ui, "保存利润模板"),
-    "profit_import": lambda ui, p: _todo(ui, "导入店铺费率"),
     # 1688 以图搜款
     "pick_img_search": lambda ui, p: _pick_img_search(ui, p),
     "lib_img_search": lambda ui, p: _lib_img_search(ui, p),

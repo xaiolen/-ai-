@@ -4,7 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>小莹 · 半自动选品 · 银白单页版</title>
-<script src="../cockpit/echarts.min.js"></script>
 <style>
 :root{
   --bg:#f4f5f8; --paper:#fff; --paper2:#fbfbfd; --ink:#0d1420; --ink2:#59636f; --ink3:#98a1b0;
@@ -188,7 +187,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
     <a class="back" href="#">← 返回工作台</a>
-    <div class="stat"><i></i>FastMoss 已配置 · 额度 42%</div>
+    <div class="stat"><i></i>未配置接口密钥时自动走网页模式</div>
   </aside>
 <div class="main">
 <section class="page on" id="p-pick">
@@ -197,7 +196,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       <div class="h1row" style="margin-top:8px">
         <h1>半自动选品<s>FastMoss 榜单 · 网页采集 · 逐条入池</s></h1>
         <div class="sp">
-          <span class="pill"><i></i>就绪 · 1688 采购通道已连接</span>
+          <span class="pill"><i></i>网页模式就绪</span>
           <button class="btn sm gh" data-act="pick_resume">继续上次任务</button>
           <button class="btn sm" data-act="pick_history">运行历史</button>
           <button class="btn pri sm" data-act="pick_start">开始选品</button>
@@ -208,8 +207,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
     <div style="display:grid;grid-template-columns:1fr 430px;gap:16px;flex:1;min-height:0">
       <div style="display:flex;flex-direction:column;gap:14px;min-height:0">
         <div class="card">
-          <div class="ch"><h2>FastMoss 筛选</h2><span class="sub">榜单 · 站点 · 类目一次配好，切换即重跑</span>
-            <div class="sp"><span class="hint">示例数据</span><button class="btn sm gh" data-act="pick_preset">保存为预设</button><button class="btn sm gh">重置</button></div></div>
+          <div class="ch"><h2>FastMoss 筛选</h2><span class="sub">榜单 · 站点 · 类目一次配好，切换即重跑</span></div>
           <div class="body" id="filters"></div>
         </div>
 
@@ -231,8 +229,8 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
         </div>
 
         <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
-          <div class="ch"><h2>选品结果</h2><span class="sub">逐条追加 · 可只看建议跟</span>
-            <div class="sp"><span class="chk"><i></i>只看建议跟</span><button class="btn sm gh" data-act="pick_batch">批量操作</button><button class="btn sm" data-act="pick_export">导出表格</button></div></div>
+          <div class="ch"><h2>选品结果</h2><span class="sub">逐条追加 · 入池去重</span>
+            <div class="sp"><button class="btn sm" data-act="pick_export">导出表格</button></div></div>
           <div class="tw" style="flex:1;min-height:0" id="pick-table"></div>
         </div>
       </div>
@@ -240,11 +238,8 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       <div style="display:flex;flex-direction:column;gap:14px;min-height:0">
         <div class="card"><div class="ch"><h2>今日概览</h2><div class="sp"><span class="hint">/ 日</span></div></div>
           <div class="body" style="display:flex;flex-direction:column;gap:11px">
-            <div class="meta" style="justify-content:space-between"><span class="hint">已入池商品</span><span class="n" style="font-size:19px;color:var(--ink);font-weight:500">128</span></div>
-            <div class="meta" style="justify-content:space-between"><span class="hint">建议跟（AI 分 ≥ 75）</span><span class="n" style="font-size:19px;color:var(--ink);font-weight:500">24</span></div>
-            <div class="hr"></div>
-            <div><div class="meta" style="justify-content:space-between;margin-bottom:6px"><span class="hint">FastMoss 额度</span><b>42%</b></div><div class="prog"><i style="width:58%"></i></div></div>
-            <div><div class="meta" style="justify-content:space-between;margin-bottom:6px"><span class="hint">图片抓取完成度</span><b>96%</b></div><div class="prog"><i style="width:96%"></i></div></div>
+            <div class="meta" style="justify-content:space-between"><span class="hint">已入池商品</span><span class="n" style="font-size:19px;color:var(--ink);font-weight:500">0</span></div>
+            <div class="meta" style="justify-content:space-between"><span class="hint">建议跟（AI 分 ≥ 75）</span><span class="n" style="font-size:19px;color:var(--ink);font-weight:500">0</span></div>
           </div></div>
         <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
           <div class="ch"><h2>运行日志</h2><div class="sp"><button class="btn sm gh">清空</button></div></div>
@@ -256,30 +251,6 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 </div><!-- /main -->
 </div><!-- /stage -->
 </div><!-- /viewport -->
-<div style="display:none">
-<div id="lib-table" style="display:none"></div>
-<div id="flow-log" style="display:none"></div>
-<div id="opt-list" style="display:none"></div>
-<div id="cmd-list" style="display:none"></div>
-<div id="canvas" style="display:none"></div>
-<div id="chat" style="display:none"></div>
-<div id="todo-list" style="display:none"></div>
-<div id="auto-list" style="display:none"></div>
-<div id="pl-table" style="display:none"></div>
-<div id="gauge" style="display:none"></div>
-<div id="pchart" style="display:none"></div>
-<div id="tchart" style="display:none"></div>
-<div id="hchart" style="display:none"></div>
-<div id="pfseg" style="display:none"></div>
-<div id="o-npr" style="display:none"></div>
-<div id="o-tag" style="display:none"></div>
-<div id="o-tg" style="display:none"></div>
-<div id="o-gp" style="display:none"></div>
-<div id="o-gpr" style="display:none"></div>
-<div id="o-be" style="display:none"></div>
-<div id="o-fee" style="display:none"></div>
-<div id="o-ff" style="display:none"></div>
-</div>
 <script>
 /* ═════════ 数据（示例数据，接入真实数据只需替换本块） ═════════ */
 var F = {
@@ -290,119 +261,11 @@ var F = {
   cat: [['全部','美妆个护','女装与女士内衣','保健','时尚配饰','运动与户外','手机与数码','居家日用','食品饮料','汽车与摩托车','男装与男士内衣','玩具与爱好','厨房用品','家装建材','电脑办公','箱包','鞋靴','五金工具','家纺布艺','家电','宠物用品','珠宝与衍生品','图书音像','母婴用品','家具','儿童时尚','穆斯林时尚','二手','预订券和优惠券','虚拟商品'], ['全部']],
   shop: [['全部','跨境店','本土店'], ['全部']]
 };
-var PICK = [
-  { t:'便携折叠洗衣机 迷你家用宿舍两用', r:'TOP 03', gmv:'RM 128.4k', sale:'12.8k', daren:'412', price:'RM 79.90', ship:'6.50', com:'6%', s7:'+38%', ai:86, adv:'建议跟' },
-  { t:'磁吸无线充电支架 三合一可折叠', r:'TOP 07', gmv:'RM 96.1k', sale:'9.4k', daren:'268', price:'RM 45.90', ship:'4.80', com:'8%', s7:'+21%', ai:74, adv:'观察' },
-  { t:'宠物自动喂食器 定时定量 4L', r:'TOP 11', gmv:'RM 88.7k', sale:'6.1k', daren:'196', price:'RM 139.00', ship:'8.20', com:'6%', s7:'+17%', ai:79, adv:'建议跟' },
-  { t:'高腰塑形裤 无痕收腹 提臀', r:'TOP 14', gmv:'RM 74.3k', sale:'11.2k', daren:'503', price:'RM 39.90', ship:'4.20', com:'9%', s7:'+9%', ai:62, adv:'谨慎' },
-  { t:'车载无线吸尘器 大吸力便携', r:'TOP 18', gmv:'RM 61.2k', sale:'4.6k', daren:'141', price:'RM 89.00', ship:'7.60', com:'6%', s7:'+3%', ai:58, adv:'暂不' },
-  { t:'LED 化妆镜 三色光可调', r:'TOP 22', gmv:'RM 48.9k', sale:'7.8k', daren:'221', price:'RM 33.50', ship:'3.90', com:'8%', s7:'+12%', ai:71, adv:'观察' }
-];
-var LIB = [
-  ['马来西亚','TOP 03','便携折叠洗衣机 迷你家用宿舍两用','洗衣机/清洁电器','RM 79.90','6.50','6%','12.8k','3.1k','92','412','本地仓','86','03-18'],
-  ['马来西亚','TOP 07','磁吸无线充电支架 三合一可折叠','手机配件','RM 45.90','4.80','8%','9.4k','2.4k','88','268','本地仓','74','03-18'],
-  ['泰国','TOP 11','宠物自动喂食器 定时定量 4L','宠物用品','RM 139.00','8.20','6%','6.1k','1.8k','81','196','跨境直发','79','03-17'],
-  ['马来西亚','TOP 14','高腰塑形裤 无痕收腹 提臀','女士内衣','RM 39.90','4.20','9%','11.2k','2.9k','77','503','本地仓','62','03-17'],
-  ['新加坡','TOP 18','车载无线吸尘器 大吸力便携','汽车用品','RM 89.00','7.60','6%','4.6k','0.9k','69','141','跨境直发','58','03-16'],
-  ['马来西亚','TOP 22','LED 化妆镜 三色光可调','美妆工具','RM 33.50','3.90','8%','7.8k','2.2k','74','221','本地仓','71','03-16']
-];
-var LOGS = [
-  ['ok','10:15:03','已切换到 FastMoss 榜单 · 马来西亚 / 美妆个护'],
-  ['', '10:15:04','网页模式启动：不消耗 FastMoss 额度'],
-  ['', '10:15:06','第 1 页加载完成，抓到 20 条商品'],
-  ['ok','10:15:09','TOP 03 便携折叠洗衣机 已入池，AI 分 86'],
-  ['wa','10:15:11','图片缺图 3 条，已加入重试队列'],
-  ['', '10:15:12','本地模型 qwen2.5-vl 13b 已就绪'],
-  ['bd','10:15:15','FastMoss API Key 未配置：额度用尽将自动走网页模式'],
-  ['ok','10:15:17','1688 采购通道：12 条已匹配同款货源'],
-  ['', '10:15:19','第 2 页开始抓取（预计 38 秒）'],
-  ['ok','10:15:22','利润测算同步完成：24 条净利率 ≥ 目标']
-];
-var PF = {
-  tk: { name:'跨境 TK', cur:'RM', fx:1.70, fxLabel:'马来西亚 MYR',
-    p:{ price:65.90, com:0.06, pay:0.02, daren:0.06, tax:0, ad:6.00, target:0.18,
-        cost:12.00, pack:1.00, first:3.00, duty:0, last:6.50, wh:1.50, cert:0, misc:0.50 } },
-  dy: { name:'国内抖音', cur:'¥', fx:1.00, fxLabel:'国内人民币 CNY',
-    p:{ price:129.00, com:0.05, pay:0.006, daren:0.10, tax:0, ad:28.00, target:0.15,
-        cost:46.00, pack:1.50, first:0, duty:0, last:4.50, wh:0.80, cert:0, misc:0.50 } }
-};
-var ROWS = [
-  ['一 · 收入与平台扣项', [
-    ['price','售价','按订单实收：商品 + 买家运费 − 买家优惠','money'],
-    ['fx','汇率','商品与头程按 CNY 折算为目标币种','fx'],
-    ['com','平台佣金率','按店铺后台实际佣金','pct'],
-    ['pay','支付手续费率','按收款渠道实际费率','pct'],
-    ['daren','达人佣金率','按带货计划设置','pct'],
-    ['tax','销售税率','按 SST / GST / 国内代扣实际值','pct'],
-    ['ad','广告费 / 单','广告花费 ÷ 下单数','money'],
-    ['target','目标净利率','低于该值自动橙色提醒','pct']
-  ]],
-  ['二 · 商品与履约成本', [
-    ['cost','商品成本 CNY/件','1688 或工厂含税采购价','cny'],
-    ['pack','包装成本 CNY/件','纸箱、气泡袋、标签','cny'],
-    ['first','头程运费 CNY/件','中国 → 目的国头程分摊','cny'],
-    ['duty','关税 / 进口税率','按（商品 + 头程）计','pct'],
-    ['last','尾程配送费','当地派送单件成本','money'],
-    ['wh','仓储 / 操作费','仓库拣货打包','money'],
-    ['cert','认证 / 检测分摊','一次性费用按预计销量分摊','money'],
-    ['misc','其他变动成本','耗材、赠品、退货损耗','money']
-  ]]
-];
-var OPTS = [
-  { p:'P0', t:'详情页首屏重做', why:'转化率 <b>2.46%</b>，低于类目均值 <b>2.9%</b>；首屏跳出占 <b>41%</b>。', do:'首图改为使用场景 + 尺寸对照，前 3 屏补足物流时效说明。', g:'+RM 4,180 / 周', w:62 },
-  { p:'P0', t:'低效人群定向收紧', why:'点击率 <b>8.62%</b> 达标，但 3 组定向 CTR <b>4.1%</b> 拖累整体。', do:'暂停 CTR &lt;5% 定向组，预算并入高转化组。', g:'+RM 2,640 / 周', w:40 },
-  { p:'P1', t:'客单价修复', why:'GMV 环比 <b>↓1.8%</b>，客单价被满减拉低 <b>RM 4.2</b>。', do:'改为组合套装 + 加价购，减少直接满减。', g:'+RM 1,920 / 周', w:29 }
-];
-var CMDS = [
-  ['AI 操作屏幕 CUA',7],['流程控制',7],['内置浏览器',12],['FastMoss API',4],['网页自动化',4],
-  ['桌面软件自动化',4],['鼠标键盘',8],['数据提取',7],['Excel / WPS 表格',3],['条件判断',17],['循环',14]
-];
-var NODES = [
-  ['开始 · 定时触发','每天 09:30 触发，绑定 3 个店铺','','ic-play'],
-  ['FastMoss · 拉取榜单','销量榜 / 马来西亚 / 美妆个护 · 前 50 名','参数','ic-api'],
-  ['循环 · 遍历 50 条商品','单条失败跳过，重试 2 次','子流程','ic-loop'],
-  ['内置浏览器 · 以图搜款','1688 图搜，取前 3 个货源报价','','ic-img'],
-  ['利润测算 · 计算净利率','低于目标净利率自动标记跳过','','ic-num'],
-  ['写入商品库 + 导出表格','追加去重，保留最近 30 天快照','出错重试','ic-save']
-];
-var CHATS = [
-  ['ai','读表 → 打分 → 写回','Excel 随机数分析，跑 200 行销量表'],
-  ['ai','开网页 → 等待 → AI 抓取','网页数据采集，抓 FastMoss 榜单前 20'],
-  ['ai','API 关键词选品','调用 FastMoss API，输出净利率 ≥ 18% 的商品'],
-  ['me','帮我把 马来西亚 美妆个护 销量榜前 50 跑一遍，以图搜款后按净利率筛掉低于 18% 的'],
-  ['ai','拆成 6 步：拉榜单 → 循环商品 → 图搜货源 → 利润测算 → 过滤 → 写回商品库。已生成到画布，可直接试跑。']
-];
-var TODOS = [
-  ['P0','3 条商品缺主图，需重试或手动补图','商品库'],
-  ['P0','2 个店铺登录态已过期，自动化会失败','自动化'],
-  ['P1','本周选品结果未导出，建议周五前归档','选品'],
-  ['P2','FastMoss 额度剩余 42%，可改为仅网页模式','设置']
-];
-var AUTOS = [
-  ['榜单采集 · 马来西亚','运行中','62%','09:30 启动 · 已跑 31/50'],
-  ['以图搜款 · 1688 比价','运行中','28%','10:04 启动 · 已匹配 14/50'],
-  ['日报生成与推送','排队中','0%','18:00 计划触发'],
-  ['价格监控 · 竞品 24 款','已完成','100%','07:00 完成 · 无变价']
-];
+var LOGS = [];
 </script>
 <script>
 /* ═════════ 渲染与交互 ═════════ */
 function el(id){ return document.getElementById(id); }
-function f2(n){ return Number(n).toFixed(2); }
-function esc(s){ return s; }
-var CHARTS = {};
-function mkChart(id, opt){
-  var e = el(id); if(!e) return;
-  if(!CHARTS[id]) CHARTS[id] = echarts.init(e);
-  CHARTS[id].setOption(opt, true);
-}
-var INK='#0d1420', INK2='#59636f', INK3='#98a1b0', LINE='rgba(13,20,32,.06)', ACC='#2f6bed';
-function tip(){ return { trigger:'axis', backgroundColor:'#fff', borderColor:'rgba(13,20,32,.10)', borderWidth:1, padding:[9,12],
-  textStyle:{ color:INK, fontSize:12, fontFamily:'Inter,Noto Sans SC,sans-serif' },
-  extraCssText:'box-shadow:0 12px 32px -16px rgba(13,20,32,.28);border-radius:10px',
-  axisPointer:{ type:'line', lineStyle:{ color:'rgba(13,20,32,.16)' } } }; }
-function leg(d){ return { bottom:0, left:'center', itemGap:16, icon:'roundRect', itemWidth:9, itemHeight:9,
-  textStyle:{ color:INK3, fontSize:11, fontFamily:'Inter,Noto Sans SC,sans-serif' }, data:d }; }
 
 /* 筛选区 */
 function renderFilters(){
@@ -462,16 +325,6 @@ function renderTables(){
           '<a class="lnk" href="javascript:void(0)" data-act="pick_img_search" data-i="' + i + '">搜同款</a>'];
       }));
   }
-  table('lib-table',
-    ['站点','排名','商品标题','类目','售价','运费','佣金','总销量','近 7 天','人气','达人','物流','AI 分','首次采集'],
-    LIB.map(function(r){
-      return ['<span class="n">' + r[0] + '</span>','<span class="n">' + r[1] + '</span>',
-        '<span class="clamp">' + r[2] + '</span>',
-        '<span class="n">' + r[3] + '</span>','<span class="n">' + r[4] + '</span>','<span class="n">' + r[5] + '</span>',
-        '<span class="n">' + r[6] + '</span>','<span class="n">' + r[7] + '</span>','<span class="n">' + r[8] + '</span>',
-        '<span class="n">' + r[9] + '</span>','<span class="n">' + r[10] + '</span>','<span class="n">' + r[11] + '</span>',
-        '<span class="n" style="font-weight:500">' + r[12] + '</span>','<span class="n">' + r[13] + '</span>'];
-    }));
 }
 /* 后端真实行回灌：Python 导航完成后注入 __PICK_ROWS 并重渲染选品表 */
 window.__hydratePick = function(rows){
@@ -480,170 +333,16 @@ window.__hydratePick = function(rows){
   if(typeof renderTables === 'function') renderTables();
 };
 function renderLogs(){
-  el('logs').innerHTML = LOGS.map(function(l){
+  var h = LOGS.length ? LOGS.map(function(l){
     return '<div><em>' + l[1] + '</em><s><i class="dot ' + (l[0] || '') + '"></i>' + l[2] + '</s></div>';
-  }).join('');
-  el('flow-log').innerHTML = LOGS.map(function(l){
-    return '<div><em>[' + l[1] + ']</em><s><i class="dot ' + (l[0] || '') + '"></i>' + l[2] + '</s></div>';
-  }).join('');
+  }).join('')
+    : '<div style="padding:20px 0;text-align:center;color:var(--ink3,#98a1b0);font-size:13px">暂无运行日志</div>';
+  el('logs').innerHTML = h;
 }
-/* 利润测算 */
-var curPF = 'tk';
-function money(v){ return PF[curPF].cur + ' ' + f2(v); }
-function calc(){
-  var p = PF[curPF].p;
-  var ff = (p.cost + p.pack + p.first) * (1 + p.duty) * PF[curPF].fx + p.last + p.wh + p.cert + p.misc;
-  var rates = p.com + p.pay + p.daren + p.tax;
-  var fees = p.price * rates + p.ad;
-  var gp = p.price - ff, npr = (gp - fees) / p.price, net = gp - fees;
-  var be = (1 - rates) > 0 ? (ff + p.ad) / (1 - rates) : NaN;
-  return { ff:ff, fees:fees, gp:gp, gpr:gp/p.price, net:net, npr:npr, be:be,
-    adR:p.ad/p.price, feeR:p.price*rates/p.price, rateR:rates };
-}
-function renderProfit(){
-  var p = PF[curPF].p, r = calc();
-  el('o-npr').textContent = (r.npr*100).toFixed(1) + '%';
-  el('o-tag').className = 'tag ' + (r.npr >= p.target ? 'ok' : 'wa');
-  el('o-tag').textContent = r.npr >= p.target ? '达标' : '低于目标';
-  el('o-tg').textContent = (p.target*100).toFixed(0) + '%';
-  el('o-gp').textContent = money(r.gp); el('o-gpr').textContent = (r.gpr*100).toFixed(1) + '%';
-  el('o-be').textContent = money(r.be);
-  el('o-fee').textContent = money(r.fees); el('o-ff').textContent = money(r.ff);
-  var h = '';
-  ROWS.forEach(function(g){
-    h += '<thead><tr><th style="background:transparent;border:0;padding:14px 12px 6px;color:' + INK + ';font-size:12px;letter-spacing:0;text-transform:none">'
-      + g[0] + '</th><th style="background:transparent;border:0"></th><th style="background:transparent;border:0"></th></tr></thead><tbody>';
-    g[1].forEach(function(it){
-      var k = it[0], v = p[k];
-      var disp = it[3] === 'pct' ? (v*100).toFixed(1) + '%' :
-                 it[3] === 'fx'  ? f2(PF[curPF].fx)
-                 : f2(v);
-      var unit = it[3] === 'money' ? PF[curPF].cur : (it[3] === 'cny' ? 'CNY' : (it[3] === 'fx' ? PF[curPF].fxLabel : ''));
-      h += '<tr><td style="width:32%"><span style="color:' + INK + '">' + it[1] + '</span></td>'
-        + '<td style="width:30%"><span class="fld"><input class="inp num" style="width:96px" value="' + disp + '">'
-        + (unit ? '<span class="hint">' + unit + '</span>' : '') + '</span></td>'
-        + '<td class="hint" style="line-height:1.5">' + it[2] + '</td></tr>';
-    });
-    h += '</tbody>';
-  });
-  el('pl-table').innerHTML = h;
-  mkChart('gauge', {
-    series: [{ type:'gauge', startAngle:90, endAngle:-270, min:0, max:40, radius:'98%', center:['50%','50%'],
-      progress:{ show:true, width:7, roundCap:true, itemStyle:{ color: r.npr >= p.target ? INK : '#b0741a' } },
-      axisLine:{ lineStyle:{ width:7, color:[[1,'rgba(13,20,32,.08)']] } },
-      axisTick:{ show:false }, splitLine:{ show:false }, axisLabel:{ show:false }, pointer:{ show:false },
-      anchor:{ show:false }, title:{ show:true, offsetCenter:[0,'2%'], text:'净利率', color:INK3, fontSize:10 },
-      detail:{ show:true, offsetCenter:[0,'-14%'], formatter:'{value}%', color:INK, fontSize:17, fontWeight:500 },
-      data:[{ value:Number((r.npr*100).toFixed(1)) }] }]
-  });
-  mkChart('pchart', {
-    grid:{ left:8, right:8, top:14, bottom:36, containLabel:true },
-    legend: leg(['履约成本','平台与推广扣项','净利']),
-    tooltip: tip(),
-    xAxis:{ type:'value', max:100, axisLabel:{ formatter:'{value}%', color:INK3, fontSize:10.5 }, splitLine:{ lineStyle:{ color:'rgba(13,20,32,.04)', type:'dashed' } } },
-    yAxis:{ type:'category', data:['每 1 元售价'], axisLabel:{ color:INK3, fontSize:11 }, axisLine:{ show:false }, axisTick:{ show:false } },
-    series:[
-      { name:'履约成本', type:'bar', stack:'s', barWidth:26, itemStyle:{ color:'#2b3648', borderRadius:[4,0,0,4] },
-        label:{ show:true, position:'inside', color:'#fff', fontSize:10.5, formatter:function(x){ return x.value.toFixed(0)+'%'; } },
-        data:[Number((r.ff/p.price*100).toFixed(1))] },
-      { name:'平台与推广扣项', type:'bar', stack:'s', itemStyle:{ color:'#8d99ab' },
-        label:{ show:true, position:'inside', color:'#fff', fontSize:10.5, formatter:function(x){ return x.value.toFixed(0)+'%'; } },
-        data:[Number((r.fees/p.price*100).toFixed(1))] },
-      { name:'净利', type:'bar', stack:'s', itemStyle:{ color:'#12a06a', borderRadius:[0,4,4,0] },
-        label:{ show:true, position:'inside', color:'#fff', fontSize:10.5, formatter:function(x){ return x.value.toFixed(0)+'%'; } },
-        data:[Number((r.net/p.price*100).toFixed(1))] }
-    ]
-  });
-}
-/* 工作台图表 */
-function days(n){
-  var out = [], d = new Date();
-  for(var i=n-1;i>=0;i--){ var t = new Date(d.getTime()-i*86400000); out.push((t.getMonth()+1)+'/'+t.getDate()); }
-  return out;
-}
-function combo(id, barName, barData, lineName, lineData, lineFmt){
-  mkChart(id, {
-    grid:{ left:8, right:12, top:16, bottom:40, containLabel:true },
-    legend: leg([barName, lineName]),
-    tooltip: tip(),
-    xAxis:{ type:'category', data:days(barData.length), axisLine:{ lineStyle:{ color:'rgba(13,20,32,.10)' } },
-      axisTick:{ show:false }, axisLabel:{ color:INK3, fontSize:11 } },
-    yAxis:[
-      { type:'value', axisLabel:{ color:INK3, fontSize:10.5, formatter:function(v){ return v>=1000 ? (v/1000)+'k' : v; } },
-        splitLine:{ lineStyle:{ color:LINE } }, axisLine:{ show:false }, axisTick:{ show:false } },
-      { type:'value', axisLabel:{ color:INK3, fontSize:10.5, formatter:lineFmt }, splitLine:{ show:false }, axisLine:{ show:false }, axisTick:{ show:false } }
-    ],
-    series:[
-      { name:barName, type:'bar', yAxisIndex:0, barWidth:'38%', data:barData,
-        itemStyle:{ color:{ type:'linear', x:0, y:0, x2:0, y2:1, colorStops:[{offset:0,color:'#3f4c60'},{offset:1,color:'#c3cad6'}] }, borderRadius:[4,4,0,0] },
-        label:{ show:true, position:'top', color:INK2, fontSize:10, formatter:function(x){ return x.value>=1000 ? (x.value/1000).toFixed(1)+'k' : x.value; } } },
-      { name:lineName, type:'line', yAxisIndex:1, data:lineData, smooth:true, symbol:'circle', symbolSize:6,
-        lineStyle:{ color:ACC, width:2 }, itemStyle:{ color:'#fff', borderColor:ACC, borderWidth:2 }, label:{ show:false } }
-    ]
-  });
-}
-/* 列表类 */
-function renderLists(){
-  el('opt-list').innerHTML = OPTS.map(function(o){
-    return '<div style="padding:11px 0;border-bottom:1px solid var(--line2)">'
-      + '<div style="display:flex;align-items:center;gap:8px"><span class="tag ' + (o.p==='P0'?'bd':'nu') + '">' + o.p + '</span>'
-      + '<b style="font-size:13px;font-weight:500">' + o.t + '</b>'
-      + '<span style="margin-left:auto;font-size:11.5px;color:var(--ink2);font-variant-numeric:tabular-nums">' + o.g + '</span></div>'
-      + '<div class="hint" style="margin-top:6px;line-height:1.65">' + o.why + '</div>'
-      + '<div style="font-size:12px;color:var(--ink2);line-height:1.6;margin-top:3px">' + o.do + '</div>'
-      + '<div class="prog" style="margin-top:8px"><i style="width:' + o.w + '%"></i></div></div>';
-  }).join('');
-  el('cmd-list').innerHTML = CMDS.map(function(c, i){
-    return '<div style="display:flex;align-items:center;gap:8px;padding:8px 8px;border-radius:8px;font-size:13px;color:' + (i===0?'var(--ink)':'var(--ink2)') + ';background:' + (i===0?'rgba(13,20,32,.035)':'transparent') + '">'
-      + '<span style="color:var(--ink3);font-size:10px">▸</span><span style="flex:1">' + c[0] + '</span>'
-      + '<span style="font-size:11px;color:var(--ink3);font-variant-numeric:tabular-nums">' + c[1] + '</span></div>';
-  }).join('');
-  el('canvas').innerHTML = '<div style="display:flex;flex-direction:column;gap:0;max-width:640px">'
-    + NODES.map(function(n, i){
-        return '<div style="position:relative;padding:0 0 22px 30px">'
-          + (i < NODES.length-1 ? '<span style="position:absolute;left:9px;top:26px;bottom:0;width:1px;background:rgba(13,20,32,.12)"></span>' : '')
-          + '<span style="position:absolute;left:3px;top:12px;width:13px;height:13px;border-radius:50%;background:#fff;border:1.5px solid rgba(13,20,32,.28)"></span>'
-          + '<div class="card" style="border-radius:12px;padding:12px 14px;display:flex;align-items:center;gap:10px;box-shadow:var(--sh2)">'
-          + '<span style="font-size:11px;color:var(--ink3);font-variant-numeric:tabular-nums;width:16px">' + (i+1) + '</span>'
-          + '<div style="flex:1"><div style="font-size:13px;font-weight:500">' + n[0] + '</div>'
-          + '<div class="hint" style="margin-top:3px">' + n[1] + '</div></div>'
-          + (n[2] ? '<span class="tag nu">' + n[2] + '</span>' : '<span class="tag ok">已配置</span>')
-          + '</div></div>';
-      }).join('')
-    + '<div class="hint" style="padding-left:30px">双击左侧指令插入 · Ctrl Shift P 打开指令面板</div></div>';
-  el('chat').innerHTML = CHATS.map(function(c){
-    if(c[0]==='me') return '<div style="display:flex;justify-content:flex-end;margin-bottom:12px"><div style="max-width:86%;background:linear-gradient(180deg,#1b2636,#0e1725);color:#fff;padding:10px 13px;border-radius:12px 12px 4px 12px;font-size:12.5px;line-height:1.65">' + c[2] + '</div></div>';
-    return '<div style="margin-bottom:12px"><div style="font-size:11px;color:var(--ink3);margin-bottom:5px">' + c[1] + '</div>'
-      + '<div style="background:var(--paper2);border:1px solid var(--line);border-radius:4px 12px 12px 12px;padding:10px 13px;font-size:12.5px;line-height:1.65;color:var(--ink2)">' + c[2] + '</div></div>';
-  }).join('');
-  el('todo-list').innerHTML = TODOS.map(function(t){
-    return '<div style="display:flex;align-items:center;gap:9px;padding:8px 0;border-bottom:1px solid var(--line2)">'
-      + '<span class="tag ' + (t[0]==='P0'?'bd':(t[0]==='P1'?'nu':'nu')) + '">' + t[0] + '</span>'
-      + '<span style="flex:1;font-size:12.5px;color:var(--ink2)">' + t[1] + '</span>'
-      + '<span class="hint">' + t[2] + '</span></div>';
-  }).join('');
-  el('auto-list').innerHTML = AUTOS.map(function(a){
-    return '<div style="padding:10px 0;border-bottom:1px solid var(--line2)">'
-      + '<div style="display:flex;align-items:center;gap:8px"><span style="flex:1;font-size:12.5px;color:var(--ink);font-weight:500">' + a[0] + '</span>'
-      + '<span class="tag ' + (a[1]==='运行中'?'ok':(a[1]==='排队中'?'nu':'wa')) + '">' + a[1] + '</span></div>'
-      + '<div style="display:flex;align-items:center;gap:10px;margin-top:7px"><div class="prog" style="flex:1"><i style="width:' + a[2] + '"></i></div>'
-      + '<span class="hint" style="font-variant-numeric:tabular-nums">' + a[3] + '</span></div></div>';
-  }).join('');
-}
-/* 平台切换与页面切换 */
-function setPF(k){
-  curPF = k;
-  document.querySelectorAll('#pfseg button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pf')===k); });
-  renderProfit();
-}
-document.getElementById('pfseg').addEventListener('click', function(e){
-  var b = e.target.closest('button'); if(b) setPF(b.getAttribute('data-pf'));
-});
 var INIT_PAGE = 'pick';
 function setPage(k){
   document.querySelectorAll('.page').forEach(function(p){ p.classList.toggle('on', p.id === 'p-'+k); });
   document.querySelectorAll('#nav button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pg')===k); });
-  setTimeout(function(){ Object.keys(CHARTS).forEach(function(x){ CHARTS[x].resize(); }); }, 40);
 }
 var NAV_KEY = {home:'home', pick:'selection', lib:'products', profit:'profit'};
 document.getElementById('nav').addEventListener('click', function(e){
@@ -696,12 +395,9 @@ document.addEventListener('click', function(e){
 /* 启动 */
 var stage = document.getElementById('stage');
 function fit(){ stage.style.transform = 'scale(' + Math.min(window.innerWidth/1920, window.innerHeight/1080) + ')'; }
-window.addEventListener('resize', function(){ fit(); Object.keys(CHARTS).forEach(function(k){ CHARTS[k].resize(); }); });
+window.addEventListener('resize', function(){ fit(); });
 fit();
-renderFilters(); renderTables(); renderLogs(); renderLists();
+renderFilters(); renderTables(); renderLogs();
 setPage(INIT_PAGE);
-renderProfit();
-combo('tchart','访客', [6420,7180,6980,8120,8860,7420,5240].map(function(x){return x*2;}), '转化率', [2.31,2.44,2.38,2.52,2.61,2.49,2.46], '{value}%');
-combo('hchart','GMV 林吉特', [52400,61200,58900,72300,78400,86100,84316], '净利率', [16.2,17.4,16.8,18.1,19.2,20.4,19.6], '{value}%');
 </script>
 </body></html>

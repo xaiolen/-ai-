@@ -35,6 +35,12 @@ except Exception:  # 独立脚本运行时兜底
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 _MAGIC = (b"\xff\xd8\xff", b"\x89PNG", b"RIFF", b"GIF8", b"BM")
+# ISO-BMFF（avif/heic 等）：第 5..8 字节为 "ftyp"，紧随四字符品牌标识。
+_BMFF_BRANDS = (b"avif", b"avis", b"heic", b"heis", b"mif1", b"msf1")
+
+
+def _is_bmff(data: bytes) -> bool:
+    return len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in _BMFF_BRANDS
 
 
 def _curl_bin() -> Optional[str]:
@@ -50,11 +56,7 @@ def _curl_bin() -> Optional[str]:
 def looks_like_image(data: bytes) -> bool:
     if not data or len(data) < 512:
         return False
-    head = data[:8]
-    if head.startswith(_MAGIC[:4]) or head.startswith(b"\x89PNG") or head.startswith(b"RIFF") \
-            or head.startswith(b"GIF8") or head.startswith(b"BM"):
-        return True
-    return False
+    return data.startswith(_MAGIC) or _is_bmff(data)
 
 
 def _via_curl(url: str, timeout: int, referer: str, max_bytes: int) -> Optional[bytes]:

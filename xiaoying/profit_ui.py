@@ -35,6 +35,7 @@ INPUTS: List[Tuple[str, str, str, float, str]] = [
     ("fx", "汇率（1 MYR = ? CNY）", "fx", 1.70, "商品、头程、认证从 CNY 折成 MYR"),
     ("commission", "平台佣金率", "pct", 0.06, "按 TikTok Shop 后台实际佣金；示例 6%"),
     ("payment", "支付手续费率", "pct", 0.02, "按收款渠道实际费率；示例 2%"),
+    ("withdraw", "提现/结算费率", "pct", 0.01, "收款/提现渠道费率；示例 1%"),
     ("creator", "达人佣金率", "pct", 0.10, "按联盟/达人佣金；没有填 0"),
     ("tax", "销售税率", "pct", 0.0, "按 SST/GST/平台代扣；没有填 0"),
     ("ad", "广告费/单（MYR）", "money", 8.00, "广告花费 ÷ 下单数"),
@@ -67,6 +68,7 @@ OUTPUTS: List[Tuple[str, str, str]] = [
     ("loss", "退货/拒收商品损耗（MYR）", "money"),
     ("comm_cost", "平台佣金（MYR）", "money"),
     ("pay_cost", "支付手续费（MYR）", "money"),
+    ("wd_cost", "提现/结算费（MYR）", "money"),
     ("creator_cost", "达人佣金（MYR）", "money"),
     ("tax_cost", "销售税（MYR）", "money"),
     ("ad_cost", "广告费（MYR）", "money"),
@@ -145,6 +147,7 @@ DOMESTIC_TEXT: Dict[str, Tuple[str, str]] = {
     "price": ("售价（CNY/单，含买家运费）", "按订单实收：商品 + 买家运费 - 卖家补贴/优惠"),
     "commission": ("平台佣金率", "抖店类目技术服务费；示例 5%"),
     "payment": ("支付手续费率", "抖音支付/微信/支付宝收款；示例 0.6%"),
+    "withdraw": ("提现/结算费率", "货款提现/结算渠道费率；示例 1%"),
     "creator": ("达人佣金率", "精选联盟达人佣金；没有填 0"),
     "tax": ("销售税率", "增值税/平台代扣；小规模可填 0 或 1%"),
     "ad": ("广告费/单（CNY）", "千川投放花费 ÷ 成交单数"),
@@ -167,7 +170,8 @@ DOMESTIC_TEXT: Dict[str, Tuple[str, str]] = {
 MARKET_DEFAULTS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
     "中国": {
         "price": (59.90, 65.90, 72.00), "commission": (0.06, 0.06, 0.05),
-        "payment": (0.01, 0.01, 0.01), "creator": (0.08, 0.10, 0.12),
+        "payment": (0.01, 0.01, 0.01), "withdraw": (0.01, 0.01, 0.01),
+        "creator": (0.08, 0.10, 0.12),
         "tax": (0.0, 0.0, 0.0), "ad": (5.00, 8.00, 10.00),
         "p": (15.00, 18.00, 22.00), "pack": (1.20, 1.50, 1.80),
         "head": (3.00, 6.00, 8.00), "duty": (0.0, 0.0, 0.0),
@@ -178,7 +182,8 @@ MARKET_DEFAULTS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
     },
     "马来西亚": {
         "price": (59.90, 65.90, 72.00), "commission": (0.06, 0.06, 0.05),
-        "payment": (0.02, 0.02, 0.02), "creator": (0.08, 0.10, 0.12),
+        "payment": (0.02, 0.02, 0.02), "withdraw": (0.01, 0.01, 0.01),
+        "creator": (0.08, 0.10, 0.12),
         "tax": (0.0, 0.0, 0.0), "ad": (6.00, 8.00, 10.00),
         "p": (15.00, 18.00, 22.00), "pack": (1.20, 1.50, 1.80),
         "head": (4.00, 6.00, 8.00), "duty": (0.0, 0.0, 0.0),
@@ -189,7 +194,8 @@ MARKET_DEFAULTS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
     },
     "美国": {
         "price": (12.99, 15.99, 18.99), "commission": (0.08, 0.08, 0.07),
-        "payment": (0.03, 0.03, 0.03), "creator": (0.08, 0.10, 0.12),
+        "payment": (0.03, 0.03, 0.03), "withdraw": (0.01, 0.01, 0.01),
+        "creator": (0.08, 0.10, 0.12),
         "tax": (0.0, 0.0, 0.0), "ad": (1.50, 2.50, 3.50),
         "p": (2.20, 2.80, 3.40), "pack": (0.20, 0.25, 0.30),
         "head": (0.60, 0.90, 1.20), "duty": (0.05, 0.05, 0.08),
@@ -200,7 +206,8 @@ MARKET_DEFAULTS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
     },
     "日本": {
         "price": (1980.0, 2480.0, 2980.0), "commission": (0.08, 0.08, 0.07),
-        "payment": (0.02, 0.02, 0.02), "creator": (0.08, 0.10, 0.12),
+        "payment": (0.02, 0.02, 0.02), "withdraw": (0.01, 0.01, 0.01),
+        "creator": (0.08, 0.10, 0.12),
         "tax": (0.10, 0.10, 0.10), "ad": (300.0, 400.0, 500.0),
         "p": (320.0, 380.0, 460.0), "pack": (25.0, 30.0, 35.0),
         "head": (80.0, 120.0, 160.0), "duty": (0.0, 0.0, 0.0),
@@ -211,7 +218,8 @@ MARKET_DEFAULTS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
     },
     "俄罗斯": {
         "price": (690.0, 890.0, 1090.0), "commission": (0.12, 0.12, 0.10),
-        "payment": (0.03, 0.03, 0.03), "creator": (0.08, 0.10, 0.12),
+        "payment": (0.03, 0.03, 0.03), "withdraw": (0.01, 0.01, 0.01),
+        "creator": (0.08, 0.10, 0.12),
         "tax": (0.0, 0.0, 0.0), "ad": (90.0, 120.0, 150.0),
         "p": (230.0, 280.0, 340.0), "pack": (20.0, 25.0, 30.0),
         "head": (60.0, 90.0, 120.0), "duty": (0.0, 0.0, 0.0),
@@ -660,7 +668,8 @@ class ProfitPage(tk.Frame):
     def _one(self) -> Dict[str, float]:
         g = self._v
         price, fx = g("price"), g("fx")
-        comm_r, pay_r, creator_r, tax_r = g("commission"), g("payment"), g("creator"), g("tax")
+        comm_r, pay_r, wd_r, creator_r, tax_r = (g("commission"), g("payment"),
+                                                  g("withdraw"), g("creator"), g("tax"))
         ad = g("ad")
         p, pack, head, duty_r = g("p"), g("pack"), g("head"), g("duty")
         last, wh, cert, other = g("last"), g("wh"), g("cert"), g("other")
@@ -679,24 +688,25 @@ class ProfitPage(tk.Frame):
         loss = ret * goods * (1 - resale) + cod * goods * (1 - codresale)
         comm_cost = price * comm_r * eff
         pay_cost = price * pay_r * eff
+        wd_cost = price * wd_r * eff
         creator_cost = price * creator_r * eff
         tax_cost = price * tax_r * eff
         ad_cost = ad
         other_cost = other
         total = sum([goods, duty_cost, last_cost, wh_cost, ret_cost, cod_cost, loss,
-                     comm_cost, pay_cost, creator_cost, tax_cost, ad_cost, other_cost])
+                     comm_cost, pay_cost, wd_cost, creator_cost, tax_cost, ad_cost, other_cost])
         gross = rev - (goods + duty_cost + last_cost + wh_cost + loss)
         gross_margin = gross / price if price else 0.0
         profit = rev - total
         margin = profit / price if price else 0.0
-        denom = eff * (1 - comm_r - pay_r - creator_r - tax_r)
-        be_price = (total - (comm_cost + pay_cost + creator_cost + tax_cost)) / denom if denom else 0.0
+        denom = eff * (1 - comm_r - pay_r - wd_r - creator_r - tax_r)
+        be_price = (total - (comm_cost + pay_cost + wd_cost + creator_cost + tax_cost)) / denom if denom else 0.0
         be_ad = max(0.0, rev - (total - ad_cost))
         be_roas = rev / be_ad if be_ad else 0.0
         status = "达标" if margin >= target else "未达标"
         return dict(eff=eff, rev=rev, goods=goods, duty_cost=duty_cost, last_cost=last_cost,
                     wh_cost=wh_cost, ret_cost=ret_cost, cod_cost=cod_cost, loss=loss,
-                    comm_cost=comm_cost, pay_cost=pay_cost, creator_cost=creator_cost,
+                    comm_cost=comm_cost, pay_cost=pay_cost, wd_cost=wd_cost, creator_cost=creator_cost,
                     tax_cost=tax_cost, ad_cost=ad_cost, other_cost=other_cost, total=total,
                     gross=gross, gross_margin=gross_margin,
                     profit=profit, margin=margin, be_price=be_price, be_ad=be_ad,

@@ -87,6 +87,10 @@ def test_retention_cleanup() -> None:
     assert cache_cleaner._keep_days({"cache": {"keep_days": 99}}) == 15
     assert cache_cleaner._keep_days(None) == 15
     assert "exports" in cache_cleaner.stats(), "统计缺少导出快照类别"
+    assert "img_search" in cache_cleaner.TARGETS, "搜款主图缓存未纳入清理目标"
+    assert cache_cleaner.DEFAULT_DAYS.get("img_search") == 15, "搜款主图缓存保留期缺失"
+    _isc = cache_cleaner.clean(("img_search",), days=30)
+    assert isinstance(_isc, dict) and "deleted" in _isc, "搜款主图缓存清理返回异常"
     assert hasattr(selection_store, "prune_old"), "选品库缺少按时间清理函数"
     assert hasattr(RunStore, "prune_finished"), "运行库缺少按时间清理方法"
     # 30 天口径跑一遍，近期数据不被误删，且不抛错
@@ -127,6 +131,8 @@ def test_profit_fields() -> None:
     # 核心单件口径仍在
     for kept in ("price", "p", "profit", "margin", "be_price", "be_roas", "status"):
         assert kept in in_keys or kept in out_keys, f"利润页缺少保留字段 {kept}"
+    # 提现/结算费须与批量估算口径对齐：单件页有费率输入与成本输出行
+    assert "withdraw" in in_keys and "wd_cost" in out_keys, "单件页缺提现/结算费率项"
     assert profit_ui._parse("18.5%", "pct") == 0.185
     assert profit_ui._parse("65.90", "money") == 65.90
     assert profit_ui._fmt(0.185, "pct") == "18.5%"
@@ -492,6 +498,22 @@ def test_browser_profile_proxy() -> None:
     print("[ok] 浏览器：profile 隔离目录派生、代理参数解析与非法兜底、连接配置规整、启动失败归类")
 
 
+def test_image_magic() -> None:
+    from . import imagefetch
+    pad = b"\x00" * 512
+    jpeg = b"\xff\xd8\xff" + pad
+    png = b"\x89PNG" + pad
+    avif = b"\x00\x00\x00\x1cftypavif" + pad
+    html = b"<html><body>567 Unknown Status</body></html>" + pad
+    assert imagefetch.looks_like_image(jpeg) is True
+    assert imagefetch.looks_like_image(png) is True
+    assert imagefetch.looks_like_image(avif) is True, "avif(ISO-BMFF) 应被识别为图片"
+    assert imagefetch.looks_like_image(html) is False, "HTML 错误页不得当图片"
+    assert imagefetch.looks_like_image(b"") is False
+    assert imagefetch.looks_like_image(b"\xff\xd8\xff") is False, "过短字节不得放行"
+    print("[ok] 取图 magic 识别：jpg/png/avif 放行 · 坏页/短字节拒绝")
+
+
 def test_threshold_parse() -> None:
     from .selection_pipeline import SelectionPipeline
     assert SelectionPipeline._parse_pct("18%") == 18.0
@@ -527,6 +549,14 @@ def test_profit_estimate() -> None:
     profit = (config.load_config().get("profit") or {})
     assert profit.get("enabled") is False, "估算净利率过滤默认应关闭，不改变旧行为"
     assert abs(float(profit.get("min_margin")) - 0.18) < 1e-9
+    # config 默认 profit 段必须登记内置假设的全部键，避免某项费率/费用只在计算里生效、
+    # 配置与界面却看不到、无法覆盖（如提现费率 withdraw_rate）。
+    _missing = set(selection_data.DEFAULT_PROFIT_ASSUMPTIONS) - set(profit)
+    assert not _missing, f"config profit 默认段漏登记假设键: {sorted(_missing)}"
+    # 单件测算页与批量估算的提现费率默认值须一致，避免两侧口径漂移导致净利对不上。
+    from . import profit_ui
+    _ui_wd = next(d for k, _l, _f, d, _n in profit_ui.INPUTS if k == "withdraw")
+    assert abs(_ui_wd - selection_data.DEFAULT_PROFIT_ASSUMPTIONS["withdraw_rate"]) < 1e-9
 
     row = {"售价下限": 65.9, "佣金比例": 10}
     est = selection_data.estimate_profit(row)
@@ -800,7 +830,7 @@ def main() -> int:
              test_agent_eval, test_subgoal_split, test_trail_compaction,
              test_subgoal_rule, test_success_conclusion, test_merge_lists_executor,
              test_complex_endpoint,
-             test_threshold_parse, test_fastmoss_api, test_profit_estimate, test_knowledge_repo, test_browser_profile_proxy,
+             test_image_magic, test_threshold_parse, test_fastmoss_api, test_profit_estimate, test_knowledge_repo, test_browser_profile_proxy,
              test_backoff, test_selection_table, test_feigua_platform,
              test_retention_cleanup, test_backup_restore, test_app_log,
              test_ui_backup_actions, test_feigua_row_mapping, test_selection_brain,

@@ -287,6 +287,7 @@ DEFAULTS: Dict[str, Any] = {
         "duty_rate": 0.0,          # 关税/进口税率（按商品+头程）
         "platform_rate": 0.06,     # 平台佣金率（商品未返回佣金时的兜底）
         "payment_rate": 0.02,      # 支付手续费率
+        "withdraw_rate": 0.01,     # 提现/结算费率
         "creator_rate": 0.10,      # 达人佣金率（商品自带佣金优先，缺省用此值）
         "tax_rate": 0.0,           # 销售税率
         "last_cost_myr": 6.5,      # 正向尾程配送 MYR/单

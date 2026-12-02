@@ -3395,7 +3395,7 @@ class App(tk.Tk):
         st = cache_cleaner.stats()
         bst = cache_cleaner.browser_cache_stats()
         labels = {"logs": "日志文字", "failures": "失败截图", "images": "商品主图",
-                  "exports": "导出快照", "tmp": "临时文件"}
+                  "exports": "导出快照", "tmp": "临时文件", "img_search": "搜款主图"}
         body = tk.Frame(win, bg=C["bg"])
         body.pack(fill="both", expand=True, padx=16, pady=(14, 6))
         tk.Label(body, text="只删可再生产物；商品库、跟品清单、回填结果、模型、配置不动。",
