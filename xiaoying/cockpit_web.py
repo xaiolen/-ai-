@@ -121,6 +121,15 @@ def _create(ui):
                 pass
 
     def on_message(text: str) -> None:
+        if text == "boot:painted":
+            # 页面交出第一帧：可以揭幕了（开机全程 alpha 0，等的就是这个信号）
+            try:
+                fn = getattr(ui, "_reveal_apply", None)
+                if callable(fn):
+                    ui.after(0, fn)
+            except Exception:
+                pass
+            return
         if text == "open:settings":
             try:
                 ui.after(0, lambda: _open_settings(ui))
@@ -215,9 +224,12 @@ def draw(ui, w: int, h: int) -> bool:
     if not st["ready"]:
         return False
 
-    # 让网页窗口铺满画布并显示
-    host.show()
-    st["visible"] = True
+    # 让网页窗口铺满画布并显示：只在"由藏到显"时发命令。
+    # 每次重绘都 ShowWindow + SetWindowPos(HWND_TOP) 会强制整张网页层重新
+    # 合成一遍（1920 宽实测一次 90~400ms），拖完窗口那一下的卡顿就出在这。
+    if not st.get("visible"):
+        host.show()
+        st["visible"] = True
     return True
 
 
@@ -278,6 +290,15 @@ def navigate_page(ui, key: str) -> None:
             pass
     except Exception:
         pass
+
+
+def crash_info(ui):
+    """最近一次渲染进程崩溃的 (次数, 时间戳)；没崩过返回 (0, 0)。"""
+    st = _state(ui)
+    host = (st or {}).get("host")
+    if host is None:
+        return (0, 0.0)
+    return (getattr(host, "crash_n", 0), getattr(host, "crash_at", 0.0))
 
 
 def current_page(ui) -> str:

@@ -305,48 +305,19 @@ macOS / Linux：`bash 启动.sh`（Linux 需要 `python3-tk`、`tesseract-ocr-ch
 
 ---
 
-## 四、和 Robot Framework / OpenRPA 的对应关系
+## 四、和 OpenRPA 的对应关系
 
 | 本工程 | 对应开源项目 | 说明 |
 | --- | --- | --- |
 | `ops.py` / `ops_std.py` | RPA Framework 的 library 思路 | 每条指令一个 runner，统一 `(ctx, params) -> Result` |
-| `robotlib.py` | Robot Framework Library | 注册中文关键字，`.robot` 里可直接调用 |
-| `rftools.py` | Robot 用例生成 | 流程 JSON → `.robot`（4 空格分隔参数） |
 | `workflow.py` | 执行引擎 | 顺序执行、IF 分支（continue/skip_next/stop）、循环块（loop_start/loop_end 栈式重复） |
 | `opencore.py` | OpenRPA + OpenCore | 机器人注册、作业队列、定时计划、REST API、本地 worker |
 | `agent.py` | 自研 | 小莹：执行/对话/生成流程 |
 | `vision.py` / `screen.py` | — | 多模态定位 + DPI 感知截屏 + 0–1000 坐标换算 |
 
-想接官方库：`pip install rpaframework`，然后在 `robotlib.py` 里 `Library  RPA.Excel.Files` 之类直接叠加，两边关键字可以混写。
-
 ---
 
-## 五、导出 Robot 用例
-
-界面「导出 Robot」或在代码里：
-
-```python
-from xiaoying.rftools import export_robot
-export_robot(wf, "out/my.robot")
-```
-
-生成的用例长这样：
-
-```robotframework
-*** Settings ***
-Library    xiaoying.robotlib.XiaoyingLibrary
-
-*** Test Cases ***
-每日选品采集
-    AI 自定义操作屏幕    打开 TikTok 后台并进入商品页    8
-    AI 提取屏幕数据    提取商品标题和销量    标题,销量
-```
-
-运行：`python -m robot out/my.robot`
-
----
-
-## 六、OpenCore 调度与 HTTP API
+## 五、OpenCore 调度与 HTTP API
 
 界面底部「OpenCore 调度」页签 → 启动调度+API（默认 `127.0.0.1:8765`）。
 
@@ -362,7 +333,7 @@ curl -X POST http://127.0.0.1:8765/api/schedules \
 
 ---
 
-## 七、目录结构
+## 六、目录结构
 
 ```
 小莹CUA工作室/
@@ -385,16 +356,14 @@ curl -X POST http://127.0.0.1:8765/api/schedules \
    ├─ vision.py           # 多模态 + OCR
    ├─ screen.py           # 截屏 / DPI / 坐标
    ├─ input.py            # 键鼠 / 中文输入
-   ├─ robotlib.py         # Robot 关键字库
-   ├─ rftools.py          # 导出 .robot
-   └─ opencore.py         # 调度 + API
+         └─ opencore.py         # 调度 + API
 ```
 
 自检：`python tests/test_smoke.py`（合成截图 + mock 输入，覆盖六件套、Runner、Robot 导出、OpenCore API）。
 
 ---
 
-## 八、常见问题
+## 七、常见问题
 
 - **点不准 / 坐标偏了**：Windows 开了缩放（125%/150%）时坐标会自动按 DPI 换算；仍有偏差就把系统缩放设为 100% 再试。
 - **中文输不进去**：走的是剪贴板粘贴，需要 `pyperclip`；个别安全软件会拦截模拟按键，加白名单即可。
@@ -408,7 +377,7 @@ curl -X POST http://127.0.0.1:8765/api/schedules \
 
 ---
 
-## 九、v3.0 自主模式（5060 8GB）
+## 八、v3.0 自主模式（5060 8GB）
 
 ### 1. 5060 首次准备（由用户手动执行）
 
@@ -457,7 +426,7 @@ py\python.exe run_autopilot.py --goal "整理订单数据" --target window --win
 
 
 
-## 十、接下来能加什么
+## 九、接下来能加什么
 
 - 元素库持久化（截图 + 特征点匹配，替代纯文字定位）
 - 录制回放（鼠标键盘录制 → 自动生成流程）

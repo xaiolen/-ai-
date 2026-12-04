@@ -43,7 +43,6 @@ from .instance_lock import InstanceLock
 from .opencore import OpenCore
 from .ops import CATEGORIES, OP_MAP, OPS, Aborted, Ctx
 from .pet import PetCanvas
-from .rftools import export_robot
 from .run_state import RunStore
 
 try:
@@ -355,14 +354,68 @@ class App(tk.Tk):
                 return
             # 悬浮白球 / 置顶对话窗已下线：启动直接进入工作台，不再常驻球。
             # 让窗口完成首帧绘制后再显示，避免“动画结束先闪一块空白”
+            # 透明上屏：窗口映射瞬间 Windows 会先用类背景（白）刷一遍客户区，
+            # 直接 deiconify 就是"闪白一下"。这里先全透明、等首帧画完再淡进来。
+            try:
+                wb.attributes("-alpha", 0.0)
+            except Exception:
+                pass
             wb.deiconify()
             _dbg(f"deiconify state={wb.wm_state()}")
+            # 只跑 idle 任务（排版+首帧），不要 update()：update() 会把所有待处理
+            # 事件（含联网回调、动画、日志泵）一起跑完，实测这一步卡 0~2 秒。
             wb.update_idletasks()
+            _dbg("idletasks ok")
+            def _fade_in():
+                if getattr(wb, "_reveal_done", False):
+                    return
+                wb._reveal_done = True
+                # WebView2 合成面首次可见时会先出 1~2 帧白底（Chromium 侧行为），
+                # 抢在 boot:painted 同一帧里上屏就会"闪白一下"。这里再等 140ms，
+                # 让合成面把首帧真正提交完，再一次性露出来。
+                def _apply():
+                    try:
+                        if wb.winfo_exists():
+                            wb.attributes("-alpha", 1.0)
+                    except Exception:
+                        pass
+                try:
+                    wb.after(140, _apply)
+                except Exception:
+                    _apply()
+            # 上屏时机：窗口映射那一刻，客户区还是 Windows 的类背景（白），
+            # 直接露出来就是"闪白一下"；而网页层要等 Chromium 交第一帧才有内容，
+            # 中间那段空壳看着又像"卡一下"。这里全程 alpha 0，等首页真正画出东西
+            # 再一次性露出来：有网页驾驶舱就等它的首帧信号（cockpit 报
+            # boot:painted 时会调 _reveal_apply），没有就按短的兜底时间显示。
+            wb._reveal_done = False
+            wb._reveal_apply = _fade_in
+            t_reveal = time.time()
+
+            def _wait_paint():
+                if getattr(wb, "_reveal_done", False):
+                    return
+                try:
+                    if not wb.winfo_exists():
+                        return
+                except Exception:
+                    return
+                waited = time.time() - t_reveal
+                has_web = getattr(wb, "_cockpit_web_state", None) is not None
+                if waited >= 3.6:            # 网页层最迟 3.6 秒，超时也要露
+                    _fade_in()
+                    return
+                if not has_web and waited >= 1.2:   # 没有网页层（原生首页）就快点露
+                    _fade_in()
+                    return
+                try:
+                    wb.after(60, _wait_paint)
+                except Exception:
+                    _fade_in()
             try:
-                wb.update()
-                _dbg("update ok")
-            except Exception as exc:
-                _dbg(f"update err={exc!r}")
+                wb.after(60, _wait_paint)
+            except Exception:
+                _fade_in()
             wb.lift()
             _dbg(f"lifted state={wb.wm_state()}")
             # 有些桌面工具（如 v2rayN）带 topmost，短时间置顶一次再把权限还回去
@@ -440,12 +493,11 @@ class App(tk.Tk):
                         self.ollama.stop()
                 except Exception:
                     pass
-                # 优雅释放 WebView2 宿主（驾驶舱/银白两套）与帧钟。
+                # 优雅释放 WebView2 宿主与帧钟。
                 try:
                     if wb is not None:
-                        from . import cockpit_web, silver_web
+                        from . import cockpit_web
                         cockpit_web.shutdown(wb)
-                        silver_web.shutdown(wb)
                 except Exception:
                     pass
                 try:
@@ -2758,17 +2810,6 @@ class App(tk.Tk):
             self.wf.path = p
         self.wf.save(self.wf.path)
         self.log(f"已保存：{self.wf.path}", "ok")
-
-    def act_export(self):
-        p = filedialog.asksaveasfilename(title="导出 Robot Framework 用例",
-                                         initialdir=str(ROOT / "workflows"), defaultextension=".robot",
-                                         initialfile=f"{self.wf.name.replace('.flow','')}.robot",
-                                         filetypes=[("Robot 用例", "*.robot")])
-        if not p:
-            return
-        path = export_robot(self.wf, p)
-        self.log(f"已导出：{path}", "ok")
-        messagebox.showinfo("导出完成", f"已生成 Robot Framework 用例：\n{path}\n\n运行：python -m robot {path}")
 
     def act_autopilot(self):
         from .autopilot_ui import AutopilotDialog

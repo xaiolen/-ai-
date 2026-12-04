@@ -73,8 +73,8 @@ def check_deps():
             missing.append(pkg)
     if missing:
         raise RuntimeError("缺少运行库：" + " ".join(missing) +
-                           "。修复补丁会自动补齐；也可以执行 py\\python.exe -m pip install " +
-                           " ".join(missing))
+                           "。执行 py\\python.exe -m pip install " +
+                           " ".join(missing) + " 安装即可")
 
 
 def _doctor():

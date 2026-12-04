@@ -376,6 +376,7 @@
     "duty_rate": 0.0,
     "platform_rate": 0.06,
     "payment_rate": 0.02,
+    "withdraw_rate": 0.01,
     "creator_rate": 0.1,
     "tax_rate": 0.0,
     "last_cost_myr": 6.5,
@@ -387,7 +388,8 @@
     "resale_ratio": 0.5,
     "cod_resale_ratio": 0.8,
     "retfee_myr": 3.0,
-    "codfee_myr": 6.5
+    "codfee_myr": 6.5,
+    "fx_cny_per_local": 0.0
   },
   "knowledge": {
     "enabled": false,

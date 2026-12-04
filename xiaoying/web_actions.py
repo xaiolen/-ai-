@@ -224,22 +224,23 @@ def hydrate(ui: Any, key: str) -> None:
         app_log.error("web-hydrate", exc, key)
 
 
-# ------------------------------------------------------------- 兜底原生
+# ------------------------------------------------------------- 后台引擎 + 事件回灌
 
-def _ensure_native(ui: Any, kind: str, then: Optional[str] = None,
-                   then_arg: Any = None, delay: int = 320) -> None:
-    """隐藏静态稿、拉起既有 Tk 原生工作台；可选延迟调用原生方法。
+def _ensure_engine(ui: Any, kind: str, then: Optional[str] = None,
+                   then_arg: Any = None, delay: int = 380) -> None:
+    """在后台搭好原生控件当"引擎"，网页保持可见，不再把旧深蓝页翻上来。
 
-    首次构建原生工作台是异步的（after 30ms 建板），所以目标方法延迟一帧再调，
-    给控件留出就绪时间；原生方法内部也有控件存在性判断兜底。
+    原生控件只提供流水线所需的状态：事件队列、暂停/停止开关、结果表、日志缓冲。
+    网页层不隐藏，所以用户看到的始终是新页面。
     """
-    def go_native() -> None:
+    def go_engine() -> None:
         try:
-            ui._open_workbench(kind)
+            ui._open_workbench(kind, show=False)
         except Exception as exc:
-            app_log.error("web-native", exc, kind)
-            toast(ui, "打开原生工作台失败。", "error")
+            app_log.error("web-engine", exc, kind)
+            toast(ui, f"后台引擎启动失败：{exc}", "error")
             return
+        _attach_bridge(ui)
         if not then:
             return
 
@@ -252,22 +253,91 @@ def _ensure_native(ui: Any, kind: str, then: Optional[str] = None,
                     else:
                         fn(then_arg)
                 else:
-                    app_log.warn("web-native-then", None, f"缺少原生方法 {then}")
+                    app_log.warn("web-engine-then", None, f"缺少原生方法 {then}")
             except Exception as exc:
-                app_log.error("web-native-then", exc, then)
+                app_log.error("web-engine-then", exc, then)
 
         _after(ui, delay, later)
 
-    _after(ui, 0, go_native)
+    _after(ui, 0, go_engine)
 
 
-def _pick_start(ui: Any) -> None:
-    """开始选品：兜底原生工作台后走既有跑榜入口（含未登录自动登录流程）。"""
-    _ensure_native(ui, "selection", then="_start_pipeline")
+def _attach_bridge(ui: Any) -> None:
+    """把原生事件处理包一层：原生照常更新控件，同时把进度/日志/行推给网页。"""
+    if getattr(ui, "_web_bridge_on", False):
+        return
+    orig = getattr(ui, "_handle", None)
+    if not callable(orig):
+        return
+
+    def wrapped(ev: Dict[str, Any]) -> None:
+        try:
+            orig(ev)
+        finally:
+            try:
+                _forward(ui, ev)
+            except Exception as exc:
+                app_log.error("web-forward", exc)
+
+    try:
+        ui._handle = wrapped
+        ui._web_bridge_on = True
+    except Exception as exc:
+        app_log.error("web-bridge", exc)
+
+
+def _forward(ui: Any, ev: Dict[str, Any]) -> None:
+    host = _host(ui)
+    if host is None:
+        return
+    kind = ev.get("type")
+    if kind == "log":
+        body = ("window.__xyLog&&window.__xyLog(%s,%s)"
+                % (json.dumps(str(ev.get("text") or ""), ensure_ascii=False),
+                   json.dumps(str(ev.get("level") or "info"))))
+    elif kind == "progress":
+        body = ("window.__xyProgress&&window.__xyProgress(%d,%d,%s)"
+                % (int(ev.get("done") or 0), int(ev.get("total") or 0),
+                   json.dumps(str(ev.get("text") or ""), ensure_ascii=False)))
+    elif kind == "row":
+        body = ("window.__xyRow&&window.__xyRow(%s)"
+                % json.dumps(_pick_row(ev.get("row") or {}), ensure_ascii=False))
+    elif kind in ("done", "error", "quota_fallback"):
+        body = ("window.__xyState&&window.__xyState(%s,%s)"
+                % (json.dumps(kind), json.dumps(str(ev.get("text") or ""), ensure_ascii=False)))
+    else:
+        return
+    host.js(body)
+
+
+def _apply_filters(ui: Any, payload: Dict[str, Any]) -> None:
+    """把网页上选中的榜单/站点/类目/店铺类型写进原生变量，参数口径与老页一致。"""
+    pairs = (("rank", "rank_var"), ("country", "country_var"),
+             ("cat", "category_var"), ("shop", "shop_type_var"))
+    for key, attr in pairs:
+        val = str(payload.get(key) or "").strip()
+        var = getattr(ui, attr, None)
+        if not val or var is None:
+            continue
+        try:
+            var.set(val)
+        except Exception:
+            pass
+
+
+def _pick_start(ui: Any, payload: Dict[str, Any]) -> None:
+    """开始选品：后台引擎 + 网页就地跑，不再跳旧工作台。"""
+    _apply_filters(ui, payload)
+
+    def go() -> None:
+        toast(ui, "开始选品：网页模式下采集，进度与结果会实时回填到本页。", "info")
+        _ensure_engine(ui, "selection", then="_start_pipeline")
+
+    _after(ui, 0, go)
 
 
 def _pick_resume(ui: Any) -> None:
-    """继续上次任务：读最近一次运行参数，兜底原生后续跑。"""
+    """继续上次任务：读最近一次运行参数，后台跑，网页留在原处。"""
     from . import selection_store
 
     last = selection_store.latest_run()
@@ -277,13 +347,28 @@ def _pick_resume(ui: Any) -> None:
         return
 
     def go() -> None:
-        _ensure_native(ui, "selection", then="_begin_run", then_arg=params)
+        toast(ui, "继续上次任务：参数取自最近一次运行。", "info")
+        _ensure_engine(ui, "selection", then="_begin_run", then_arg=params)
 
     _after(ui, 0, go)
 
 
 def _pick_history(ui: Any) -> None:
-    _ensure_native(ui, "selection", then="_show_run_history")
+    """运行历史：直接读库拼一行摘要回灌页面，不弹旧界面。"""
+    from . import selection_store
+
+    try:
+        rows = selection_store.list_runs(limit=5) if hasattr(selection_store, "list_runs") else []
+    except Exception:
+        rows = []
+    if not rows:
+        toast(ui, "还没有运行历史，先跑一轮选品。", "info")
+        return
+    parts = []
+    for r in rows[:5]:
+        parts.append("%s %s/%s 条" % (str(r.get("started_at") or "")[:16],
+                                      str(r.get("done") or 0), str(r.get("total") or 0)))
+    toast(ui, "最近运行：" + "；".join(parts), "info")
 
 
 def _pick_pause(ui: Any) -> None:
@@ -301,8 +386,9 @@ def _pick_stop(ui: Any) -> None:
 
 
 def _open_login(ui: Any) -> None:
-    """登录：兜底原生工作台后打开平台登录面板（扫码 / 验证码）。"""
-    _ensure_native(ui, "selection", then="_open_login_page")
+    """登录：后台引擎拉起平台登录面板（扫码 / 验证码），不需要打开旧工作台页。"""
+    toast(ui, "打开登录面板：扫码或输手机号验证码，登录后会自动继续。", "info")
+    _ensure_engine(ui, "selection", then="_open_login_page")
 
 
 # ------------------------------------------------------------- 1688 以图搜款
@@ -366,7 +452,7 @@ def _img_search_latest(ui: Any, payload: Dict[str, Any]) -> None:
 
 _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     # 选品
-    "pick_start": lambda ui, p: _pick_start(ui),
+    "pick_start": lambda ui, p: _pick_start(ui, p),
     "pick_resume": lambda ui, p: _pick_resume(ui),
     "pick_history": lambda ui, p: _pick_history(ui),
     "pick_pause": lambda ui, p: _pick_pause(ui),

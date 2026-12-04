@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """一键自检 + 自动修复。
 
-目标：朋友电脑装完后，模型、Ollama、端口、WebView2、补丁文件任一不对，
+目标：新机器跑起来后，模型、Ollama、端口、WebView2、核心文件任一不对，
 不需要看懂日志，也不会直接闪退；这个脚本会：
 1) 检查配置、核心文件、Python/运行库、显卡驱动、Ollama、模型、端口、磁盘、WebView2；
 2) 能自动修的当场修：缺配置→重建；Ollama 没起→拉起；模型没下→自动拉；
    A 档 8081 拒绝连接 / 无 N 卡 / 显存不足→自动切 B8（Ollama 11434）；GPU 坏输出→CPU 兜底；
-3) 修不了的核心文件缺失→自动调用随包的修复补丁，并提示重启；
+3) 修不了的核心文件缺失→直接报告缺哪些文件，提示从仓库重新拉取；
 4) 结果写 runtime/selfcheck/latest.json + latest.txt，设置页/启动页可直接展示。
 """
 from __future__ import annotations
@@ -28,11 +28,6 @@ from . import __version__
 from .config import ROOT, apply_active_profile, load_config, save_config
 
 REPORT_DIR = ROOT / "runtime" / "selfcheck"
-PATCH_CANDIDATES = [
-    ROOT / "repair" / "小莹AI-修复补丁.exe",
-    ROOT / "repair" / "patch.exe",
-    ROOT / "小莹AI-修复补丁.exe",
-]
 WEBVIEW_SETUP = [
     ROOT / "runtime" / "webview2" / "MicrosoftEdgeWebView2Setup.exe",
     ROOT / "repair" / "MicrosoftEdgeWebView2Setup.exe",
@@ -46,7 +41,6 @@ REQUIRED_FILES = [
     "自检修复.bat",
     "补取运行资源.bat",
     "启动.sh",
-    "小莹AI-自检修复.exe",
     "doctor.py",
     "selfcheck_run.py",
     "fetch_assets.py",
@@ -130,7 +124,7 @@ class SelfCheck:
                 self._fixed("缺少 config.json，已按默认配置重建")
                 self._add("config", "配置文件", True, "已重建 config.json")
             except Exception as e:
-                self._add("config", "配置文件", False, f"重建失败：{e}", "重新安装或运行修复补丁")
+                self._add("config", "配置文件", False, f"重建失败：{e}", "从仓库重新拉取完整代码或手动替换 config.json")
             return
         try:
             raw = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -161,20 +155,8 @@ class SelfCheck:
             self._add("files", "核心文件", True, f"{len(REQUIRED_FILES)} 个文件齐全")
             return
         detail = "缺少：" + ", ".join(missing) if missing else "内置 Python 缺失"
-        fixed = False
-        if self.auto_fix:
-            fixed = self._call_patch()
-        if fixed:
-            missing2 = [f for f in REQUIRED_FILES if not (self.root / f).exists()]
-            py2 = self.root / "py" / "python.exe"
-            if not missing2 and py2.exists():
-                self._fixed("核心文件缺失，修复补丁已补齐，重启后生效")
-                self._add("files", "核心文件", True, "补丁已补齐核心文件，重启后生效")
-                return
         self._add("files", "核心文件", False, detail,
-                  "已自动调用修复补丁，请重启后复查" if fixed else "运行修复补丁或重装")
-        if fixed:
-            self._fixed("核心文件缺失，已调用随包修复补丁")
+                  "从 GitHub 仓库重新拉取完整代码（git pull 或重新 clone）")
 
     def check_hardware(self) -> None:
         info: Dict[str, Any] = {"cpu": platform.processor() or "unknown",
@@ -605,17 +587,6 @@ class SelfCheck:
                       "" if has else "想用 API 可在设置里填 FastMoss Key")
         except Exception as e:
             self._add("fm_api", "FastMoss API", None, f"状态读取失败：{e}", "")
-
-    def _call_patch(self) -> bool:
-        patch = next((p for p in PATCH_CANDIDATES if p.exists()), None)
-        if not patch:
-            return False
-        try:
-            r = _run([str(patch), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=180)
-            return r.returncode in (0, 3010)
-        except Exception as e:
-            self.log(f"[自检] 修复补丁执行失败：{e}", "warn")
-            return False
 
     # ------------------------------------------------------------------ 总流程
     def run(self, log=None) -> Dict[str, Any]:

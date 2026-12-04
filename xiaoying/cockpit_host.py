@@ -141,7 +141,7 @@ _RESUME_JS = """
 _SUSPEND_BORN_DEAD = False
 
 
-def _suspend(core) -> str:
+def _suspend(core, has_ctrl: bool = True) -> str:
     """挂起 WebView2 的整条渲染管线，返回实际走的路径，方便对着日志核。
 
     实测过三种做法：Controller.IsVisible 在这套 pythonnet 绑定下取不到对象；
@@ -154,6 +154,11 @@ def _suspend(core) -> str:
         return "无 core"
     if os.environ.get("XIAOYING_IDLE_SUSPEND", "1").strip() == "0":
         return "仅页面动画"
+    if not has_ctrl:
+        # Controller 在这套 pythonnet 绑定下拿不到（日志里一直是 ctrl=False），
+        # 这时调 TrySuspendAsync 必抛 "control is disposed"，除了刷 30 行异常
+        # 没有任何收益；页面级的两道闸（CSS 动画 + rAF 排队）已经生效。
+        return "仅页面动画(控制器不可用)"
     global _SUSPEND_BORN_DEAD
     if _SUSPEND_BORN_DEAD:      # 实测这条路在本机绑定下必炸，试一次就不再刷日志
         return "仅页面动画"
@@ -162,7 +167,7 @@ def _suspend(core) -> str:
             _SUSPEND_BORN_DEAD = True
             return "仅页面动画"
         from System.Windows.Forms import Application
-        _pump_task(core.TrySuspendAsync(), 3000, Application.DoEvents, "suspend")
+        _pump_task(core.TrySuspendAsync(), 600, Application.DoEvents, "suspend")
         # _pump_task 自己把异常吞了并记一行日志（实测 TrySuspend 首次调用会抛
         # 0x8007139F "状态不是执行请求操作的正确状态"），所以不能凭"没抛异常"
         # 就当挂起成功——必须回读 IsSuspended 确认，否则恢复时会对没挂起的
@@ -188,6 +193,59 @@ def _resume(core, way: str) -> None:
         core.Resume()
     except Exception:
         _log("resume 失败 " + traceback.format_exc(limit=1))
+
+
+def _force_repaint(hwnd: int) -> None:
+    """让宿主窗口连同里面的 WebView2 子窗口立刻重画一遍。
+
+    reparent（把网页窗口塞进 Tk 画布）和尺寸变更之后，Chromium 那块 DC 会保持
+    上一帧的画面不动，直到下一次交换链重建——实测能僵 1 秒以上，用户看到的就是
+    "窗口出来了但里面一片空"。RDW_ALLCHILDREN 会把真正的 WebView2 HWND 一起带上。
+    """
+    if not hwnd:
+        return
+    try:
+        _USER32.RedrawWindow(hwnd, None, None, 0x0185)   # INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW
+        _USER32.UpdateWindow(hwnd)
+    except Exception:
+        pass
+
+
+def _raise_child(hwnd: int) -> None:
+    """把网页子窗口提到兄弟窗口最上层并强制出帧。
+
+    Tk 的画布是在宿主编好之后才创建的，窗口 z 序上画布压在网页子窗口上面，
+    画布又整块刷成深底——所以在"提到顶层"之前，屏幕上是看不见网页的，只看见
+    一块深色画布。以前这次提升要等到 ready 之后由 show() 发出，于是有一段
+    "窗口出来了、里面空的"时间。挂父就提升，页面画好即见。
+    """
+    if not hwnd:
+        return
+    try:
+        _USER32.ShowWindow(hwnd, 5)                                    # SW_SHOW
+        _USER32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0013)              # HWND_TOP|NOMOVE|NOSIZE|NOACTIVATE
+        _force_repaint(hwnd)
+    except Exception:
+        pass
+
+
+def _wake_visible(wv) -> None:
+    """把"我现在可见了"这件事明确告诉 Chromium。
+
+    实测：宿主的 Form 是在屏幕外 -32000 建好并跑完创建流程的，Chromium 判定它
+    隐藏后就不再出帧。之后我们只是 SetParent + SetWindowLong 挂进 Tk 画布，
+    WinForms 的可见性属性没变，Chromium 收不到可见性变化，于是一直拿着一块
+    空 DC，直到某个偶然事件（时钟刷新、鼠标进入）才出第一帧——用户看到的就是
+    "窗口出来了，里面空白一秒多"。这里用控件自身的 Visible 翻一次，触发器会
+    把可见性重新推给 WebView2。
+    """
+    if wv is None:
+        return
+    try:
+        wv.Visible = False
+        wv.Visible = True
+    except Exception:
+        pass
 
 
 def _covered(a, b) -> float:
@@ -235,15 +293,18 @@ def _pump_task(task, timeout_ms: int, do_events, label: str = "") -> None:
     except Exception:
         err = None
     if err:
-        _log(f"{label} 任务异常 {err}")
+        # 只记首行：完整堆栈有 30 行，每条都写会把日志冲爆，也拖慢 STA 线程
+        first = str(err).strip().splitlines()[0][:160] if str(err).strip() else "unknown"
+        _log(f"{label} 任务异常 {first}")
 
 
 def _fps_cap() -> int:
-    """网页侧帧率上限：默认 90，可用 XIAOYING_WEB_FPS 临时改（实测对比用）。"""
+    """网页侧帧率上限：默认 120（本机 180Hz 面板实测能跑满），
+    可用 XIAOYING_WEB_FPS 临时改（实测对比用）。"""
     try:
-        n = int(str(os.environ.get("XIAOYING_WEB_FPS") or "").strip() or 90)
+        n = int(str(os.environ.get("XIAOYING_WEB_FPS") or "").strip() or 120)
     except Exception:
-        return 90
+        return 120
     return max(24, min(240, n))
 
 class CockpitHost:
@@ -297,10 +358,15 @@ class CockpitHost:
         self._occl_since = 0.0
         self._render_paused = False
         self._gate_chk = 0.0
+        self._back_since = 0.0
         # 导航完成时序：新页未加载完前，回灌数据的 JS 先排队，NavigationCompleted
         # 回调里再 flush，避免注入打在旧页 / 空白页上被页面初始化覆盖。
         self._nav_done = False
         self._pending_js: list = []
+        # 首帧闸：WebView2 在页面第一次画完之前整块是纯白，先别露出来，
+        # 等 NavigationCompleted 再 ShowWindow，期间露出的是 Tk 的深底画布。
+        self._paint_ready = False
+        self._want_show = False
 
 
     # ---------- 线程安全 API ----------
@@ -390,12 +456,16 @@ class CockpitHost:
                          % (shown, self._visible, iconic, fgr, cov, away,
                             self._render_paused))
             if away:
+                # 一旦又看不见，就把"回前台计时"清零重来
+                self._back_since = 0.0
                 if self._render_paused:
                     return
                 if not self._occl_since:
                     self._occl_since = now
                     return
-                if now - self._occl_since < 2.5:
+                # 要连续 5 秒确实没人看才停：以前 2.5 秒，切到微信回个消息再切回来，
+                # 动画已经全停了，恢复时整页重新起动画，看着就是一顿。
+                if now - self._occl_since < 5.0:
                     return
                 self._occl_since = 0.0
                 try:
@@ -405,9 +475,17 @@ class CockpitHost:
                     pass
                 self._render_paused = True
                 self.js(_PAUSE_JS)        # 先挂页面动画，兜底用
-                self._suspend_way = _suspend(self._core)
+                self._suspend_way = _suspend(self._core, has_ctrl=bool(self._ctrl))
                 _log("驾驶舱不在前台，暂停渲染：%s" % self._suspend_way)
             elif self._render_paused:
+                # 回前台要坐实 0.6 秒才恢复：焦点在几个窗口之间来回跳的时候，
+                # 一帧的"前台"就把动画全放出来、紧接着又暂停，画面一顿一顿的。
+                if not self._back_since:
+                    self._back_since = now
+                    return
+                if now - self._back_since < 0.6:
+                    return
+                self._back_since = 0.0
                 self._occl_since = 0.0
                 self._render_paused = False
                 try:
@@ -420,6 +498,11 @@ class CockpitHost:
                 self._suspend_way = ""
                 self._last_hb = time.time()
                 _log("驾驶舱回到前台，恢复渲染")
+            else:
+                # 一直在前台：把两个计时都清掉，否则"离开过又回来"时残留的计时
+                # 会让下一次离开立刻判定成"已经 5 秒没人看"，一动就冻住。
+                self._occl_since = 0.0
+                self._back_since = 0.0
         except Exception:
             _log("idle gate failed " + traceback.format_exc(limit=1))
 
@@ -482,13 +565,17 @@ class CockpitHost:
         # 逐条列表再 join：以前用字符串硬拼，漏了空格会把两个开关粘成一个，
         # 结果那几条“别在后台冻结我”的参数一直没生效。
         _args = [
-            "--enable-gpu-rasterization",
-            "--enable-zero-copy",
             "--ignore-gpu-blocklist",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
             "--disable-background-timer-throttling",
-            # 全界面帧率上限 90（本机面板 180Hz，实测能跑到 181 帧）
+            # 关键：不让 Chromium 用 Win32 遮挡判定决定"要不要出帧"。
+            # 宿主是 reparent 到 Tk 子窗口里的，被微信/浏览器压住时它会把整页
+            # 判成 occluded，合成直接停掉——窗口明明还看得见，页面却定在最后一帧，
+            # 表现就是"打开就卡死、帧率 0"。关掉这项后前台后台都照常出帧，
+            # 真正没人看时由 _idle_gate 自己挂页面动画。
+            "--disable-features=CalculateNativeWinOcclusion",
+            # 全界面帧率上限 120（本机面板 180Hz，实测能跑到 181 帧）
             "--limit-fps=%d" % _fps_cap(),
         ]
         # 排障口：显式开一个 CDP 端口，才能在外部注入实验脚本 / 读页面实时帧率。
@@ -510,6 +597,12 @@ class CockpitHost:
         wv = WebView2()
         wv.Dock = DockStyle.Fill
         wv.BackColor = SDColor.FromArgb(4, 8, 11)
+        # WebView2 默认拿白色当"页面还没画"的背景色，这也是开机闪白的一半原因。
+        # 设成和大屏同色，即使页面还没上屏，看到的也是连续深底。
+        try:
+            wv.DefaultBackgroundColor = SDColor.FromArgb(4, 8, 11)
+        except Exception:
+            pass
         form.Controls.Add(wv)
         wv.BringToFront()
         t_core = time.time()
@@ -556,6 +649,15 @@ class CockpitHost:
                     self._reload_n = 0
                     self._hb_giveup = False
                     return
+                if text == "boot:painted":
+                    # 首帧信号：要往上抛给 Tk 去揭幕，不能当普通日志吞掉
+                    self._paint_ready = True
+                    _log("web boot:painted")
+                    try:
+                        self.tk_widget.after(0, lambda: self.on_message("boot:painted"))
+                    except Exception:
+                        pass
+                    return
                 if text.startswith("err:") or text.startswith("boot:") or text.startswith("probe:"):
                     _log("web " + text[:400])
                     return
@@ -594,12 +696,33 @@ class CockpitHost:
         # 以前遇到这种只能重开软件，现在自己重载一次。
         try:
             def _on_process_failed(sender, args):
+                now = time.time()
+                # 供 Tk 侧轮询：崩溃次数 + 最近一次时间，用来弹黑幕兜底
+                self.crash_n = getattr(self, 'crash_n', 0) + 1
+                self.crash_at = now
+                times = [t for t in getattr(self, "_pf_times", []) if now - t < 90]
+                times.append(now)
+                self._pf_times = times
+                n = len(times)
                 try:
-                    _log("webview 进程异常，尝试重载")
+                    kind = str(getattr(args, "ProcessFailedKind", "") or "")
+                except Exception:
+                    kind = ""
+                try:
+                    _log("webview 进程异常(%s) 第 %d 次，重载" % (kind, n))
                 except Exception:
                     pass
                 try:
                     sender.CoreWebView2.Reload()
+                except Exception:
+                    pass
+                # 重载后浮层告知，避免用户看到"白一下自己好了"不知所措；
+                # 90 秒内连续 3 次就说明不是偶发，直接提示重启而不是无限重载。
+                msg = ("页面连续异常（{0} 次），已停止自动重载，请重启小莹".format(n)
+                       if n >= 3 else "页面异常，已自动恢复")
+                try:
+                    self.js_when_ready(
+                        "try{window.__xyToast&&window.__xyToast(%r,'warn')}catch(e){}" % msg)
                 except Exception:
                     pass
             core.ProcessFailed += _on_process_failed
@@ -625,13 +748,55 @@ class CockpitHost:
         except Exception:
             self._wv_hwnd = 0
         self._child_hwnd = self._form_hwnd
+        self._wv = wv
         _log(f"hwnd tk={tk_hwnd} form={self._form_hwnd} wv={self._wv_hwnd}")
         _USER32.SetParent(self._child_hwnd, tk_hwnd)
         style = _USER32.GetWindowLongW(self._child_hwnd, _GWL_STYLE)
         _USER32.SetWindowLongW(self._child_hwnd, _GWL_STYLE,
                                (style & ~0x00C00000 & ~0x00800000) | _WS_CHILD | _WS_VISIBLE)
 
+        # 先消化排队的挂父/尺寸命令，让页面直接在最终尺寸上出生。
+        # 否则先按 800x600 加载、再 resize 到 1916x1159，页面里 26 张 ECharts
+        # 会同步重排一遍，实测白等 1.3~1.6 秒——就是"打开先卡一下再出来"。
+        _pre = []
+        while True:
+            try:
+                _pre.append(self._q.get_nowait())
+            except queue.Empty:
+                break
+        t_pre = time.time()
+        for _k, _p in _pre:
+            try:
+                if _k == "reparent":
+                    _USER32.SetParent(self._child_hwnd, int(_p))
+                    _st = _USER32.GetWindowLongW(self._child_hwnd, _GWL_STYLE)
+                    _USER32.SetWindowLongW(self._child_hwnd, _GWL_STYLE,
+                                           (_st & ~0x00C00000 & ~0x00800000) | _WS_CHILD | _WS_VISIBLE)
+                    self._visible = True
+                    _raise_child(self._child_hwnd)
+                elif _k == "move":
+                    _x, _y, _w, _h = _p
+                    _USER32.SetWindowPos(self._form_hwnd, 0, _x, _y, max(80, _w), max(60, _h), 0x0004)
+                else:
+                    self._q.put((_k, _p))
+            except Exception:
+                pass
+        if _pre:
+            _log(f"pre-navigate 消化 {len(_pre)} 条命令 {time.time() - t_pre:.2f}s")
+
         core.Navigate(self.start_url or f"https://{self.vhost}/{self.entry}")
+        # 等首帧：导航完成前整块是纯白，这里最多等 2 秒，期间露出 Tk 深底画布。
+        t_nav = time.time()
+        while not self._stopped and not self._nav_done and time.time() - t_nav < 2.0:
+            Application.DoEvents()
+            time.sleep(0.01)
+        _log(f"first paint {time.time() - t_nav:.2f}s nav_done={self._nav_done}")
+        self._paint_ready = True
+        try:
+            _force_repaint(self._child_hwnd)
+            _wake_visible(getattr(self, "_wv", None))
+        except Exception:
+            pass
         self._ok = True
         self._ready.set()
         self._cb_ready()
@@ -639,6 +804,7 @@ class CockpitHost:
 
         # 消息泵
         deferred = []
+        last_size = (0, 0)
         while not self._stopped:
             if deferred:
                 kind, payload = deferred.pop(0)
@@ -688,6 +854,11 @@ class CockpitHost:
                             deferred.append((nk, np_))
                             break
                     _USER32.SetWindowPos(self._form_hwnd, 0, x, y, max(80, w), max(60, h), 0x0004)
+                    if (w, h) != last_size:
+                        # 尺寸变了就必须让 Chromium 重建交换链并立刻出帧，
+                        # 否则拖窗口时那块 DC 会停在旧画面上一两秒，看着像卡死
+                        last_size = (w, h)
+                        _force_repaint(self._child_hwnd)
 
                 elif kind == "nav":
                     # 导航到新页后旧心跳计时作废，避免跨页残留时间戳在新页首跳前被误判假死
@@ -720,14 +891,32 @@ class CockpitHost:
                             self._ctrl.IsVisible = True
                     except Exception:
                         pass
+                    if not self._paint_ready:
+                        # 页面还没画出第一帧，先记下"想显示"，等画好再露，避免闪白
+                        self._want_show = True
+                        continue
                     _USER32.ShowWindow(self._child_hwnd, 5)
                     # 画布重建后新 HWND 会压住网页窗口，显示时同时提到 z 序顶部
                     _USER32.SetWindowPos(self._child_hwnd, 0, 0, 0, 0, 0, 0x0013)  # HWND_TOP|NOMOVE|NOSIZE|NOACTIVATE
+                    _force_repaint(self._child_hwnd)
+                    # 关键时机：Tk 主窗口这时才真正上屏，Chromium 的可见性判定
+                    # 要到这一刻才能从"隐藏"翻成"可见"，翻完它才会交第一帧。
+                    # 早于此（构建阶段）翻没用——那时整条父链还没显示。
+                    for _ in range(3):
+                        _wake_visible(getattr(self, "_wv", None))
+                        Application.DoEvents()
+                        time.sleep(0.05)
                 elif kind == "reparent":
                     _USER32.SetParent(self._child_hwnd, int(payload))
                     style = _USER32.GetWindowLongW(self._child_hwnd, _GWL_STYLE)
+                    _vis = _WS_VISIBLE if self._paint_ready else 0
                     _USER32.SetWindowLongW(self._child_hwnd, _GWL_STYLE,
-                                           (style & ~0x00C00000 & ~0x00800000) | _WS_CHILD | _WS_VISIBLE)
+                                           (style & ~0x00C00000 & ~0x00800000) | _WS_CHILD | _vis)
+                    if not self._paint_ready:
+                        _USER32.ShowWindow(self._child_hwnd, 0)
+                    else:
+                        _raise_child(self._child_hwnd)
+                        _wake_visible(getattr(self, "_wv", None))
                     _log(f"reparent -> {payload}")
                     # reparent 就是首次上屏：_visible 初值是 False，
                     # 而开机走的是 reparent 不是 show，闸门曾被永久拦死
@@ -743,3 +932,4 @@ class CockpitHost:
             form.Dispose()
         except Exception:
             pass
+

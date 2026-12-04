@@ -15,6 +15,7 @@ import queue
 import random
 import re
 import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -426,6 +427,8 @@ class Workbench(tk.Toplevel):
         self._log_flush_job = None
 
         self._build_home()
+        self._build_veil()
+        self.after(1500, self._veil_watch)
         self.bind("<Control-b>", lambda _e: self._open_browser())
         self.bind("<Control-Key-1>", lambda _e: self._back_home())
         self.bind("<Control-Key-3>", lambda _e: self.show_selection())
@@ -451,14 +454,32 @@ class Workbench(tk.Toplevel):
         except Exception:
             pass
         self.update_idletasks()
+        # 透明上屏：映射瞬间系统会用类背景（白）刷客户区，直接 deiconify 会闪白。
+        _alpha_ok = False
+        try:
+            self.attributes("-alpha", 0.0)
+            _alpha_ok = True
+        except Exception:
+            _alpha_ok = False
         self.deiconify()
         # Windows 有时会按“层叠窗口”改写隐藏期间设置的坐标，显示后再钉一次
         self.geometry(self._target_geometry)
-        # 驾驶舱按“整屏”用：默认最大化（右上角仍有系统的最小化/关闭）
         try:
-            self.after(20, self._go_fullscreen)
+            self.update_idletasks()
         except Exception:
             pass
+        if _alpha_ok:
+            def _alpha_back():
+                try:
+                    if self.winfo_exists():
+                        self.attributes("-alpha", 1.0)
+                except Exception:
+                    pass
+            try:
+                self.after(20, _alpha_back)
+                self.after(500, _alpha_back)     # 兜底：主线程忙也不会一直是透明窗
+            except Exception:
+                _alpha_back()
         self.lift()
         # 后台线程 → 主线程的消息泵
         self.after(80, self._drain_ui_q)
@@ -602,15 +623,6 @@ class Workbench(tk.Toplevel):
     def _open_browser(self) -> None:
         """浏览器已并入工作台：不再另开窗口，顶部标签 + 号在页面内嵌 WebView2。"""
         try:
-            from . import silver_web
-            if silver_web.enabled():
-                from . import workbench_browser
-                self._back_home()
-                workbench_browser.open_url(self, silver_web._BROWSER_HOME)
-                return
-        except Exception:
-            pass
-        try:
             self.app.act_browser()
         except Exception as exc:
             messagebox.showerror("浏览器", f"打开失败：{exc}", parent=self)
@@ -685,12 +697,8 @@ class Workbench(tk.Toplevel):
         # 尺寸变了先把新几何推给网页窗口（廉价），再等防抖做整页重绘，
         # 否则拖动过程中网页停在旧尺寸，边上会一直露一条底色。
         try:
-            from . import silver_web
-            if silver_web.enabled():
-                silver_web.sync_geometry(self)
-            else:
-                from . import cockpit_web
-                cockpit_web.sync_geometry(self)
+            from . import cockpit_web
+            cockpit_web.sync_geometry(self)
         except Exception:
             pass
         if self._home_draw_job:
@@ -1447,18 +1455,6 @@ class Workbench(tk.Toplevel):
                 pass
         self._dash_anim_job = None
 
-        # v5 银白工作台：本地单文件网页（已停用，仅保留兜底分支）
-        try:
-            from . import silver_web
-            if silver_web.enabled():
-                if silver_web.draw(self, w, h):
-                    return True
-        except Exception as exc:
-            try:
-                app_log.warn("银白工作台", exc)
-            except Exception:
-                pass
-
         # v4 驾驶舱：内嵌网页引擎（本地 ECharts，零外网依赖），优先接管首页
         try:
             from . import cockpit_web
@@ -1467,19 +1463,6 @@ class Workbench(tk.Toplevel):
         except Exception as exc:
             try:
                 app_log.warn("网页驾驶舱", exc)
-            except Exception:
-                pass
-
-        # v3 驾驶舱：整屏烘成一张位图 + 5 页预烘，平台/子品牌/页面切换只换图
-        try:
-            from . import cockpit
-            if cockpit.draw(self, w, h):
-                self._home_size = (w, h)
-                self._home_dirty = False
-                return True
-        except Exception as exc:
-            try:
-                app_log.warn("驾驶舱绘制", exc)
             except Exception:
                 pass
 
@@ -2959,17 +2942,104 @@ class Workbench(tk.Toplevel):
         )
 
     # ------------------------------------------------------------ 选品页
-    def _raise_selection(self) -> None:
-        """把工作台翻到最上层。首页仍在底层活着，翻上去的过程里一帧底色都不露。"""
+    def _build_veil(self) -> None:
+        """黑色底幕：网页层永远盖在它上面，原生页一张都不露脸。
+
+        万一下面的网页宿主没起来（崩溃 / 被系统杀掉），用户看到的是这块
+        干净的黑和一句说明 + 刷新按钮，而不是从前的深蓝旧界面。
+        """
         try:
-            self.selection.grid(row=0, column=0, sticky="nsew")
-            self.selection.tkraise()
-            self._keep_geometry()
+            f = tk.Frame(self, bg="#000000")
+            f.place(x=0, y=0, relwidth=1, relheight=1)
+            f.lift()
         except Exception:
+            return
+        self._veil = f
+        tk.Label(f, text="小莹 AI", bg="#000000", fg="#f5f5f7",
+                 font=_font(20, "bold")).place(relx=.5, rely=.45, anchor="center")
+        self._veil_hint = tk.Label(f, text="页面加载中…", bg="#000000", fg="#86868b",
+                                   font=_font(11))
+        self._veil_hint.place(relx=.5, rely=.45, y=40, anchor="center")
+        self._veil_btn = tk.Button(
+            f, text="刷新页面", command=self._veil_refresh, bd=0, relief="flat",
+            bg="#1d1d1f", fg="#f5f5f7", activebackground="#2c2c2e",
+            activeforeground="#ffffff", font=_font(11), padx=20, pady=8, cursor="hand2")
+
+    def _veil_watch(self) -> None:
+        """每秒看一眼网页渲染进程：崩了就把它藏起来、黑幕接管，绝不会露出旧界面。"""
+        try:
+            from . import cockpit_web
+            n, at = cockpit_web.crash_info(self)
+            if n and (time.time() - at) < 30 and not getattr(self, "_veil_crashed", False):
+                self._veil_crashed = True
+                try:
+                    cockpit_web.set_visible(self, False)
+                except Exception:
+                    pass
+                try:
+                    self._veil.lift()
+                    self._veil_hint.configure(
+                        text="页面渲染进程崩了（第 %d 次），点下面重启就好" % n
+                        if n < 3 else "页面连续异常，建议重启小莹", fg="#ff9f0a")
+                    self._veil_btn.configure(text="重启小莹", command=self._veil_restart)
+                    self._veil_btn.place(relx=.5, rely=.45, y=84, anchor="center")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            self.after(1000, self._veil_watch)
+        except Exception:
+            pass
+
+    def _veil_restart(self) -> None:
+        """原地重启：先放掉单实例锁，再拉一个新进程，最后把自己关掉。"""
+        try:
+            self._veil_btn.configure(state="disabled", text="正在重启…")
+        except Exception:
+            pass
+        # 先释放互斥量，否则新进程启动时会以为"已有一个在跑"直接退出
+        try:
+            lock = getattr(self.app, "_instance_lock", None)
+            if lock is not None:
+                lock.release()
+        except Exception:
+            pass
+        try:
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            pyw = os.path.join(root, "py", "pythonw.exe")
+            exe = pyw if os.path.exists(pyw) else sys.executable
+            subprocess.Popen([exe, "run.py"], cwd=root, close_fds=True)
+        except Exception as exc:
             try:
-                self.selection.pack(fill="both", expand=True)
+                messagebox.showerror("重启失败", "请手动关闭后重新打开小莹：\n%s" % exc)
             except Exception:
                 pass
+            return
+        try:
+            self.app.destroy()
+        except Exception:
+            pass
+        os._exit(0)
+
+    def _veil_refresh(self) -> None:
+        """底幕上的刷新：把当前网页重新导航一次，等价于点浏览器的刷新。"""
+        try:
+            self._veil_btn.place_forget()
+        except Exception:
+            pass
+        try:
+            from . import cockpit_web
+            cockpit_web.navigate_page(self, cockpit_web.current_page(self) or "home")
+        except Exception:
+            pass
+
+    def _raise_selection(self) -> None:
+        """旧原生选品页已下线：这里只把黑色底幕抬到原生页之上，绝不翻出旧界面。"""
+        try:
+            self._veil.lift()
+        except Exception:
+            pass
 
     def _busy_show(self, text: str = "正在准备工作台…") -> None:
         """首次构建工作台要花几秒（四个页面一起搭好），这段时间盖一块提示板，
@@ -3016,25 +3086,20 @@ class Workbench(tk.Toplevel):
         finally:
             self._busy_destroy()
             self._building_workbench = False
-        self._raise_selection()
         # 首屏已经能用了，再在空闲里把另外三页补建好——切过去就是直接翻层
         try:
             self.after(2200, self._prebuild_rest)
         except Exception:
             pass
 
-    def _open_workbench(self, kind: str, first_build_platform: str = "fastmoss") -> None:
-        """工作台统一入口：首次构建有提示板（下一帧开始建），之后每次切页只翻层，不拆旧页。"""
-        try:
-            from . import silver_web
-            silver_web.set_visible(self, False)
-        except Exception:
-            pass
-        try:
-            from . import cockpit_web
-            cockpit_web.set_visible(self, False)
-        except Exception:
-            pass
+    def _open_workbench(self, kind: str, first_build_platform: str = "fastmoss",
+                        **_ignored) -> None:
+        """工作台统一入口：只在后台把原生控件搭好当"引擎"（流水线、事件队列、结果表）。
+
+        旧的深蓝原生页已整体下线，任何情况下都不上屏；网页层是唯一界面。
+        ``show`` 参数保留只为兼容旧调用，传什么都不影响显示。
+        """
+        self._engine_only = True
         self._stop_home_flow()
         if not self._selection_built:
             if getattr(self, "_building_workbench", False):
@@ -3045,15 +3110,8 @@ class Workbench(tk.Toplevel):
             self.after(30, lambda: self._first_build(first_build_platform))
             return
         self._switch_selection_tab(kind)
-        self._raise_selection()
-
-    @staticmethod
-    def _web_pages_on() -> bool:
-        """路线 A：三页以静态 HTML 经同一 WebView2 宿主展示。
-
-        置环境变量 XIAOYING_WEB_PAGES=0 可回退到原有 Tk 原生业务页流程。
-        """
-        return os.environ.get("XIAOYING_WEB_PAGES", "1").strip() != "0"
+        if show:
+            self._raise_selection()
 
     def _open_web_page(self, key: str) -> None:
         """在驾驶舱宿主内切换到对应静态页；宿主不可用时静默，调用方回退。"""
@@ -3065,29 +3123,20 @@ class Workbench(tk.Toplevel):
 
     def show_selection(self, platform: str = "fastmoss") -> None:
         platform = platform if platform in selection_data.PLATFORMS else "fastmoss"
-        if self._web_pages_on():
-            self._open_web_page("selection")
-            return
-        if not self._selection_built:
-            self._open_workbench("selection", platform)
-            return
-        self._open_workbench("selection")
+        self._open_web_page("selection")
         if platform != getattr(self, "current_platform", None):
-            self._switch_platform(platform)
+            try:
+                self._switch_platform(platform)
+            except Exception:
+                pass
 
     def show_profit(self) -> None:
-        """打开利润测算页；左侧导航固定，右侧切到利润表。"""
-        if self._web_pages_on():
-            self._open_web_page("profit")
-            return
-        self._open_workbench("profit")
+        """打开利润测算页。"""
+        self._open_web_page("profit")
 
     def show_products(self) -> None:
         """打开商品库浏览页：只读展示本机已采集的全量商品。"""
-        if self._web_pages_on():
-            self._open_web_page("products")
-            return
-        self._open_workbench("products")
+        self._open_web_page("products")
 
     PRODUCT_PLATFORMS = ("fastmoss", "zhenghe", "feigua")
 
@@ -4093,6 +4142,10 @@ class Workbench(tk.Toplevel):
         # 切页后把整页滚动条归位到顶部，避免停留在上一页的中间位置看漏筛选区
         try:
             self.page_canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+        try:
+            self._veil.lift()
         except Exception:
             pass
 
@@ -7241,9 +7294,13 @@ class Workbench(tk.Toplevel):
         if self.worker and self.worker.is_alive():
             messagebox.showwarning("流水线还在跑", "先点停止或等它跑完，再回工作台。", parent=self)
             return
-        if self._web_pages_on():
-            self._open_web_page("home")
+        self._open_web_page("home")
         self._kb_index = -1
+        try:
+            self._veil.lift()
+        except Exception:
+            pass
+        return
         # 回来时重建首页，KPI 和 FastMoss 状态都按最新数据刷新；
         # 新首页先在旧页下面画好再翻上来，中间不会露出残缺画面。
         # 画布还在就直接复用：整块 Canvas 重建是回主页那一下卡顿的主要开销。
@@ -7343,11 +7400,6 @@ class Workbench(tk.Toplevel):
                     from . import proc_util
                     from .config import ROOT
                     proc_util.kill_root_tree(str(ROOT), None, self_pid=os.getpid())
-                except Exception:
-                    pass
-                try:
-                    from . import silver_web
-                    silver_web.shutdown(self)
                 except Exception:
                     pass
                 try:

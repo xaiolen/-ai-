@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import os
 import time
 
 _CLOCKS = {}
@@ -39,9 +40,9 @@ def clock_for(widget):
 
 
 class FrameClock:
-    def __init__(self, root, base_ms: int = 7):
+    def __init__(self, root, base_ms: int = 6):
         self.root = root
-        self.base_ms = max(8, int(base_ms))
+        self.base_ms = max(6, int(base_ms))
         self.alive = True
         self._subs = {}
         self._job = None
@@ -51,6 +52,11 @@ class FrameClock:
         self._fps_now = 144.0
         self._frames = 0
         self._t0 = time.perf_counter()
+        # 排障口：XIAOYING_FRAME_LOG=1 时每 5 秒把真实帧率写进 runtime/logs/frame.log，
+        # 改了渲染相关代码要对比前后帧率时用；不设这个变量就一次 IO 都不产生。
+        self._log_on = os.environ.get("XIAOYING_FRAME_LOG", "") == "1"
+        self._log_t = self._t0
+        self._log_f = 0
 
     # ------------------------------------------------------------ 订阅管理
     def subscribe(self, key: str, callback, fps: int = 60, alive=None) -> None:
@@ -76,6 +82,24 @@ class FrameClock:
             "subs": len(self._subs),
             "target_fps": round(self._fps_now, 1),
         }
+
+    def _dump_frame(self, now: float) -> None:
+        """把这一段的真实帧率追加到 frame.log（只在 XIAOYING_FRAME_LOG=1 时调用）。"""
+        try:
+            from pathlib import Path
+            from .config import ROOT
+            span = max(0.001, now - self._log_t)
+            line = "%s fps=%.1f cost=%.2fms subs=%d target=%.0f\n" % (
+                time.strftime("%H:%M:%S"), self._log_f / span,
+                self._last_cost, len(self._subs), self._fps_now)
+            p = Path(ROOT) / "runtime" / "logs" / "frame.log"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(line)
+        except Exception:
+            pass
+        self._log_t = now
+        self._log_f = 0
 
     # ------------------------------------------------------------ 调度
     def _kick(self) -> None:
@@ -126,15 +150,24 @@ class FrameClock:
         cost_ms = (time.perf_counter() - t_begin) * 1000.0
         self._last_cost = cost_ms
         self._frames += 1
+        if self._log_on:
+            self._log_f += 1
+            if now - self._log_t >= 5.0:
+                self._dump_frame(now)
 
-        # 自适应选档：目标 144fps 起步，帧内代价撑不住就往下退档（144→90→60→30），
+        # 自适应选档：目标 144fps 起步，帧内代价撑不住就往下退档（144→120→90→60→30），
         # 退档要连续 2 帧坐实（防止偶发一次卡顿就掉帧），升档要连续 6 帧都轻松才回。
+        # 阈值放宽过一轮：原来 >6ms 就退到 90、>10.5ms 直接退 60，Tk 画一屏十几毫秒的
+        # 页面永远停在 60 帧，用户看到的就是"帧率上不去 100"。现在 100 帧以上的档位
+        # 只在意"有没有明显掉帧"，不再一有开销就砍半。
         tier = 144.0
-        if cost_ms > 6.0:
+        if cost_ms > 5.0:
+            tier = 120.0
+        if cost_ms > 8.5:
             tier = 90.0
-        if cost_ms > 10.5:
+        if cost_ms > 13.0:
             tier = 60.0
-        if cost_ms > 18.0:
+        if cost_ms > 22.0:
             tier = 30.0
         if tier < self._fps_now:
             self._slow_streak += 1
@@ -154,7 +187,7 @@ class FrameClock:
 
         gap = self.base_ms
         if self._fps_now < 144:
-            gap = max(7, int(round(1000 / self._fps_now)))
+            gap = max(6, int(round(1000 / self._fps_now)))
         if not self._subs:
             self.alive = False
             return

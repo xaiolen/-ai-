@@ -1,10 +1,10 @@
 """工作台内嵌浏览器：第二个 WebView2，叠在银白页面 chrome 下方显示。
 
 取代原来的「独立浏览器壳窗口」：不再弹出带原生标题栏的多标签窗口，
-浏览器标签、地址栏一律由工作台网页（silver.html 顶部 tabstrip）绘制，
+浏览器标签、地址栏由工作台网页顶部 tabstrip 绘制，
 真实网页渲染由这里的 WebView2 负责，位置严格卡在 chrome 下沿。
 
-- 与 silver_web 共用 CockpitHost（同一套 SetParent + SetWindowPos 机制）
+- 与驾驶舱宿主共用 CockpitHost（同一套 SetParent + SetWindowPos 机制）
 - 独立 UserData 目录 runtime/webview2/browser_storage，登录态与工作台隔离、可持久化
 - 外部网页没有 hb 心跳，创建后关掉宿主的「无心跳自动重载」，否则 20 秒白重载三次
 """
@@ -100,17 +100,8 @@ def _place(ui, st):
 
 
 def _notify(ui, st, on):
-    """告诉工作台网页：进/出浏览器模式（隐藏 .shell、换标签名与地址）。"""
-    sil = getattr(ui, "_silver_web_state", None)
-    if not sil or not sil.get("host"):
-        return
-    try:
-        import json
-        url = json.dumps(st.get("url") or "", ensure_ascii=False)
-        sil["host"].js("window.XY && window.XY.setBrowser(%s, %s)"
-                       % ("true" if on else "false", url))
-    except Exception:
-        pass
+    """旧银白工作台的标签联动已随该页面一起下线，这里不再需要通知谁。"""
+    return
 
 
 def _show(ui, st):

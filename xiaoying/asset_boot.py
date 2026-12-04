@@ -37,14 +37,35 @@ def _missing() -> list:
 
 def start(app, delay_ms: int = 900) -> None:
     """界面起来之后调用：延迟一点再体检，避免和首屏渲染抢 CPU。"""
+    def _kick() -> None:
+        # 体检要联网拉资源清单（GitHub 被墙时三个候选地址会一直连到超时），
+        # 以前这一步是在 Tk 主线程的 after 回调里跑的：socket.connect 一堵，
+        # 界面整个假死十几秒，hang_watchdog 记成"主线程疑似卡死 6s"。
+        # 现在只在线程里探，探完再回主线程画面板。
+        try:
+            threading.Thread(target=_probe, args=(app,),
+                             name="asset-probe", daemon=True).start()
+        except Exception as exc:
+            app_log.warn("资源体检线程", exc)
+
     try:
-        app.after(delay_ms, lambda: _boot(app))
+        app.after(delay_ms, _kick)
     except Exception as exc:
         app_log.warn("资源补齐调度", exc)
 
 
-def _boot(app) -> None:
+def _probe(app) -> None:
+    """工作线程：只做联网/磁盘判断，不碰任何 Tk 控件。"""
     miss = _missing()
+    try:
+        app.after(0, lambda: _boot(app, miss))
+    except Exception:
+        pass
+
+
+def _boot(app, miss=None) -> None:
+    if miss is None:
+        miss = _missing()
     if not miss:
         return
     # 先看盘够不够：5.3GB 资源下到一半失败，报错是一串 WinError，用户根本看不懂，

@@ -44,11 +44,6 @@ CORE_FILES = [
     "xiaoying/playwright_fetch.py",
     "xiaoying/selfcheck.py",
 ]
-PATCH_NAMES = [
-    "repair/小莹AI-修复补丁.exe",
-    "repair/patch.exe",
-    "小莹AI-修复补丁.exe",
-]
 _DIALOG_OPEN = False
 _LAST_REPAIR = 0.0
 _REPAIR_LOCK = threading.Lock()
@@ -164,14 +159,6 @@ def _cfg_base(cfg: Dict[str, Any]) -> str:
     return str((cfg.get("llm") or {}).get("base_url") or "http://127.0.0.1:11434/v1")
 
 
-def _patch_exe() -> Optional[Path]:
-    for name in PATCH_NAMES:
-        p = ROOT / name
-        if p.exists():
-            return p
-    return None
-
-
 def _python_exe() -> Optional[Path]:
     for name in ("python.exe", "pythonw.exe"):
         p = ROOT / "py" / name
@@ -235,14 +222,14 @@ def check_all() -> List[Dict[str, Any]]:
     if missing:
         items.append(_item("files", "核心文件", False, "缺少：" + "、".join(missing[:5]) +
                            ("…" if len(missing) > 5 else ""),
-                           "点“一键自动修复”会调用随包修复补丁补齐"))
+                           "点“一键自动修复”会跑完整自检；缺件就从 GitHub 仓库重新拉取"))
     else:
         items.append(_item("files", "核心文件", True, f"{len(CORE_FILES)} 个文件齐全"))
     if py:
         items.append(_item("python", "内置 Python", True, str(py)))
     else:
         items.append(_item("python", "内置 Python", False, "找不到 py\\python.exe",
-                           "修复补丁会恢复内置 Python；修不了就重装安装包"))
+                           "内置 Python 缺失：从仓库重新拉取 py\\ 目录或重装便携运行时"))
 
     # 配置
     if not (ROOT / "config.json").exists():
@@ -362,18 +349,13 @@ def check_all() -> List[Dict[str, Any]]:
                        "已安装" if wv else "缺少 WebView2（内置浏览器会打不开）",
                        "" if wv else "自动修复会尝试静默安装"))
 
-    # 磁盘 / 修复补丁 / 最近崩溃
+    # 磁盘 / 最近崩溃
     try:
         free = shutil.disk_usage(str(ROOT)).free / (1024 ** 3)
         items.append(_item("disk", "磁盘空间", free >= 2.0, f"剩余 {free:.1f}GB",
                            "" if free >= 2.0 else "至少留 2GB 给模型缓存和日志"))
     except Exception as e:
         items.append(_item("disk", "磁盘空间", False, str(e)))
-
-    patch = _patch_exe()
-    items.append(_item("patch", "修复补丁", True if patch else False,
-                       str(patch) if patch else "找不到 repair\\小莹AI-修复补丁.exe",
-                       "" if patch else "重新解压完整安装包，或联系发包人"))
 
     crashes = _recent_crashes(3)
     if crashes:
@@ -472,22 +454,6 @@ def _pull_model(model: str, sink=None, timeout: int = 1800) -> bool:
     return False
 
 
-def _call_patch(sink=None) -> bool:
-    p = _patch_exe()
-    if not p:
-        _log("找不到修复补丁", sink)
-        return False
-    _log(f"调用随包修复补丁：{p.name}", sink)
-    try:
-        r = _run([str(p), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=300)
-        ok = r.returncode in (0, 3010)
-        _log("修复补丁执行完成" if ok else f"修复补丁退出码 {r.returncode}", sink)
-        return ok
-    except Exception as e:
-        _log(f"修复补丁执行失败：{e}", sink)
-        return False
-
-
 def _run_selfcheck(fix: bool, sink=None, timeout: int = 900) -> bool:
     py = ROOT / "py" / "python.exe"
     script = ROOT / "selfcheck_run.py"
@@ -584,8 +550,8 @@ def quick_repair_model(root: Optional[Path] = None, reset: bool = False,
         return {"ok": True, "message": "模型服务已恢复", "changed": changed}
 
 
-def repair_all(sink=None, allow_patch: bool = True, pull_model: bool = True) -> Dict[str, Any]:
-    """完整急救：缺文件→补丁；服务没起→拉起；模型缺失→拉取；配置坏→重建。"""
+def repair_all(sink=None, pull_model: bool = True) -> Dict[str, Any]:
+    """完整急救：服务没起→拉起；模型缺失→拉取；配置坏→重建。"""
     global _LAST_REPAIR
     _LAST_REPAIR = time.time()
     _log("=" * 46, sink)
@@ -600,14 +566,7 @@ def repair_all(sink=None, allow_patch: bool = True, pull_model: bool = True) -> 
         _log("没有发现必须修复的问题", sink)
     fixed_steps: List[str] = []
 
-    # 1) 核心文件 / Python 缺失：先补丁，补丁后重新检查
-    core_bad = any(i["key"] in ("files", "python") and i["ok"] is False for i in errors)
-    if core_bad and allow_patch:
-        if _call_patch(sink):
-            fixed_steps.append("调用修复补丁补齐核心文件")
-            time.sleep(2)
-
-    # 2) Ollama 没起：拉起
+    # 1) Ollama 没起：拉起
     if any(i["key"] == "ollama" and i["ok"] is False for i in errors):
         if _start_ollama(sink):
             fixed_steps.append("启动 Ollama 服务")
@@ -625,18 +584,11 @@ def repair_all(sink=None, allow_patch: bool = True, pull_model: bool = True) -> 
         else:
             _log("磁盘不足 4GB，跳过模型下载", sink)
 
-    # 4) 配置 / 端点 / 运行库交给完整自检；它还会自动切 B8、装 WebView2
+    # 3) 配置 / 端点 / 运行库交给完整自检；它还会自动切 B8、装 WebView2
     if _run_selfcheck(True, sink):
         fixed_steps.append("完整自检与自动修复")
 
-    # 5) 自检后仍缺核心文件：再补一次补丁
     after = check_all()
-    core_bad2 = any(i["key"] in ("files", "python") and i["ok"] is False for i in after)
-    if core_bad2 and allow_patch:
-        if _call_patch(sink):
-            fixed_steps.append("二次调用修复补丁")
-            time.sleep(1)
-        after = check_all()
 
     errors2 = [i for i in after if i["ok"] is False]
     warnings2 = [i for i in after if i["ok"] is None]
@@ -671,14 +623,14 @@ def friendly_error(value: Any) -> str:
     low = s.lower()
     if any(x in low for x in ("modulenotfounderror", "importerror", "no module named",
                               "dll load failed", "缺少运行库")):
-        return "缺少运行库或核心文件不完整。点「一键自动修复」会调用随包补丁补齐；补不齐就重装安装包。"
+        return "缺少运行库或核心文件不完整。点「一键自动修复」会跑完整自检；仍不行就从 GitHub 仓库重新拉取代码。"
     if any(x in low for x in ("permissionerror", "access is denied", "拒绝访问",
                               "being used by another process", "另一个程序正在使用")):
         return "文件被占用或权限不足。请先关闭所有小莹窗口，再点「一键自动修复」。"
     if any(x in low for x in ("tclerror", "tkinter", "cannot connect to display")):
         return "界面运行库异常。点「一键自动修复」会检查 WebView2/运行库；仍不行就重装。"
     if any(x in low for x in ("filenotfounderror", "no such file or directory", "找不到文件")):
-        return "缺少文件。点「一键自动修复」会检查核心文件并调用修复补丁。"
+        return "缺少文件。点「一键自动修复」会检查核心文件；缺件请从 GitHub 仓库重新拉取。"
     if any(x in s for x in ("没有返回可用内容", "换 CPU", "重试仍失败", "空返回",
                             "坏输出", "返回结构异常", "模型返回为空")):
         return ("本地模型这次没写出有效内容（可能中途截断或重复）。如果是在写整段代码、"
@@ -690,7 +642,7 @@ def friendly_error(value: Any) -> str:
     if any(x in low for x in ("500", "internal server error", "token repeat", "repeat limit")):
         return "本地模型刚才卡住了（复读保护）。我已尝试重置模型，请再发一次。"
     if any(x in low for x in ("404", "not found", "model not found", "no such model")):
-        return "本地模型文件没找到。请运行「一键自检修复」，它会补齐模型或调用修复补丁。"
+        return "本地模型文件没找到。请运行「一键自检修复」，它会尝试补齐模型。"
     if any(x in low for x in ("timeout", "timed out", "超时")):
         return "模型响应超时。请再发一次；连续超时会自动切到更轻的 3B 档。"
     if any(x in low for x in ("no_model", "模型不可用", "model_unavailable")):
@@ -867,7 +819,7 @@ def show_gui(auto_fix_on_error: bool = True, crash_detail: str = "",
     def worker_repair():
         post(lambda: status.configure(text="正在自动修复，请不要关闭窗口…", fg=C["accent"]))
         post(lambda: clear())
-        post(lambda: line("自动修复开始：缺文件会调用补丁，服务没起会拉起，模型缺失会尝试补齐。\n", "title"))
+        post(lambda: line("自动修复开始：服务没起会拉起，模型缺失会尝试补齐，配置坏了会重建。\n", "title"))
 
         def sink(msg: str):
             post(lambda: line(msg, ""))

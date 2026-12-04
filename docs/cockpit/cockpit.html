@@ -3,37 +3,48 @@
 <head>
 <script>
 /* __XY_FPS_GOVERNOR__ */
-/* 全界面帧率上限 90：180Hz 面板实测能跑到 181 帧，这里把 rAF 钉到 90。 */
+/* 全界面帧率上限 120：180Hz 面板实测能跑到 181 帧，这里把 rAF 钉在 120（操作时）、
+   3 秒没人碰就降到 60，省 GPU 但不影响看着的流畅度。
+   实现要点：所有回调排进同一个队列，一帧只判一次节拍、一次性全部执行。
+   旧版给每个回调各挂一条 rAF 链、共用同一个 last 时间戳，两条链互相把对方的
+   节拍吃成 0，最后谁都不再被调用——页面看着就是卡死（实测 1 秒 0 帧）。 */
 (function () {
-  var CAP_ACTIVE = 90, CAP_IDLE = 60, IDLE_MS = 3000, EPS = 1.0;
-  var raf = window.requestAnimationFrame.bind(window);
-  var caf = window.cancelAnimationFrame ? window.cancelAnimationFrame.bind(window) : null;
-  var last = 0, seq = 1;
+  var CAP_ACTIVE = 120, CAP_IDLE = 90, IDLE_MS = 3000, EPS = 1.0;
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var seq = 1, jobs = {}, running = false, nextDue = 0;
   var lastActive = performance.now();
-  var pending = {};                     // 我们给的 id -> 实际挂出去的 rAF 句柄
   ['pointerdown','pointermove','wheel','keydown','touchstart','scroll'].forEach(function (ev) {
     window.addEventListener(ev, function () { lastActive = performance.now(); }, { passive: true });
   });
   function capNow() { return performance.now() - lastActive < IDLE_MS ? CAP_ACTIVE : CAP_IDLE; }
+  function schedule() {
+    if (!running) { running = true; nativeRaf(frame); }
+  }
+  function frame(ts) {
+    running = false;
+    var period = 1000 / capNow();
+    // 按"下一帧该到的时间"排队，而不是简单隔帧跳。
+    // 180Hz 面板上，隔一帧跳过只能得到 180→90 两档；按时间预算三帧里放两帧，
+    // 才能真正落在 120 帧（实测 89.9 → 120）。
+    if (ts < nextDue - EPS) {
+      schedule();
+      return;
+    }
+    nextDue = Math.max(nextDue + period, ts);
+    var batch = jobs;
+    jobs = {};
+    for (var id in batch) {
+      try { batch[id](ts); } catch (e) {}
+    }
+    for (var k in jobs) { schedule(); break; }   // 回调里又排了新帧才继续
+  }
   window.requestAnimationFrame = function (cb) {
     var id = seq++;
-    function step(ts) {
-      var MIN = 1000 / capNow();       // 操作时 90 帧，空闲 3 秒后降到 60 帧
-      if (ts - last < MIN - EPS) {      // 没到节拍，顺延到下一帧再判
-        pending[id] = raf(step);
-        return;
-      }
-      last = ts;
-      delete pending[id];
-      cb(ts);
-    }
-    pending[id] = raf(step);
+    jobs[id] = cb;
+    schedule();
     return id;
   };
-  window.cancelAnimationFrame = function (id) {
-    var h = pending[id];
-    if (h) { if (caf) caf(h); delete pending[id]; }
-  };
+  window.cancelAnimationFrame = function (id) { delete jobs[id]; };
 })();
 </script>
 
@@ -41,6 +52,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>电商实时数据驾驶舱 · 5 页大屏 V.02</title>
 <script src="echarts.min.js"></script>
+<script>
+/* 苹果图表现代主题：只补默认字体/网格/图例，不改各图表自己的业务配色 */
+(function(){
+  if(!window.echarts || window.__apEcharts) return; window.__apEcharts = true;
+  echarts.registerTheme('apple', {
+    color:['#0a84ff','#ff9f0a','#30d158','#ff453a','#a1a1a6','#64d2ff','#bf5af2'],
+    textStyle:{fontFamily:'-apple-system,"SF Pro Text","PingFang SC","Microsoft YaHei UI",sans-serif'},
+    legend:{textStyle:{color:'#a1a1a6',fontSize:11},itemWidth:9,itemHeight:9},
+    categoryAxis:{axisLine:{lineStyle:{color:'rgba(255,255,255,.12)'}},axisTick:{show:false},
+      axisLabel:{color:'#86868b',fontSize:11},splitLine:{lineStyle:{color:'rgba(255,255,255,.06)'}}},
+    valueAxis:{axisLine:{show:false},axisTick:{show:false},
+      axisLabel:{color:'#86868b',fontSize:11},splitLine:{lineStyle:{color:'rgba(255,255,255,.06)'}}},
+    tooltip:{backgroundColor:'#1d1d1f',borderColor:'rgba(255,255,255,.12)',borderWidth:1,
+      textStyle:{color:'#f5f5f7',fontSize:12},extraCssText:'border-radius:10px;box-shadow:0 12px 30px -16px rgba(0,0,0,.9)'}
+  });
+  var _init = echarts.init;
+  echarts.init = function(el, t, o){ return _init.call(echarts, el, t || 'apple', o); };
+})();
+</script>
 <style>
 :root{
   --cy:#2fe6d4; --cy2:#22d3ee; --am:#ffb25a; --am2:#ff8a3d; --rd:#ff6b6b; --gr:#3ee08a;
@@ -57,7 +87,7 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
   display:flex;flex-direction:column;padding:14px;gap:12px;overflow:hidden;
   background:
     radial-gradient(1180px 620px at 78% -6%,rgba(255,150,60,.20),transparent 62%),
-    radial-gradient(900px 620px at 44% 56%,rgba(47,230,212,.13),transparent 66%),
+    radial-gradient(900px 620px at 44% 56%,rgba(10,132,255,.13),transparent 66%),
     radial-gradient(760px 520px at 4% 100%,rgba(34,211,238,.10),transparent 68%),
     linear-gradient(165deg,#0d1720 0%,#070e13 46%,#04080b 100%);
 }
@@ -79,7 +109,7 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 .en{font-family:var(--num);font-size:10.5px;letter-spacing:1.5px;color:var(--tx3);text-transform:uppercase;margin-top:2px;white-space:nowrap}
 .hd .sp{margin-left:auto;display:flex;align-items:center;gap:7px}
 .tag{font-family:var(--num);font-size:10.5px;letter-spacing:.4px;padding:3px 8px;border-radius:999px;
-  border:1px solid rgba(47,230,212,.35);background:rgba(47,230,212,.09);color:#a8f6ec;white-space:nowrap}
+  border:1px solid rgba(10,132,255,.35);background:rgba(10,132,255,.09);color:#a8f6ec;white-space:nowrap}
 .tag.am{border-color:rgba(255,178,90,.38);background:rgba(255,178,90,.10);color:#ffd3a3}
 .tag.rd{border-color:rgba(255,107,107,.4);background:rgba(255,107,107,.12);color:#ffb3b3}
 .tag.gy{border-color:var(--line);background:rgba(255,255,255,.05);color:var(--tx2)}
@@ -90,8 +120,8 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 /* topbar */
 .topbar{height:62px;flex:none;display:flex;align-items:center;gap:14px;padding:0 16px}
 .logo{width:34px;height:34px;border-radius:10px;flex:none;display:grid;place-items:center;
-  background:linear-gradient(150deg,rgba(47,230,212,.9),rgba(34,150,238,.55));
-  box-shadow:0 0 26px rgba(47,230,212,.45),inset 0 1px 0 rgba(255,255,255,.5);
+  background:linear-gradient(150deg,rgba(10,132,255,.9),rgba(10,132,255,.55));
+  box-shadow:0 0 26px rgba(10,132,255,.45),inset 0 1px 0 rgba(255,255,255,.5);
   font-family:var(--num);font-weight:700;font-size:15px;color:#04191c}
 .title-zh{font-size:19px;font-weight:700;letter-spacing:2.4px}
 .title-en{font-family:var(--num);font-size:10.5px;letter-spacing:2.6px;color:var(--tx3);margin-top:2px}
@@ -107,11 +137,11 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 .nav button{font-family:var(--sans);font-size:12.5px;color:var(--tx2);letter-spacing:.5px;padding:5px 17px;border-radius:999px;
   border:1px solid transparent;background:transparent;cursor:pointer;transition:.18s}
 .nav button:hover{color:#eafeff}
-.nav button.on{background:linear-gradient(180deg,rgba(47,230,212,.28),rgba(47,230,212,.10));color:#eafffb;font-weight:600;
-  border:1px solid rgba(47,230,212,.45);box-shadow:0 0 18px rgba(47,230,212,.35),inset 0 1px 0 rgba(255,255,255,.35)}
+.nav button.on{background:linear-gradient(180deg,rgba(10,132,255,.28),rgba(10,132,255,.10));color:#eafffb;font-weight:600;
+  border:1px solid rgba(10,132,255,.45);box-shadow:0 0 18px rgba(10,132,255,.35),inset 0 1px 0 rgba(255,255,255,.35)}
 .topright{margin-left:auto;display:flex;align-items:center;gap:12px}
 .clock{text-align:right}
-.clock b{display:block;font-family:var(--num);font-size:21px;font-weight:600;letter-spacing:1.3px;color:#dffcff;text-shadow:0 0 16px rgba(47,230,212,.5)}
+.clock b{display:block;font-family:var(--num);font-size:21px;font-weight:600;letter-spacing:1.3px;color:#dffcff;text-shadow:0 0 16px rgba(10,132,255,.5)}
 .clock i{display:block;font-style:normal;font-family:var(--num);font-size:10.5px;letter-spacing:1.4px;color:var(--tx3)}
 .pulse{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--tx2)}
 .pulse .led{width:8px;height:8px;border-radius:50%;background:#3ee08a;box-shadow:0 0 12px #3ee08a;animation:bl 1.6s ease-in-out 3}
@@ -127,7 +157,7 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 .kpi .en2{font-family:var(--num);font-size:9.5px;letter-spacing:1.2px;color:var(--tx3);white-space:nowrap}
 .kpi .val{display:flex;align-items:flex-end;gap:4px;margin-top:1px}
 .kpi .num{font-family:var(--num);font-size:28px;font-weight:600;letter-spacing:.4px;line-height:1;color:#eafeff;
-  text-shadow:0 0 20px rgba(47,230,212,.42);font-variant-numeric:tabular-nums;white-space:nowrap}
+  text-shadow:0 0 20px rgba(10,132,255,.42);font-variant-numeric:tabular-nums;white-space:nowrap}
 .kpi .unit{font-family:var(--num);font-size:12px;color:var(--tx3);margin-bottom:3px;white-space:nowrap}
 .kpi.amber .num{color:#ffe9cf;text-shadow:0 0 20px rgba(255,150,60,.45)}
 .kpi .foot{display:flex;align-items:flex-end;justify-content:space-between;gap:5px}
@@ -140,7 +170,7 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 /* 利润速算 */
 .pl-in{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 12px 0}
 .fld{border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.04);padding:5px 9px 6px}
-.fld:focus-within{border-color:rgba(47,230,212,.55);box-shadow:0 0 0 3px rgba(47,230,212,.10),inset 0 1px 0 rgba(255,255,255,.2)}
+.fld:focus-within{border-color:rgba(10,132,255,.55);box-shadow:0 0 0 3px rgba(10,132,255,.10),inset 0 1px 0 rgba(255,255,255,.2)}
 .fld label{display:block;font-size:10.5px;letter-spacing:.7px;color:var(--tx3)}
 .fld .wrap{display:flex;align-items:baseline;gap:3px}
 .fld .pre{font-family:var(--num);font-size:13px;color:var(--cy);font-weight:600}
@@ -148,12 +178,12 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
   font-size:21px;font-weight:600;letter-spacing:.4px;font-variant-numeric:tabular-nums}
 .fld input::-webkit-outer-spin-button,.fld input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .fld input[type=number]{-moz-appearance:textfield}
-.pl-live{margin:8px 12px 0;border-radius:12px;border:1px solid rgba(47,230,212,.22);
-  background:linear-gradient(150deg,rgba(47,230,212,.13),rgba(47,230,212,.03));padding:7px 10px}
+.pl-live{margin:8px 12px 0;border-radius:12px;border:1px solid rgba(10,132,255,.22);
+  background:linear-gradient(150deg,rgba(10,132,255,.13),rgba(10,132,255,.03));padding:7px 10px}
 .pl-live .row{display:flex;align-items:baseline;justify-content:space-between}
 .pl-live .k{font-size:11px;color:var(--tx2)}
 .pl-live .big{font-family:var(--num);font-size:21px;font-weight:700;color:#c9fff6;font-variant-numeric:tabular-nums}
-.pl-live .g{display:grid;grid-template-columns:1fr 1fr;gap:1px 14px;margin-top:5px;border-top:1px dashed rgba(47,230,212,.18);padding-top:5px}
+.pl-live .g{display:grid;grid-template-columns:1fr 1fr;gap:1px 14px;margin-top:5px;border-top:1px dashed rgba(10,132,255,.18);padding-top:5px}
 .pl-live .g span{display:flex;justify-content:space-between;align-items:baseline;gap:5px;line-height:1.55}
 .pl-live .g i{font-style:normal;color:var(--tx2);font-size:10.5px;white-space:nowrap}
 .pl-live .g b{font-family:var(--num);font-weight:600;font-size:12.5px;color:#e6fbf8;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -164,7 +194,7 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 .opt.c3{grid-template-columns:repeat(3,1fr)}
 .ocard{border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.035);padding:8px 10px}
 .ocard.p0{border-color:rgba(255,138,61,.34);background:linear-gradient(155deg,rgba(255,138,61,.14),rgba(255,255,255,.02))}
-.ocard.p1{border-color:rgba(47,230,212,.28);background:linear-gradient(155deg,rgba(47,230,212,.11),rgba(255,255,255,.02))}
+.ocard.p1{border-color:rgba(10,132,255,.28);background:linear-gradient(155deg,rgba(10,132,255,.11),rgba(255,255,255,.02))}
 .ocard.p2{border-color:rgba(255,255,255,.14)}
 .ocard h4{font-size:12px;font-weight:700;color:#f4ffff;display:flex;align-items:center;gap:6px}
 .ocard .diag{font-size:10.5px;color:var(--tx2);line-height:1.5;margin-top:4px}
@@ -176,7 +206,7 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 .ocard.p1 .bar i{background:linear-gradient(90deg,var(--cy2),#a8fff5)}
 .ocard .gv{font-family:var(--num);font-size:12px;color:#ffe0bd;font-variant-numeric:tabular-nums;white-space:nowrap}
 .opt-sum{margin:8px 12px 10px;display:flex;align-items:center;gap:11px;padding:6px 11px;border-radius:12px;
-  border:1px solid rgba(47,230,212,.22);background:linear-gradient(90deg,rgba(47,230,212,.10),rgba(255,178,90,.07))}
+  border:1px solid rgba(10,132,255,.22);background:linear-gradient(90deg,rgba(10,132,255,.10),rgba(255,178,90,.07))}
 .opt-sum .lb{font-size:11.5px;color:var(--tx2);white-space:nowrap}
 .opt-sum .vv{font-family:var(--num);font-size:18px;font-weight:700;color:#ffd9b3;font-variant-numeric:tabular-nums;white-space:nowrap}
 .opt-sum .fine{margin-left:auto;font-size:10.5px;color:var(--tx3);text-align:right;line-height:1.35}
@@ -185,13 +215,14 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 .grow{display:grid;grid-template-columns:118px 1fr 54px;gap:8px;align-items:center}
 .grow .gn{font-size:11.5px;color:var(--tx);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .grow .gt{position:relative;height:14px;border-radius:7px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.07);overflow:hidden}
-.grow .gt i{position:absolute;top:0;bottom:0;border-radius:7px;background:linear-gradient(90deg,rgba(47,230,212,.85),rgba(34,211,238,.45));box-shadow:0 0 12px rgba(47,230,212,.4)}
+.grow .gt i{position:absolute;top:0;bottom:0;border-radius:7px;background:linear-gradient(90deg,rgba(10,132,255,.85),rgba(34,211,238,.45));box-shadow:0 0 12px rgba(10,132,255,.4)}
 .grow.p0 .gt i{background:linear-gradient(90deg,var(--am2),#ffd08a);box-shadow:0 0 12px rgba(255,150,60,.5)}
 .grow.p2 .gt i{background:linear-gradient(90deg,rgba(255,255,255,.4),rgba(255,255,255,.18));box-shadow:none}
 .grow .gd{font-family:var(--num);font-size:11px;color:var(--tx2);text-align:right;font-variant-numeric:tabular-nums}
 .gaxis{display:grid;grid-template-columns:118px 1fr 54px;gap:8px;font-family:var(--num);font-size:9.5px;color:var(--tx3)}
 .gaxis .ax{display:flex;justify-content:space-between}
 </style>
+<link rel="stylesheet" href="../css/apple.css">
 </head>
 <body>
 <div id="viewport"><div id="stage">
@@ -399,7 +430,7 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
       <div class="hd"><i class="dot"></i><div><div class="t">优化方向 · 依据与动作</div><div class="en">BACKLOG&nbsp;DETAIL</div></div>
         <div class="sp"><span class="tag" id="tg-opp">机会池 —</span></div></div>
       <div class="opt c3" id="opti-cards2" style="grid-template-columns:1fr"></div>
-      <div class="opt-sum"><span class="lb">机会池合计</span><span class="vv" id="opti-sum2">—</span>
+      <div class="opt-sum"><span class="lb">机会池上限</span><span class="vv" id="opti-sum2">—</span>
         <span class="fine">收益按当前客单价与件单价折算，上线后以 A/B 实验回收数据复核。</span></div>
     </div>
   </section>
@@ -545,12 +576,12 @@ function money(n){ return P().cur + fmtI(n); }
 function moneyW(n){ return P().cur + (n/10000).toFixed(1) + '万'; }
 
 /* ══════════ 基础样式常量 ══════════ */
-var CY='#2fe6d4', CY2='#22d3ee', AM='#ffb25a', AM2='#ff8a3d', RD='#ff6b6b', GR='#3ee08a', BL='#4a9df0';
+var CY='#0a84ff', CY2='#409cff', AM='#ff9f0a', AM2='#ffb340', RD='#ff453a', GR='#30d158', BL='#64d2ff';
 var AXIS='rgba(226,242,242,.40)', SPLIT='rgba(255,255,255,.055)';
 var FONT='"Noto Sans SC","PingFang SC",sans-serif', NUMF='"Chakra Petch","DIN Alternate",ui-monospace,monospace';
 function grad(x,y,x2,y2,c1,c2){ return new echarts.graphic.LinearGradient(x,y,x2,y2,[{offset:0,color:c1},{offset:1,color:c2}]); }
 function TIP(extra){
-  var o = { backgroundColor:'rgba(8,16,20,.94)', borderColor:'rgba(47,230,212,.35)', borderWidth:1,
+  var o = { backgroundColor:'rgba(8,16,20,.94)', borderColor:'rgba(10,132,255,.35)', borderWidth:1,
             textStyle:{color:'#e8f4f4',fontFamily:FONT,fontSize:12} };
   if(extra){ for(var k in extra) o[k]=extra[k]; }
   return o;
@@ -693,18 +724,18 @@ SPARK_KEYS.forEach(function(k, i){
       xAxis:{type:'category',show:false,boundaryGap:false,data:data.map(function(_,j){return j;})},
       yAxis:{type:'value',show:false,min:function(v){return v.min-(v.max-v.min)*0.35;},max:function(v){return v.max+(v.max-v.min)*0.15;}},
       series:[{type:'line',data:data,smooth:true,symbol:'none',
-        lineStyle:{color:SPARK_COLORS[i],width:1.8,shadowColor:SPARK_COLORS[i],shadowBlur:8},
+        lineStyle:{color:SPARK_COLORS[i],width:1.8,shadowColor:SPARK_COLORS[i]},
         areaStyle:{opacity:0.18,color:grad(0,0,0,1,SPARK_COLORS[i],'rgba(0,0,0,0)')}}]};
   });
 });
 
 /* ── 全天成交节奏 ── */
 reg('chartTrend', function(p, d){
-  var done = grad(0,0,0,1,'#5ff0e2','rgba(34,150,238,.30)'), plan = 'rgba(255,255,255,.14)';
+  var done = grad(0,0,0,1,'#5ff0e2','rgba(10,132,255,.30)'), plan = 'rgba(255,255,255,.14)';
   var curB = Math.min(11, Math.floor(new Date().getHours()/2));
   return { animationDuration:1100, grid:{left:56,right:56,top:38,bottom:46},
     legend: LEG({data:['GMV '+p.wu,'订单(单)']}),
-    tooltip: TIP({trigger:'axis', axisPointer:{type:'line',lineStyle:{color:'rgba(47,230,212,.45)'}},
+    tooltip: TIP({trigger:'axis', axisPointer:{type:'line',lineStyle:{color:'rgba(10,132,255,.45)'}},
       formatter:function(ps){
         var i = ps[0].dataIndex, s = ps[0].name + ' 时段' + (i===curB?' · 进行中':(i<curB?' · 已完成':' · 计划'));
         ps.forEach(function(x){ if(x.value==null) return;
@@ -724,9 +755,9 @@ reg('chartTrend', function(p, d){
        data:d.ordersB.map(function(_,i){ return {value:p.bGmv[i], itemStyle:{color:i<=curB?done:plan,borderRadius:[5,5,0,0]}}; }),
        label:{show:true,position:'top',color:'#b8f4ec',fontFamily:NUMF,fontSize:10,formatter:function(x){return Number(x.value).toFixed(0);}},
        markPoint:{symbol:'roundRect',symbolSize:[46,18],silent:true,itemStyle:{color:'rgba(255,138,61,.92)'},
-         label:{color:'#1a0c04',fontFamily:NUMF,fontSize:10,formatter:'PEAK'},data:[{type:'max',name:'峰值'}],offset:[0,-24]}},
+         label:{color:'#1a0c04',fontFamily:NUMF,fontSize:10,formatter:'峰值'},data:[{type:'max',name:'峰值'}],offset:[0,-24]}},
       {name:'订单(单)',type:'line',yAxisIndex:1,data:d.ordersB,smooth:true,symbol:'circle',symbolSize:6,
-       lineStyle:{color:AM,width:2.2,shadowColor:'rgba(255,178,90,.6)',shadowBlur:14},
+       lineStyle:{color:AM,width:2.2},
        itemStyle:{color:AM,borderColor:'#20140a',borderWidth:1},label:{show:false}}]
   };
 });
@@ -748,9 +779,9 @@ function funnelOpt(steps, right){
                 r:{fontSize:10.5,color:'#ffc98a',fontFamily:NUMF}}},
         itemStyle:{borderWidth:0},
         data:[
-          {name:f[0].name,value:f[0].value,itemStyle:{color:grad(0,0,1,0,'rgba(95,240,226,.95)','rgba(34,211,238,.5)')}},
-          {name:f[1].name,value:f[1].value,itemStyle:{color:grad(0,0,1,0,'rgba(47,230,212,.80)','rgba(34,211,238,.42)')}},
-          {name:f[2].name,value:f[2].value,itemStyle:{color:grad(0,0,1,0,'rgba(47,230,212,.62)','rgba(34,211,238,.32)')}},
+          {name:f[0].name,value:f[0].value,itemStyle:{color:grad(0,0,1,0,'rgba(64,156,255,.95)','rgba(34,211,238,.5)')}},
+          {name:f[1].name,value:f[1].value,itemStyle:{color:grad(0,0,1,0,'rgba(10,132,255,.80)','rgba(34,211,238,.42)')}},
+          {name:f[2].name,value:f[2].value,itemStyle:{color:grad(0,0,1,0,'rgba(10,132,255,.62)','rgba(34,211,238,.32)')}},
           {name:f[3].name,value:f[3].value,itemStyle:{color:grad(0,0,1,0,'rgba(255,178,90,.80)','rgba(255,138,61,.45)')}},
           f.length>4 ? {name:f[4].name,value:f[4].value,itemStyle:{color:grad(0,0,1,0,'rgba(255,138,61,.95)','rgba(255,107,107,.55)')}} : null
         ].filter(Boolean)}]
@@ -961,7 +992,7 @@ function waterfall(items, colors, unitTxt, valueFmt){
     else { cum += it.v; base.push(cum); inc.push('-'); dec.push(Math.abs(it.v)); }
   });
   return { animationDuration:1000, grid:{left:48,right:12,top:26,bottom:44,containLabel:true},
-    tooltip: TIP({trigger:'axis', axisPointer:{type:'shadow',shadowStyle:{color:'rgba(47,230,212,.06)'}},
+    tooltip: TIP({trigger:'axis', axisPointer:{type:'shadow',shadowStyle:{color:'rgba(10,132,255,.06)'}},
       formatter:function(ps){
         var name = ps[0].name, t = '';
         ps.forEach(function(x){
@@ -990,7 +1021,7 @@ reg('chartWaterfall', function(p, d){
   var items = [
     {n:'成交额', v:d.gmvW, total:true},{n:'退货退款', v:-d.refundW},{n:'平台佣金', v:-d.comW},
     {n:'推广费', v:-d.adW},{n:'履约运费', v:-d.shipW},{n:'商品成本', v:-d.costW},{n:'净利', v:d.netW, total:true}];
-  return waterfall(items, [grad(0,0,0,1,'#5ff0e2','rgba(34,150,238,.4)'), grad(0,0,0,1,'#ff9a7a','rgba(255,107,107,.45)')],
+  return waterfall(items, [grad(0,0,0,1,'#5ff0e2','rgba(10,132,255,.4)'), grad(0,0,0,1,'#ff9a7a','rgba(255,107,107,.45)')],
     p.wu, function(v){ return f1(Math.abs(v)); });
 });
 reg('chartAttr', function(p, d){
@@ -998,7 +1029,7 @@ reg('chartAttr', function(p, d){
   p.attr.steps.forEach(function(s){ items.push({n:s.n, v:s.v}); });
   var total = p.attr.base + sum(p.attr.steps.map(function(s){return s.v;}));
   items.push({n:'本周', v:total, total:true});
-  return waterfall(items, [grad(0,0,0,1,'#5ff0e2','rgba(34,150,238,.4)'), grad(0,0,0,1,'#ff9a7a','rgba(255,107,107,.45)')],
+  return waterfall(items, [grad(0,0,0,1,'#5ff0e2','rgba(10,132,255,.4)'), grad(0,0,0,1,'#ff9a7a','rgba(255,107,107,.45)')],
     p.wu, function(v){ return f1(Math.abs(v)); });
 });
 
@@ -1012,7 +1043,7 @@ reg('chartTop10', function(p, d){
     yAxis:{type:'category',data:list.map(function(t){return t.n;}),axisLine:{show:false},axisTick:{show:false},
       axisLabel:{color:'rgba(226,242,242,.82)',fontFamily:FONT,fontSize:12,margin:10,formatter:function(v,i){return (i+1)+'. '+v;}}},
     series:[{type:'bar',barWidth:'52%',data:list.map(function(t){return t.g;}),
-      itemStyle:{color:grad(0,0,1,0,'rgba(34,150,238,.55)','rgba(95,240,226,.95)'),borderRadius:[0,6,6,0]},
+      itemStyle:{color:grad(0,0,1,0,'rgba(10,132,255,.55)','rgba(64,156,255,.95)'),borderRadius:[0,6,6,0]},
       showBackground:true,backgroundStyle:{color:'rgba(255,255,255,.05)',borderRadius:[0,6,6,0]},
       label:{show:true,position:'right',distance:8,
         formatter:function(x){ var t=list[x.dataIndex];
@@ -1043,7 +1074,7 @@ reg('chartCategory', function(p, d){
   var cat = p.cats.slice().sort(function(a,b){ return b.u-a.u; });
   return { animationDuration:1100, grid:{left:46,right:44,top:32,bottom:44},
     legend: LEG({data:['转化量(件)','曝光成交率']}),
-    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(47,230,212,.06)'}},
+    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(10,132,255,.06)'}},
       formatter:function(ps){ var c=cat[ps[0].dataIndex];
         return c.n+'<br/>转化量：'+fmtI(c.u)+' 件<br/>成交额：'+f1(c.g)+' '+p.wu+'<br/>曝光量：'+f1(c.e)+' 万 PV<br/>曝光成交率：'+f2(c.u/(c.e*10000)*1000)+'‰'; }}),
     xAxis:{type:'category',data:cat.map(function(c){return c.n;}),axisLine:{lineStyle:{color:'rgba(255,255,255,.16)'}},
@@ -1055,11 +1086,11 @@ reg('chartCategory', function(p, d){
       {type:'value',min:0,axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5,formatter:'{value}‰'},splitLine:{show:false}}],
     series:[
       {name:'转化量(件)',type:'bar',yAxisIndex:0,barWidth:'42%',data:cat.map(function(c){return c.u;}),
-       itemStyle:{color:grad(0,0,0,1,'rgba(95,240,226,.95)','rgba(34,150,238,.28)'),borderRadius:[4,4,0,0]},
+       itemStyle:{color:grad(0,0,0,1,'rgba(64,156,255,.95)','rgba(10,132,255,.28)'),borderRadius:[4,4,0,0]},
        label:{show:true,position:'top',color:'#b8f4ec',fontFamily:NUMF,fontSize:9.5,formatter:function(x){return (x.value/1000).toFixed(1)+'k';}}},
       {name:'曝光成交率',type:'line',yAxisIndex:1,smooth:true,symbol:'circle',symbolSize:6,
        data:cat.map(function(c){ return Number((c.u/(c.e*10000)*1000).toFixed(2)); }),
-       lineStyle:{color:AM,width:2.2,shadowColor:'rgba(255,178,90,.6)',shadowBlur:12},itemStyle:{color:AM},label:{show:false},
+       lineStyle:{color:AM,width:2.2},itemStyle:{color:AM},label:{show:false},
        markLine:{silent:true,symbol:'none',lineStyle:{color:'rgba(255,107,107,.55)',type:'dashed',width:1},
          label:{color:'#ffb3b3',fontFamily:NUMF,fontSize:10,position:'insideStartTop',formatter:'大盘 '+f2(d.kRate)+'‰'},
          data:[{yAxis:Number(d.kRate.toFixed(2))}]}}]
@@ -1076,7 +1107,7 @@ reg('chartRadar', function(p){
       splitArea:{areaStyle:{color:['rgba(255,255,255,.02)','rgba(255,255,255,.045)']}},
       axisLine:{lineStyle:{color:'rgba(255,255,255,.12)'}}},
     series:[{type:'radar',symbolSize:5,data:[
-      {name:'本周指数',value:p.radar.now,lineStyle:{color:CY,width:2},itemStyle:{color:CY},areaStyle:{color:'rgba(47,230,212,.20)'}},
+      {name:'本周指数',value:p.radar.now,lineStyle:{color:CY,width:2},itemStyle:{color:CY},areaStyle:{color:'rgba(10,132,255,.20)'}},
       {name:'目标值',value:p.radar.target,lineStyle:{color:AM,width:2,type:'dashed'},itemStyle:{color:AM},areaStyle:{color:'rgba(255,178,90,.12)'}}]}]};
 });
 reg('chartRadar2', function(p){
@@ -1089,7 +1120,7 @@ reg('chartRadar2', function(p){
       axisLine:{lineStyle:{color:'rgba(255,255,255,.12)'}}},
     series:[{type:'radar',symbolSize:4,data:[
       {name:'上周',value:p.radar.last,lineStyle:{color:'rgba(255,255,255,.55)',width:1.5},itemStyle:{color:'rgba(255,255,255,.6)'},areaStyle:{color:'rgba(255,255,255,.06)'}},
-      {name:'本周',value:p.radar.now,lineStyle:{color:CY,width:2},itemStyle:{color:CY},areaStyle:{color:'rgba(47,230,212,.20)'}},
+      {name:'本周',value:p.radar.now,lineStyle:{color:CY,width:2},itemStyle:{color:CY},areaStyle:{color:'rgba(10,132,255,.20)'}},
       {name:'目标值',value:p.radar.target,lineStyle:{color:AM,width:2,type:'dashed'},itemStyle:{color:AM},areaStyle:{color:'rgba(255,178,90,.10)'}}]}]};
 });
 
@@ -1116,7 +1147,7 @@ reg('chartSkuScatter', function(p, d){
     yAxis:{type:'value',name:'件单价 '+p.cur,nameTextStyle:{color:AXIS,fontFamily:FONT,fontSize:11},
       axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5},splitLine:{lineStyle:{color:SPLIT}}},
     series:[{type:'scatter',data:pts,symbolSize:function(v){ return 10 + Math.sqrt(v[2])*1.6; },
-      itemStyle:{color:grad(0,0,1,1,'rgba(95,240,226,.9)','rgba(34,150,238,.55)'),borderColor:'rgba(255,255,255,.5)',borderWidth:1,shadowColor:'rgba(47,230,212,.5)',shadowBlur:12},
+      itemStyle:{color:grad(0,0,1,1,'rgba(64,156,255,.92)','rgba(10,132,255,.55)'),borderColor:'rgba(255,255,255,.5)',borderWidth:1},
       label:{show:true,position:'right',distance:4,color:'rgba(226,242,242,.72)',fontFamily:FONT,fontSize:9.5,formatter:function(x){return x.value[3];}},
       labelLayout:{hideOverlap:true},
       markLine:{silent:true,symbol:'none',lineStyle:{color:'rgba(255,107,107,.5)',type:'dashed',width:1},
@@ -1128,7 +1159,7 @@ reg('chartCatMargin', function(p, d){
   var cat = p.cats.slice().sort(function(a,b){ return b.gpr-a.gpr; });
   return { animationDuration:1000, grid:{left:44,right:16,top:22,bottom:58,containLabel:true},
     legend: LEG({data:['毛利率','净利率']}),
-    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(47,230,212,.06)'}},
+    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(10,132,255,.06)'}},
       formatter:function(ps){ var c=cat[ps[0].dataIndex];
         return c.n+'<br/>毛利率：'+f1(c.gpr)+'%<br/>扣项合计：'+f1(d.overhead*100)+'%<br/>净利率：'+f1(c.gpr-d.overhead*100)+'%<br/>成交额：'+f1(c.g)+' '+p.wu; }}),
     xAxis:{type:'category',data:cat.map(function(c){return c.n;}),axisLine:{lineStyle:{color:'rgba(255,255,255,.16)'}},
@@ -1136,7 +1167,7 @@ reg('chartCatMargin', function(p, d){
     yAxis:{type:'value',axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10,formatter:'{value}%'},splitLine:{lineStyle:{color:SPLIT}}},
     series:[
       {name:'毛利率',type:'bar',barWidth:'40%',data:cat.map(function(c){return Number(c.gpr.toFixed(1));}),
-       itemStyle:{color:grad(0,0,0,1,'rgba(95,240,226,.95)','rgba(34,150,238,.3)'),borderRadius:[4,4,0,0]},label:{show:false}},
+       itemStyle:{color:grad(0,0,0,1,'rgba(64,156,255,.95)','rgba(10,132,255,.3)'),borderRadius:[4,4,0,0]},label:{show:false}},
       {name:'净利率',type:'bar',barWidth:'40%',data:cat.map(function(c){return Number((c.gpr-d.overhead*100).toFixed(1));}),
        itemStyle:{color:grad(0,0,0,1,'#ffb25a','rgba(255,138,61,.45)'),borderRadius:[4,4,0,0]},
        label:{show:true,position:'top',color:'#ffd9b3',fontFamily:NUMF,fontSize:9,formatter:function(x){return f1(x.value);}}}]};
@@ -1145,7 +1176,7 @@ reg('chartNewRhythm', function(p, d){
   var wk = p.weeks.n.map(function(_,i){ return 'W'+(i+1); });
   return { animationDuration:1100, grid:{left:48,right:50,top:30,bottom:44},
     legend: LEG({data:['上新款数','新品GMV占比']}),
-    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(47,230,212,.06)'}},
+    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(10,132,255,.06)'}},
       formatter:function(ps){ var i=ps[0].dataIndex;
         return wk[i]+'<br/>上新款数：'+p.weeks.n[i]+' 款<br/>新品成交额占比：'+f1(p.weeks.s[i])+'%<br/>折合成交额：'+p.cur+f1(p.weeks.s[i]/100*d.gmv)+' 元'; }}),
     xAxis:{type:'category',data:wk,axisLine:{lineStyle:{color:'rgba(255,255,255,.16)'}},axisTick:{show:false},
@@ -1155,10 +1186,10 @@ reg('chartNewRhythm', function(p, d){
       {type:'value',name:'占比 %',nameTextStyle:{color:AXIS,fontFamily:FONT,fontSize:10.5},axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5},splitLine:{show:false}}],
     series:[
       {name:'上新款数',type:'bar',yAxisIndex:0,barWidth:'44%',data:p.weeks.n,
-       itemStyle:{color:grad(0,0,0,1,'rgba(95,240,226,.95)','rgba(34,150,238,.28)'),borderRadius:[4,4,0,0]},
+       itemStyle:{color:grad(0,0,0,1,'rgba(64,156,255,.95)','rgba(10,132,255,.28)'),borderRadius:[4,4,0,0]},
        label:{show:true,position:'top',color:'#b8f4ec',fontFamily:NUMF,fontSize:10}},
       {name:'新品GMV占比',type:'line',yAxisIndex:1,data:p.weeks.s,smooth:true,symbol:'circle',symbolSize:6,
-       lineStyle:{color:AM,width:2.2,shadowColor:'rgba(255,178,90,.6)',shadowBlur:12},itemStyle:{color:AM},label:{show:false}}]};
+       lineStyle:{color:AM,width:2.2},itemStyle:{color:AM},label:{show:false}}]};
 });
 reg('chartSlowStock', function(p, d){
   var s = p.slow, tot = sum(s.map(function(x){return x.v;}));
@@ -1180,7 +1211,7 @@ reg('chartChCvr', function(p, d){
   var ch = p.ch, avg = d.orders/d.visitors*100;
   return { animationDuration:1100, grid:{left:48,right:52,top:32,bottom:56,containLabel:true},
     legend: LEG({data:['支付转化率','曝光量(万PV)']}),
-    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(47,230,212,.06)'}},
+    tooltip: TIP({trigger:'axis',axisPointer:{type:'shadow',shadowStyle:{color:'rgba(10,132,255,.06)'}},
       formatter:function(ps){ var c=ch[ps[0].dataIndex];
         return c.n+'<br/>支付转化率：'+f2(c.cvr)+'%<br/>曝光量：'+f2(c.e)+' 万 PV<br/>相对大盘：'+f2(c.cvr/avg)+'×'; }}),
     xAxis:{type:'category',data:ch.map(function(c){return c.n;}),axisLine:{lineStyle:{color:'rgba(255,255,255,.16)'}},
@@ -1190,13 +1221,13 @@ reg('chartChCvr', function(p, d){
       {type:'value',axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5},splitLine:{show:false}}],
     series:[
       {name:'支付转化率',type:'bar',yAxisIndex:0,barWidth:'42%',data:ch.map(function(c){return c.cvr;}),
-       itemStyle:{color:grad(0,0,0,1,'rgba(95,240,226,.95)','rgba(34,150,238,.3)'),borderRadius:[4,4,0,0]},
+       itemStyle:{color:grad(0,0,0,1,'rgba(64,156,255,.95)','rgba(10,132,255,.3)'),borderRadius:[4,4,0,0]},
        label:{show:true,position:'top',color:'#b8f4ec',fontFamily:NUMF,fontSize:10,formatter:function(x){return f2(x.value)+'%';}},
        markLine:{silent:true,symbol:'none',lineStyle:{color:'rgba(255,107,107,.55)',type:'dashed',width:1},
          label:{color:'#ffb3b3',fontFamily:NUMF,fontSize:10,position:'insideStartTop',formatter:'大盘 '+f2(avg)+'%'},
          data:[{yAxis:Number(avg.toFixed(2))}]}},
       {name:'曝光量(万PV)',type:'line',yAxisIndex:1,data:ch.map(function(c){return c.e;}),smooth:true,symbol:'circle',symbolSize:5,
-       lineStyle:{color:AM,width:2,shadowColor:'rgba(255,178,90,.5)',shadowBlur:12},itemStyle:{color:AM},label:{show:false}}]};
+       lineStyle:{color:AM,width:2},itemStyle:{color:AM},label:{show:false}}]};
 });
 reg('chartCvrTrend', function(p, d){
   var days = [], now = new Date();
@@ -1210,13 +1241,13 @@ reg('chartCvrTrend', function(p, d){
       axisTick:{show:false},axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10,interval:1}},
     yAxis:{type:'value',scale:true,axisLabel:{color:AXIS,fontFamily:NUMF,fontSize:10.5,formatter:'{value}%'},splitLine:{lineStyle:{color:SPLIT}}},
     series:[{type:'line',data:p.cvr14,smooth:true,symbol:'circle',symbolSize:6,
-      lineStyle:{color:CY,width:2.4,shadowColor:'rgba(47,230,212,.65)',shadowBlur:16},itemStyle:{color:CY},
-      areaStyle:{opacity:.24,color:grad(0,0,0,1,'rgba(47,230,212,.6)','rgba(47,230,212,0)')},
+      lineStyle:{color:CY,width:2.4},itemStyle:{color:CY},
+      areaStyle:{opacity:.24,color:grad(0,0,0,1,'rgba(10,132,255,.6)','rgba(10,132,255,0)')},
       label:{show:false},
       markLine:{silent:true,symbol:'none',lineStyle:{color:'rgba(255,178,90,.6)',type:'dashed',width:1},
         label:{color:'#ffd3a3',fontFamily:NUMF,fontSize:10,position:'insideEndTop',formatter:'均值 '+f2(avg)+'%'},
         data:[{yAxis:Number(avg.toFixed(2))}]},
-      markPoint:{symbol:'roundRect',symbolSize:[40,17],silent:true,itemStyle:{color:'rgba(47,230,212,.9)'},
+      markPoint:{symbol:'roundRect',symbolSize:[40,17],silent:true,itemStyle:{color:'rgba(10,132,255,.9)'},
         label:{color:'#03231f',fontFamily:NUMF,fontSize:9.5,formatter:function(x){return f2(x.value)+'%';}},
         data:[{type:'max',name:'最高'}]}}]};
 });
@@ -1253,10 +1284,10 @@ reg('chartHeat', function(p, d){
       axisTick:{show:false},axisLabel:{color:AXIS,fontFamily:FONT,fontSize:11}},
     visualMap:{min:0,max:Number(maxV.toFixed(2)),calculable:true,orient:'horizontal',left:'center',bottom:0,
       itemWidth:12,itemHeight:70,textStyle:{color:AXIS,fontFamily:NUMF,fontSize:10},
-      inRange:{color:['rgba(47,230,212,.06)','rgba(47,230,212,.35)','#2fe6d4','#ffb25a','#ff6b6b']}},
+      inRange:{color:['rgba(10,132,255,.06)','rgba(10,132,255,.35)','#2fe6d4','#ffb25a','#ff6b6b']}},
     series:[{type:'heatmap',data:data,label:{show:false},
       itemStyle:{borderColor:'rgba(6,12,16,.6)',borderWidth:1,borderRadius:2},
-      emphasis:{itemStyle:{shadowBlur:12,shadowColor:'rgba(47,230,212,.6)'}}}]};
+      emphasis:{itemStyle:{shadowBlur:12,shadowColor:'rgba(10,132,255,.6)'}}}]};
 });
 
 /* ══════════ 优化页：投入×收益矩阵 ══════════ */
@@ -1275,7 +1306,7 @@ reg('chartBets', function(p, d){
       return { name:pr.n, type:'scatter',
         data: p.bets.filter(function(b){ return b.p===pr.n.replace('P','')-0 || (b.p+'' ) === (pr.n.slice(1)); }).map(function(b){ return [b.cost,b.g,b.n]; }),
         symbolSize:function(v){ return 12 + Math.sqrt(v[1])*2.2; },
-        itemStyle:{color:pr.color,opacity:.85,borderColor:'rgba(255,255,255,.45)',borderWidth:1,shadowBlur:12,shadowColor:'rgba(0,0,0,.5)'},
+        itemStyle:{color:pr.color,opacity:.85,borderColor:'rgba(255,255,255,.45)',borderWidth:1},
         label:{show:true,position:'top',distance:3,color:'rgba(226,242,242,.72)',fontFamily:FONT,fontSize:9.5,formatter:function(x){return x.value[2];}},
         labelLayout:{hideOverlap:true} };
     })};
@@ -1357,10 +1388,17 @@ function tick(){
   txt('lag', (1.0 + Math.random()*0.5).toFixed(1));
 }
 var stage = document.getElementById('stage');
-function fitStage(){ var k = Math.min(window.innerWidth/1920, window.innerHeight/1080); window.__SC__ = k; stage.style.transform = 'scale(' + k + ')'; }
+function fitStage(){ var k = Math.min(window.innerWidth/1920, window.innerHeight/1080); window.__SC__ = k; stage.style.zoom = k; }
 window.addEventListener('resize', function(){
-  fitStage(); Object.keys(CHARTS).forEach(function(k){ CHARTS[k].resize(); });
-  if(window.CVFunnel) window.CVFunnel.resize();
+  // 整屏是按 1920×1080 固定舞台做 transform 缩放的，窗口变大变小只要重算一次
+  // scale 就够了。以前这里顺手把 26 张 ECharts 全 resize 一遍——启动那一下
+  // 从 800×600 变全屏，等于把所有图表同步重排一次，主线程白堵 1.3 秒以上，
+  // 表现就是"窗口出来了，里面空白一秒多才显出内容"。
+  clearTimeout(window.__rsT);
+  window.__rsT = setTimeout(function(){
+    fitStage();
+    if(window.CVFunnel) window.CVFunnel.resize();
+  }, 120);
 });
 var INIT_PAGE = 'overview';
 tick(); setInterval(tick, 1000); fitStage();
@@ -1410,13 +1448,13 @@ setInterval(function(){
 .modgrp .mb{font-family:var(--sans);font-size:11px;color:var(--tx2);letter-spacing:.2px;
   padding:4px 8px;border-radius:999px;border:1px solid transparent;background:transparent;
   cursor:pointer;white-space:nowrap;transition:color .18s ease,background .18s ease}
-.modgrp .mb:hover{color:#eafeff;background:rgba(47,230,212,.13)}
+.modgrp .mb:hover{color:#eafeff;background:rgba(10,132,255,.13)}
 .modgrp .mb.cur{color:#04191c;font-weight:700;background:linear-gradient(180deg,#8ef7e8,#2fe6d4)}
 .setbtn2{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;
   justify-content:center;border:1px solid var(--line);background:rgba(255,255,255,.05);
   color:var(--tx2);font-size:14px;cursor:pointer;
   transition:transform .45s cubic-bezier(.22,.61,.21,1),color .18s,background .18s}
-.setbtn2:hover{color:#eafeff;background:rgba(47,230,212,.16);transform:rotate(60deg)}
+.setbtn2:hover{color:#eafeff;background:rgba(10,132,255,.16);transform:rotate(60deg)}
 </style>
 <script>
 /* ══ 小莹软件桥接层（新增代码，不改动大屏原有逻辑） ══
@@ -1442,6 +1480,15 @@ setInterval(function(){
   var st = document.getElementById('btnSettings');
   if(st) st.addEventListener('click', function(){ send('open:settings'); });
   send('hb'); setInterval(function(){ send('hb'); }, 1000);
+  // 首帧回报：rAF 回调真正被合成器调度，才说明这一帧已经上屏。
+  // 宿主开机全程 alpha 0 等这个信号，收到就一次性把窗口露出来——既不会闪白，
+  // 也不会先给用户看一段"窗口出来了里面空的"。1.5 秒兜底，绝不让窗口一直藏着。
+  (function(){
+    var sent = 0;
+    function done(){ if(!sent){ sent = 1; send('boot:painted'); } }
+    requestAnimationFrame(function(){ requestAnimationFrame(done); });
+    setTimeout(done, 2500);
+  })();
   window.addEventListener('error', function(e){
     var f = String(e.filename||'').split('/').pop();
     send('err:'+(e.message||'')+' @'+f+':'+(e.lineno||0));
@@ -1482,6 +1529,7 @@ setInterval(function(){
 })();
 </script>
 
+<script src="../js/apple-motion.js" defer></script>
 </body>
 </html>
 
