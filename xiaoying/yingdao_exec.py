@@ -895,8 +895,19 @@ def _pdf_pages_images(ctx, a, b):
         return _err("PDF 转图片需要 PyMuPDF（fitz），当前环境未安装")
 
 # ---------------------------------------------------------------- 系统 / 进程
+# 命令执行兜底黑名单：不可逆/提权/破坏类命令，即使流程确认被绕过也直接拒绝。
+_DOS_BLOCK_PATTERNS = (
+    "format ", "rmdir ", "rd /s", "del /f", "del /s", "rm -rf", "mkfs",
+    "diskpart", "shutdown", "reg delete", "sc delete", "net user", "takeown",
+    "icacls", "cipher ", "vssadmin", "bcdedit", "wmic process call",
+)
+
+
 def _sys_dos(ctx, a, b):
     cmd = str(_need(a, "dos_command", "command"))
+    low = cmd.lower()
+    if any(p in low for p in _DOS_BLOCK_PATTERNS):
+        return Result(False, "命令包含不可逆/提权/破坏操作，已被安全策略拦截：" + cmd)
     cwd = str(_path(a.get("working_folder") or ROOT))
     p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=60,

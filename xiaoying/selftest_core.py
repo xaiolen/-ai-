@@ -139,6 +139,24 @@ def test_profit_fields() -> None:
     print("[ok] 利润页字段裁剪与数值解析")
 
 
+def test_selection_parse() -> None:
+    from . import selection_data as d
+    # 数值解析：千/万/亿、千分位、占位符
+    assert d.num("1.2万") == 12000.0
+    assert d.num("3,456") == 3456.0
+    assert d.num("--") == 0.0
+    assert d.num(None) == 0.0
+    # 缺失/占位必须留空，不补 0（避免缺数据被当成真实 0 销量/价格）
+    assert d._num_or_blank("--") is None
+    assert d._num_or_blank("-") is None
+    assert d._num_or_blank(None) is None
+    assert d._num_or_blank("8.6万") == 86000.0
+    assert d._num_or_blank(12.5) == 12.5
+    assert d.pct("23.4%") == 23.4
+    assert d.money("$1,200") == 1200.0
+    print("[ok] 选品数值解析：占位留空、千/万/亿与千分位口径")
+
+
 def test_yingdao_lib() -> None:
     from . import yingdao_lib
     rows = yingdao_lib.load_blocks()
@@ -825,6 +843,7 @@ def test_selection_adaptive() -> None:
 def main() -> int:
     tests = [test_clock_regex, test_runstore, test_instance_lock, test_proc_util,
              test_config_profile, test_validate_schema, test_risky_step, test_profit_fields,
+             test_selection_parse,
              test_yingdao_lib, test_yingdao_exec, test_memory_store, test_observation,
              test_task_state, test_model_router, test_agent_review,
              test_agent_eval, test_subgoal_split, test_trail_compaction,

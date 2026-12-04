@@ -18,6 +18,28 @@ from typing import Any, Dict, Iterable, List, Optional
 from .config import ROOT
 from . import markets, selection_calibration
 
+# 高频数值/文本正则预编译：选品行逐条解析时避免每行重复 re.compile。
+_RE_NUM = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+_RE_DIGIT = re.compile(r"[0-9]")
+_RE_CJK = re.compile(r"[一-龥]")
+_RE_SPACES = re.compile(r"\s+")
+_RE_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}.*")
+RE_PCT = re.compile(r"([0-9]+(?:\.[0-9]+)?)")
+_RE_SHOP_SCORE = re.compile(r"\s*[0-9]\.[0-9]\s*分$")
+_RE_LAUNCH_DATE = re.compile(r"首次上架[：:]\s*([0-9]{4}/[0-9]{2}/[0-9]{2})")
+_RE_PRICE = re.compile(r"(?:RM|Rp|\$|฿|₫|€|£|¥)\s*[0-9][0-9.,]*(?:\s*-\s*(?:RM|Rp|\$|฿|₫|€|£|¥)?\s*[0-9][0-9.,]*)?")
+_RE_LAUNCH_ISO = re.compile(r"上架时间[：:]\s*([0-9]{4}-[0-9]{2}-[0-9]{2})")
+_RE_URL_ID = re.compile(r"/(?:detail|product)/([0-9A-Za-z_-]{6,})")
+_RE_TEXT_ID = re.compile(r"(?:商品ID|product_id)[：:\s]*([0-9]{8,})")
+_RE_NUM_TOKEN = re.compile(r"[0-9][0-9,]*(?:\.[0-9]+)?")
+_RE_RATING = re.compile(r"[0-9]\.[0-9]")
+_RE_SKU_PATS = [re.compile(p, re.I) for p in (
+    r"SKU(?:数量|数)?[：:\s]*([0-9]+)",
+    r"([0-9]+)\s*个\s*(?:SKU|规格)",
+)]
+_RE_YEN = re.compile(r"[¥￥]")
+_RE_YEN_NUM = re.compile(r"[¥￥]\s*[0-9]")
+
 RUNTIME = ROOT / "runtime"
 OUTPUT_DIR = RUNTIME / "selection"
 IMAGE_DIR = OUTPUT_DIR / "images"
@@ -303,7 +325,7 @@ def _cm_exact(text: str) -> str:
     if not t:
         return ""
     for tok in reversed(t.split()):
-        if re.fullmatch(r"[0-9][0-9,]*(?:\.[0-9]+)?", tok):
+        if _RE_NUM_TOKEN.fullmatch(tok):
             return tok
     return t
 
@@ -322,7 +344,7 @@ def _cm_after(lines: List[str], label: str, span: int = 3) -> str:
 def _cm_num_after(lines: List[str], label: str, span: int = 4) -> str:
     """标签后取数值行；区间(10w+)与精确值(68,505)分行时，取末尾精确值。"""
     def _is_num(v: str) -> bool:
-        return bool(re.search(r"[0-9]", v)) and not re.search(r"[一-龥]", v)
+        return bool(_RE_DIGIT.search(v)) and not _RE_CJK.search(v)
     for i, ln in enumerate(lines):
         if ln == label:
             vals = []
@@ -334,7 +356,7 @@ def _cm_num_after(lines: List[str], label: str, span: int = 4) -> str:
                     break
             for v in reversed(vals):
                 t = _cm_exact(v)
-                if re.search(r"[0-9]", t):
+                if _RE_DIGIT.search(t):
                     return t
     return ""
 
@@ -352,15 +374,37 @@ def num(value: Any) -> float:
         mult = 1e4
     elif "千" in text:
         mult = 1e3
-    m = re.search(r"-?[0-9]+(?:\.[0-9]+)?", text)
+    m = _RE_NUM.search(text)
     try:
         return float(m.group(0)) * mult if m else 0.0
     except Exception:
         return 0.0
 
 
+def _num_or_blank(value: Any) -> Any:
+    """缺失/占位时留空（None），不补 0；展示层把空当“—”，避免把缺数据误当真实 0 销量/价格。"""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value or "").replace(",", "").replace("\u00a0", "").strip()
+    if not text or text in ("--", "-", "—"):
+        return None
+    m = _RE_NUM.search(text)
+    if not m:
+        return None
+    mult = 1.0
+    if "亿" in text:
+        mult = 1e8
+    elif "万" in text:
+        mult = 1e4
+    elif "千" in text:
+        mult = 1e3
+    return float(m.group(0)) * mult
+
+
 def pct(value: Any) -> float:
-    m = re.search(r"([0-9]+(?:\.[0-9]+)?)", str(value or "").replace("，", ","))
+    m = RE_PCT.search(str(value or "").replace("，", ","))
     return float(m.group(1)) if m else 0.0
 
 
@@ -406,7 +450,7 @@ def value_before(lines: List[str], label: str, window: int = 4) -> str:
                 v = lines[j].strip()
                 if not v or v in ("：", ":"):
                     continue
-                if re.search(r"[0-9]", v) and not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}.*", v):
+                if _RE_DIGIT.search(v) and not _RE_DATE.fullmatch(v):
                     return v
     return ""
 
@@ -415,16 +459,16 @@ def metric(lines: List[str], label: str, window: int = 4) -> str:
     """兼容两种版式：标签在上取值，或数值在上、标签在下。"""
     before = value_before(lines, label, window)
     after = value_after(lines, label, window)
-    if before and re.search(r"[0-9]", before):
+    if before and _RE_DIGIT.search(before):
         return before
-    if after and re.search(r"[0-9]", after):
+    if after and _RE_DIGIT.search(after):
         return after
     return before or after
 
 
 def parse_ad_text(text: str) -> Dict[str, Any]:
     """解析投流分析页签；页面没有的字段一律留空，不用 0 冒充。"""
-    lines = [re.sub(r"\s+", " ", x).strip() for x in str(text or "").splitlines()]
+    lines = [_RE_SPACES.sub(" ", x).strip() for x in str(text or "").splitlines()]
     lines = [x for x in lines if x]
     return {
         "广告消耗": metric(lines, "广告消耗", 4) or metric(lines, "投放消耗", 4)
@@ -440,7 +484,7 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
                       url: str = "", rank: int = 0, rank_type: str = "",
                       country: str = "") -> Dict[str, Any]:
     """把商品详情页正文解析成标准商品字典。"""
-    lines = [re.sub(r"\s+", " ", x).strip() for x in str(text or "").splitlines()]
+    lines = [_RE_SPACES.sub(" ", x).strip() for x in str(text or "").splitlines()]
     lines = [x for x in lines if x]
     full = "\n".join(lines)
     lines_all = full.splitlines()
@@ -464,7 +508,7 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
     title = title or value_after(lines_all, "商品详情", 2) or "未命名商品"
     price = value_after(lines_all, "价格", 2).replace("：", "")
     if not price:
-        m = re.search(r"(?:RM|Rp|\$|฿|₫|€|£|¥)\s*[0-9][0-9.,]*(?:\s*-\s*(?:RM|Rp|\$|฿|₫|€|£|¥)?\s*[0-9][0-9.,]*)?", full)
+        m = _RE_PRICE.search(full)
         price = m.group(0) if m else ""
     currency = "MYR" if "RM" in price else ("USD" if "$" in price else "")
     if platform == "zhenghe":
@@ -486,14 +530,14 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
     commission = value_after(lines_all, "佣金率", 3) or value_after(lines_all, "佣金比例", 3)
     launch = value_after(lines_all, "预估上架日期", 3)
     if not launch:
-        m = re.search(r"上架时间[：:]\s*([0-9]{4}-[0-9]{2}-[0-9]{2})", full)
+        m = _RE_LAUNCH_ISO.search(full)
         launch = m.group(1) if m else ""
 
     rating = ""
     for i, line in enumerate(lines_all[:80]):
         if line == "商品详情":
             continue
-        if re.fullmatch(r"[0-9]\.[0-9]", line):
+        if _RE_RATING.fullmatch(line):
             rating = line
             break
     reviews = value_after(lines_all, "评论数", 2)
@@ -503,9 +547,8 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
                   or metric(lines_all, "热度指数", 4)
                   or metric(lines_all, "人气值", 4))
     sku_count = ""
-    for pat in (r"SKU(?:数量|数)?[：:\s]*([0-9]+)",
-                r"([0-9]+)\s*个\s*(?:SKU|规格)"):
-        m = re.search(pat, full, re.I)
+    for pat in _RE_SKU_PATS:
+        m = pat.search(full)
         if m:
             sku_count = m.group(1)
             break
@@ -565,8 +608,8 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
         videos = metric(lines_all, "关联视频数", 3) or videos
         shop_raw = value_after(lines_all, "小店", 3)
         if shop_raw:
-            shop = re.sub(r"\s*[0-9]\.[0-9]\s*分$", "", shop_raw).strip()
-        m_launch = re.search(r"首次上架[：:]\s*([0-9]{4}/[0-9]{2}/[0-9]{2})", full)
+            shop = _RE_SHOP_SCORE.sub("", shop_raw).strip()
+        m_launch = _RE_LAUNCH_DATE.search(full)
         if m_launch:
             launch = m_launch.group(1).replace("/", "-")
 
@@ -583,9 +626,9 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
             for j in range(si + 1, min(si + 3, len(lines_all))):
                 v = lines_all[j].strip()
                 if v and v not in ("-",):
-                    shop = re.sub(r"\s*[0-9]\.[0-9]\s*分$", "", v).strip()
+                    shop = _RE_SHOP_SCORE.sub("", v).strip()
                     break
-        m_launch = re.search(r"首次上架[：:]\s*([0-9]{4}/[0-9]{2}/[0-9]{2})", full)
+        m_launch = _RE_LAUNCH_DATE.search(full)
         if m_launch:
             launch = m_launch.group(1).replace("/", "-")
         nav = {"助理", "首页", "达人", "商品", "直播", "视频", "小店", "品牌",
@@ -669,9 +712,9 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
         "运费": shipping,
         "物流类型": logistics,
         "库存": stock,
-        "总销量": int(num(total_sales)),
-        "总销售额": round(num(total_revenue), 2),
-        "总GMV": round(num(total_gmv), 2),
+        "总销量": int(_num_or_blank(total_sales) or 0),
+        "总销售额": round(_num_or_blank(total_revenue) or 0.0, 2),
+        "总GMV": round(_num_or_blank(total_gmv) or 0.0, 2),
         "近7天销量": int(num(sales7)) if sales7 else 0,
         "近7天销售额": round(num(gmv7), 2) if gmv7 else 0.0,
         "佣金比例": pct(commission),
@@ -711,10 +754,10 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
 
 
 def _product_id(url: str, text: str) -> str:
-    m = re.search(r"/(?:detail|product)/([0-9A-Za-z_-]{6,})", url)
+    m = _RE_URL_ID.search(url)
     if m:
         return m.group(1)
-    m = re.search(r"(?:商品ID|product_id)[：:\s]*([0-9]{8,})", text)
+    m = _RE_TEXT_ID.search(text)
     return m.group(1) if m else ""
 
 
@@ -728,7 +771,7 @@ def list_row(headers: List[str], cells: List[str], platform: str = "fastmoss",
     hmap: Dict[str, str] = {}
     for i, h in enumerate(headers):
         if i < len(cells):
-            hmap[re.sub(r"\s+", "", str(h))] = str(cells[i] or "").strip()
+            hmap[_RE_SPACES.sub("", str(h))] = str(cells[i] or "").strip()
     # 表头别名化：原始表头（日销量/浏览量/公开佣金等）映射到标准字段，兜底取值。
     # 自适应别名优先，内置别名兜底；同一表头自适应学到的映射覆盖内置。
     extra = extra_aliases or {}
@@ -738,7 +781,7 @@ def list_row(headers: List[str], cells: List[str], platform: str = "fastmoss",
                   or _FIELD_ALIASES.get(k) or _FIELD_ALIASES.get(k.lower().replace(" ", "")))
         if mapped:
             hmap_a.setdefault(mapped, v)
-    lines = lambda text: [re.sub(r"\s+", " ", x).strip() for x in str(text or "").splitlines() if x.strip()]
+    lines = lambda text: [_RE_SPACES.sub(" ", x).strip() for x in str(text or "").splitlines() if x.strip()]
 
     raw: Dict[str, Any] = {
         "排名": rank,
@@ -772,9 +815,9 @@ def list_row(headers: List[str], cells: List[str], platform: str = "fastmoss",
         price_text = ""
         shop = ""
         for ln in prod[1:]:
-            if not price_text and re.search(r"[¥￥]\s*[0-9]", ln):
+            if not price_text and _RE_YEN_NUM.search(ln):
                 price_text = ln
-            if not shop and ("店" in ln or "旗舰" in ln) and len(ln) < 24 and not re.search(r"[¥￥]", ln):
+            if not shop and ("店" in ln or "旗舰" in ln) and len(ln) < 24 and not _RE_YEN.search(ln):
                 shop = ln
         price_text = price_text or hmap_a.get("售价下限", "") or hmap.get("售价", "") or hmap.get("价格", "")
         shop = shop or hmap_a.get("店铺", "")

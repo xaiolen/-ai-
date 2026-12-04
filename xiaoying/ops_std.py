@@ -75,7 +75,8 @@ def run_open_url(ctx: Ctx, p: Dict[str, Any]) -> Result:
                 "edge": "msedge",
                 "chrome": "chrome",
             }.get(browser)
-            subprocess.Popen(f'start "" {exe} "{url}"', shell=True)
+            # 不用 shell=True：以列表参数启动，避免 url/exe 被拼进命令行造成注入。
+            subprocess.Popen(["cmd", "/c", "start", "", exe, url])
         else:
             import webbrowser
 

@@ -454,6 +454,14 @@ def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
                 app_log.record("error", "config.load", e, f"配置读取失败 {p}")
             except Exception:
                 pass
+            # 坏配置先归档到 runtime，避免覆盖好配置；需要时可从备份回滚。
+            try:
+                bak_dir = RUNTIME_DIR / "config-backup"
+                bak_dir.mkdir(parents=True, exist_ok=True)
+                import shutil, time as _t
+                shutil.copy2(p, bak_dir / f"config.bad-{int(_t.time())}.json")
+            except Exception:
+                pass
             cfg["_secrets"] = {"migrated": 0, "state": "error", "error": str(e)}
     cfg["_path"] = str(p)
     # v3.10.3：旧配置里的 D 盘共享目录迁移到安装目录，换电脑不再依赖 D 盘。

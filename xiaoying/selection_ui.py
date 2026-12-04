@@ -86,9 +86,25 @@ class TechHeader(tk.Canvas):
         self._subtitle = subtitle
         self._flow = CosmicFlow(self, top="#05020F", bottom="#211044",
                                 stars=34, glows=2, tag="header_flow", fps=20)
-        self.bind("<Configure>", lambda _e: self._draw())
+        self._redraw_job = None
+        self._last_size = (0, 0)
+        # 尺寸拖动过程中不整页重绘：节流 120ms，稳定后只画一次，避免卡顿/白屏。
+        self.bind("<Configure>", self._on_configure)
+
+    def _on_configure(self, _event: Any) -> None:
+        w, h = self.winfo_width(), self.winfo_height()
+        if (w, h) == self._last_size:
+            return
+        self._last_size = (w, h)
+        if self._redraw_job is not None:
+            try:
+                self.after_cancel(self._redraw_job)
+            except Exception:
+                pass
+        self._redraw_job = self.after(120, self._draw)
 
     def _draw(self) -> None:
+        self._redraw_job = None
         self.delete("header_ui")
         w = max(self.winfo_width(), 800)
         h = max(self.winfo_height(), 1)
@@ -282,18 +298,18 @@ def _chip(master: tk.Misc, text: str, command, selected: bool = False,
 def _library_metrics() -> Dict[str, int]:
     """工作台 KPI 只读本地商品库，取不到就返回 0，不编造数字。"""
     total = today = review = abnormal = 0
+    today_key = time.strftime("%Y-%m-%d")
     try:
-        rows = (selection_store.latest_rows("fastmoss")
-                + selection_store.latest_rows("zhenghe")
-                + selection_store.latest_rows("feigua"))
+        # 总数 / 今日新增走 SQL 聚合，不全量反序列化；审查/异常再轻量过滤。
+        counts = selection_store.library_counts(today_key)
+        total = counts["total"]
+        today = counts["today"]
+        rows = selection_store.latest_rows("fastmoss") \
+            + selection_store.latest_rows("zhenghe") \
+            + selection_store.latest_rows("feigua")
     except Exception:
         rows = []
-    today_key = time.strftime("%Y-%m-%d")
     for row in rows:
-        total += 1
-        seen = str(row.get("首次采集时间") or "")
-        if today_key in seen:
-            today += 1
         risk = str(row.get("风险提示") or "")
         trust = str(row.get("数据可信度") or "")
         missing = str(row.get("缺失字段") or "").strip()
@@ -371,6 +387,7 @@ class Workbench(tk.Toplevel):
         self.mode_var = tk.StringVar(value="web")
         self.collect_ads_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value="就绪")
+        self.scope_var = tk.StringVar(value="")
         self.unified_var = tk.StringVar(value="FastMoss · 仅网页")
         self.auth_var = tk.StringVar(value="登录：检测中")
         self._login_flowing = False
@@ -420,6 +437,7 @@ class Workbench(tk.Toplevel):
         self._tree_last_see = 0.0
         self._tree_last_status = 0.0
         self._auth_probing = False
+        self._batch_busy = False
         self._thumb_generation = 0
         self._thumb_pool = None
         self._log_see_job = None
@@ -1951,7 +1969,11 @@ class Workbench(tk.Toplevel):
             return
         # 窗口切到后台（焦点不在小莹上）时把动效帧降到 1/3，省电也不影响观感
         try:
-            self._dash_focused = bool(self.focus_displayof())
+            foc = self.focus_displayof()
+            self._dash_focused = bool(foc) and self.home.winfo_ismapped()
+            # 最小化（iconic）时焦点句柄为空，按后台处理，不跑动效帧
+            if self.home.winfo_toplevel().state() == "iconic":
+                self._dash_focused = False
         except Exception:
             self._dash_focused = True
         # 动画相位按"真实时间"推进，而不是"按帧数"推进。
@@ -3228,6 +3250,8 @@ class Workbench(tk.Toplevel):
         xs = ttk.Scrollbar(wrap, orient="horizontal", command=self.products_tree.xview)
         self.products_tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
         self.products_tree.grid(row=0, column=0, sticky="nsew")
+        self.products_empty = tk.Label(
+            wrap, text="", bg=C["panel"], fg=C["sub"], font=_font(10), justify="center")
         ys.grid(row=0, column=1, sticky="ns")
         xs.grid(row=1, column=0, sticky="ew")
         self.products_tree.bind("<Button-1>", self._on_products_click)
@@ -3266,10 +3290,11 @@ class Workbench(tk.Toplevel):
             rows: List[Dict[str, Any]] = []
             fp = None
             try:
+                all_rows: List[Dict[str, Any]] = []
                 for p in platforms:
                     for r in selection_store.latest_rows(p, limit=0):
                         r["_platform_key"] = p
-                        rows.append(r)
+                        all_rows.append(r)
 
                 def _keep(r: Dict[str, Any]) -> bool:
                     if sel_key != "全部" and r.get("_platform_key") != sel_key:
@@ -3281,10 +3306,10 @@ class Workbench(tk.Toplevel):
                             return False
                     return True
 
-                rows = [r for r in rows if _keep(r)]
+                rows = [r for r in all_rows if _keep(r)]
                 rows.sort(key=lambda r: str(r.get("最近采集时间") or r.get("采集时间") or ""),
                           reverse=True)
-                fp = (sel_key, kw, len(rows),
+                fp = (sel_key, kw, len(rows), len(all_rows),
                       max((str(r.get("最近采集时间") or r.get("采集时间") or "") for r in rows), default=""),
                       tuple(sum(1 for r in rows if r.get("_platform_key") == p) for p in platforms))
             except Exception as exc:
@@ -3318,12 +3343,35 @@ class Workbench(tk.Toplevel):
             if self.product_all_var.get():
                 self.product_all_var.set(False)
             self._drain_prod_rows(rows, gen, 0)
+            self._update_products_empty(rows, fp)
         except Exception as exc:
             app_log.error("商品库加载", exc)
             try:
                 self.product_count_var.set(f"加载失败：{exc}")
             except Exception:
                 pass
+
+    def _update_products_empty(self, rows: List[Dict[str, Any]], fp) -> None:
+        """商品库空态：区分“库里还没数据”与“筛选/搜索无匹配”。"""
+        lbl = getattr(self, "products_empty", None)
+        if lbl is None:
+            return
+        try:
+            kw = self.product_keyword_var.get().strip()
+            sel = self.product_platform_var.get()
+            filtering = bool(kw) or sel != "全部"
+            if rows:
+                lbl.place_forget()
+                return
+            # fp 第 3 项筛选后条数、第 4 项库内总数；无 fp（加载失败）按无匹配兜底
+            total = fp[3] if fp else 0
+            if total == 0 and not filtering:
+                lbl.configure(text="商品库还是空的\n去「开始选品」跑一轮采集，结果会自动入库")
+            else:
+                lbl.configure(text="没有匹配的商品\n换个关键字，或切换平台 / 清空搜索")
+            lbl.place(relx=0.5, rely=0.5, anchor="center")
+        except Exception:
+            pass
 
     def _drain_prod_rows(self, rows: List[Dict[str, Any]], gen: int,
                           start: int, batch: int = 60) -> None:
@@ -3353,7 +3401,7 @@ class Workbench(tk.Toplevel):
                 str(r.get("排名") or "") or "—",
                 self._fit_text(r.get("标题"), self._prod_widths["title"] - 12, self._prod_font),
                 self._fit_text(link_text, self._prod_widths["link"] - 12, self._prod_font),
-                "1688主页" if has_img else "无图",
+                "以图搜款" if has_img else "无图",
                 self._fit_text(r.get("类目"), self._prod_widths["category"] - 12, self._prod_font),
                 price_text, ship_text, commission,
                 self._fmt(r.get("总销量")) or "—",
@@ -3383,6 +3431,7 @@ class Workbench(tk.Toplevel):
             self._prod_drain_job = self.after(
                 0, lambda: self._drain_prod_rows(rows, gen, end, batch))
             return
+        self._prod_drain_job = None
         self.product_count_var.set(f"共 {len(rows)} 个商品")
         # 商品库一刷完，光标就落到表格上：看图、抓图都是这一块的事
         if rows:
@@ -3454,6 +3503,12 @@ class Workbench(tk.Toplevel):
                     self._mark_thumb_failed(iid, False)
                     photo = ImageTk.PhotoImage(im, master=self.products_tree)
                     self._prod_thumbs[iid] = photo
+                    # 缩略图缓存限量：超出上限时按插入顺序淘汰最旧的位图，避免长列表把内存占满。
+                    if len(self._prod_thumbs) > 240:
+                        for old in list(self._prod_thumbs.keys())[:60]:
+                            old_iid = old
+                            if old_iid in self._prod_thumbs:
+                                del self._prod_thumbs[old_iid]
                     self.products_tree.item(iid, image=photo)
                 except Exception as exc:
                     app_log.warn("商品库缩略图挂载", exc)
@@ -3636,8 +3691,23 @@ class Workbench(tk.Toplevel):
             app_log.warn("商品库点击动作", exc)
 
     def _image_search_1688_product(self, iid: str) -> None:
-        """商品库：点「1688搜款」→ 直接开 1688 主页（不再拼 imageUrl）。"""
-        self._open_1688()
+        """商品库：点「以图搜款」→ 取该行主图，打开 1688 图搜页并上传。"""
+        row = self._products_rows.get(iid) or {}
+        img = str(row.get("主图") or "").strip()
+        if not img:
+            self.log("这条商品没有主图，无法以图搜款；请先补主图。", "warn")
+            try:
+                messagebox.showinfo("无主图", "这条商品没有可上传的主图，无法以图搜款。",
+                                    parent=self)
+            except Exception:
+                pass
+            return
+        try:
+            row["图搜时间"] = time.strftime("%Y-%m-%d %H:%M")
+            self._products_rows[iid] = row
+        except Exception:
+            pass
+        self._open_1688_by_image(img)
 
     def _open_1688_by_image(self, img: str) -> None:
         """以图搜款：打开 1688 图搜页，并把这张图真的传上去。
@@ -3824,13 +3894,29 @@ class Workbench(tk.Toplevel):
                    f"确定删除选中的 {len(items)} 个商品？\n只删本机商品库，不影响观测历史与结果台账。")
             if not messagebox.askyesno("删除商品", msg, parent=self):
                 return
-        try:
-            n = selection_store.delete_products(items)
-            self.log(f"已从商品库删除 {n} 个商品（观测历史与结果台账保留）。", "ok")
-        except Exception as exc:
-            messagebox.showwarning("删除失败", str(exc), parent=self)
+        snapshot = list(items)
+        if self._batch_busy:
+            self.log("正在处理上一批，请稍候。", "warn")
             return
-        self._refresh_products()
+        self._batch_busy = True
+
+        def work() -> None:
+            try:
+                n = selection_store.delete_products(snapshot)
+
+                def done() -> None:
+                    self._batch_busy = False
+                    self.log(f"已从商品库删除 {n} 个商品（观测历史与结果台账保留）。", "ok")
+                    self._refresh_products()
+
+                self.after(0, done)
+            except Exception as exc:
+                def fail() -> None:
+                    self._batch_busy = False
+                    messagebox.showwarning("删除失败", str(exc), parent=self)
+                self.after(0, fail)
+
+        threading.Thread(target=work, daemon=True, name="delete-products").start()
 
     def _on_page_configure(self, _event=None) -> None:
         """内容高度变化后更新滚动范围。"""
@@ -3940,9 +4026,19 @@ class Workbench(tk.Toplevel):
         self._rail_hits = []
         self._rail_flow = CosmicFlow(rail, top="#05020F", bottom="#211044",
                                      stars=30, glows=2, tag="rail_flow", fps=20)
-        rail.bind("<Configure>", lambda _e: self._draw_selection_rail(), add="+")
+        rail.bind("<Configure>", self._on_rail_configure, add="+")
         rail.bind("<Button-1>", self._rail_click, add="+")
+        self._rail_draw_job = None
         self._apply_rail_mode()
+
+    def _on_rail_configure(self, _event=None) -> None:
+        """侧栏尺寸变化防抖：拖动/缩放期间不逐帧整段重绘，停手 180ms 再画一次。"""
+        if self._rail_draw_job is not None:
+            try:
+                self.after_cancel(self._rail_draw_job)
+            except Exception:
+                pass
+        self._rail_draw_job = self.after(180, self._draw_selection_rail)
 
     def _draw_selection_rail(self) -> None:
         rail = getattr(self, "selection_rail", None)
@@ -4379,6 +4475,9 @@ class Workbench(tk.Toplevel):
                                   bg=C["panel"], fg=C["accent"], activebackground=C["hover"],
                                   font=_font(9), cursor="hand2")
         self.open_btn.pack(side="left", padx=4)
+        # 口径标注：平台/国家/榜单周期 + 最近采集时间，避免旧数据被当成新数据
+        tk.Label(prow, textvariable=self.scope_var, bg=C["panel"], fg=C["sub"],
+                 font=_font(8)).pack(side="right", padx=10)
 
         # 结果与日志
         bottom = tk.Frame(self.page, bg=C["panel"])
@@ -4562,7 +4661,6 @@ class Workbench(tk.Toplevel):
             self._thumb_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="xy-thumb")
         except Exception:
             self._thumb_pool = None
-        self._thumb_bytes: Dict[str, bytes] = {}
         # 缩略图队列：工作线程只产图，主线程定时挂图（Tk 的 after/PhotoImage 不能跨线程）
         self._thumb_q: "queue.Queue" = queue.Queue()
         self._thumb_job = None
@@ -5011,37 +5109,85 @@ class Workbench(tk.Toplevel):
         tree.pack(side="left", fill="both", expand=True)
         ys.pack(side="right", fill="y")
         data = {}
-        for r in rows:
-            iid = tree.insert("", "end", values=(
-                str(r.get("title") or "")[:80],
-                self._fmt(r.get("售价下限")), self._margin_text(r.get("估算净利率")),
-                self._fmt(r.get("近7天销量")),
-                str(r.get("跟品建议") or ""), str(r.get("note") or ""),
-                str(r.get("added_at") or "")[:16],
-            ))
-            data[iid] = r
+        _drain_job = {"id": None}
+        def _cancel_watch():
+            if _drain_job["id"] is not None:
+                try:
+                    win.after_cancel(_drain_job["id"])
+                except Exception:
+                    pass
+                _drain_job["id"] = None
+        def _drain_watch(start: int, batch: int = 60) -> None:
+            end = min(len(rows), start + batch)
+            for r in rows[start:end]:
+                iid = tree.insert("", "end", values=(
+                    str(r.get("title") or "")[:80],
+                    self._fmt(r.get("售价下限")), self._margin_text(r.get("估算净利率")),
+                    self._fmt(r.get("近7天销量")),
+                    str(r.get("跟品建议") or ""), str(r.get("note") or ""),
+                    str(r.get("added_at") or "")[:16],
+                ))
+                data[iid] = r
+            if end < len(rows):
+                _drain_job["id"] = win.after(0, lambda: _drain_watch(end, batch))
+            else:
+                _drain_job["id"] = None
+        win.bind("<Destroy>", lambda _e: _cancel_watch())
+        _drain_watch(0)
 
         def export() -> None:
             if not data:
                 return
-            path = selection_data.OUTPUT_DIR / f"跟品清单_{time.strftime('%Y%m%d_%H%M%S')}.csv"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            import csv
-            keys = ("标题", "售价下限", "估算净利率", "近7天销量", "跟品建议", "商品链接", "备注")
-            with path.open("w", newline="", encoding="utf-8-sig") as f:
-                w = csv.DictWriter(f, fieldnames=keys)
-                w.writeheader()
-                for r in data.values():
-                    w.writerow({k: r.get(k, "") for k in keys})
-            messagebox.showinfo("已导出", str(path), parent=win)
+            snapshot = list(data.values())
+
+            def work() -> None:
+                path = selection_data.OUTPUT_DIR / f"跟品清单_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                import csv
+                keys = ("标题", "售价下限", "估算净利率", "近7天销量", "跟品建议", "商品链接", "备注")
+                try:
+                    with path.open("w", newline="", encoding="utf-8-sig") as f:
+                        w = csv.DictWriter(f, fieldnames=keys)
+                        w.writeheader()
+                        for r in snapshot:
+                            w.writerow({k: r.get(k, "") for k in keys})
+                    def done() -> None:
+                        if win.winfo_exists():
+                            messagebox.showinfo("已导出", str(path), parent=win)
+                    win.after(0, done)
+                except Exception as exc:
+                    def fail() -> None:
+                        if win.winfo_exists():
+                            messagebox.showerror("导出失败", str(exc), parent=win)
+                    win.after(0, fail)
+            threading.Thread(target=work, daemon=True, name="export-watch").start()
 
         def remove() -> None:
-            for iid in tree.selection():
+            sel = tree.selection()
+            if not sel:
+                return
+            items = []
+            for iid in sel:
                 r = data.get(iid) or {}
-                selection_store.remove_watch(str(r.get("platform") or ""),
-                                             str(r.get("product_key") or ""))
-                tree.delete(iid)
-                data.pop(iid, None)
+                items.append((str(r.get("platform") or ""), str(r.get("product_key") or "")))
+
+            def work() -> None:
+                try:
+                    selection_store.remove_watches(items)
+                    def done() -> None:
+                        if not win.winfo_exists():
+                            return
+                        for iid in sel:
+                            if tree.exists(iid):
+                                tree.delete(iid)
+                            data.pop(iid, None)
+                    win.after(0, done)
+                except Exception as exc:
+                    def fail() -> None:
+                        if win.winfo_exists():
+                            messagebox.showwarning("移出失败", str(exc), parent=win)
+                    win.after(0, fail)
+            threading.Thread(target=work, daemon=True, name="remove-watch").start()
 
         foot = tk.Frame(win, bg=C["bg"])
         foot.pack(fill="x", padx=14, pady=(0, 12))
@@ -5053,10 +5199,19 @@ class Workbench(tk.Toplevel):
     def _resume_path(self):
         return selection_store.DB_PATH.parent / "resume.json"
 
-    def _save_resume(self, last_rank: int, done: int, total: int) -> None:
+    def _save_resume(self, last_rank: int, done: int, total: int, force: bool = False) -> None:
         cfg = getattr(self, "_resume_cfg", None) or self.run_meta
         if not cfg or not self._active_run_id:
             return
+        # 断点落盘限频：至少间隔 2s 或满 20 条才写一次，避免每条都同步写文件；
+        # force 用于运行结束/停止时强制落终态。
+        now_r = time.time()
+        if not force:
+            if (now_r - getattr(self, "_resume_last_ts", 0.0) < 2.0
+                    and done - getattr(self, "_resume_last_done", -1) < 20):
+                return
+        self._resume_last_ts = now_r
+        self._resume_last_done = done
         try:
             path = self._resume_path()
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -5533,6 +5688,8 @@ class Workbench(tk.Toplevel):
         self._run_total = 0
         self._last_rank = int(cfg.get("start_rank") or 0)
         self._last_record_done = -1
+        self._last_progress_ts = 0.0
+        self._last_persisted_done = -1
         self._clear_resume()
         self._clear_results()
         self._set_filter_locked(True)
@@ -5551,6 +5708,8 @@ class Workbench(tk.Toplevel):
             scope = f"榜 {cfg['start_rank']}–{cfg['end_rank']}"
         self.progress.configure(maximum=total_hint, value=0)
         self.progress_var.set(f"0 / {total_hint}")
+        self.scope_var.set(f"口径：{self.meta['name']} · {cfg['country']} · "
+                            f"{cfg.get('rank_type') or ''} · {cfg.get('period') or ''}")
         self.log(f"开始：{self.meta['name']} · {cfg['rank_type']} · {cfg['country']} · "
                  f"{cfg['category']} · {scope}")
         pipeline = SelectionPipeline(cfg, self.events.put, self.stop_event, self.pause_event)
@@ -5661,10 +5820,18 @@ class Workbench(tk.Toplevel):
                 self.status_var.set(f"运行中 · {ev['text']}")
             if done != self._last_record_done:
                 self._last_record_done = done
-                try:
-                    selection_store.record_run_progress(self._active_run_id, done, total)
-                except Exception as exc:
-                    app_log.warn("进度落库", exc)
+                # 进度落库限频：至少间隔 1.5s 或满 25 条才写一次，避免每条都开连接提交；
+                # 终态由 record_run_finish 兜底，断点续跑只读最近一次进度即可。
+                now_p = time.time()
+                if (self._last_progress_ts == 0.0
+                        or now_p - self._last_progress_ts >= 1.5
+                        or done - self._last_persisted_done >= 25):
+                    self._last_progress_ts = now_p
+                    self._last_persisted_done = done
+                    try:
+                        selection_store.record_run_progress(self._active_run_id, done, total)
+                    except Exception as exc:
+                        app_log.warn("进度落库", exc)
             self._save_resume(self._last_rank, done, total)
             # 每采到一条，光标就往进度条、表格、日志各飞一次（有节流，别一直抖）
             now_t = time.time()
@@ -5708,16 +5875,26 @@ class Workbench(tk.Toplevel):
         if status == "done":
             self._clear_resume()
         else:
-            self._save_resume(self._last_rank, self._run_done, self._run_total)
+            self._save_resume(self._last_rank, self._run_done, self._run_total, force=True)
         self.start_btn.configure(state="normal", bg=C["panel2"])
         self.pause_btn.configure(text="暂停", bg=C["hover"], fg=C["accent"])
         self._all_rows = list(self.rows)
+        self._sort_cache_key = None
+        self._sort_cache_rows = None
+        self._search_idx = {}
         self._refresh_tree()
         self._refresh_unified_status()
         if self.rows:
             self._auto_export()
             self.status_var.set(
                 f"完成 · {len(self.rows)} 条 · 新增 {self.last_new} / 更新 {self.last_updated}")
+            try:
+                latest = max(str(r.get("采集时间") or r.get("最近采集时间") or "") for r in self.rows)
+                latest = latest[:16].replace("T", " ")
+            except Exception:
+                latest = ""
+            base = self.scope_var.get()
+            self.scope_var.set(f"{base} · 最近采集 {latest or '—'}")
             self.log(f"完成：{len(self.rows)} 条；新增 {self.last_new}，更新 {self.last_updated}；"
                      "持续更新总表与观测历史已写入输出目录。", "ok")
         else:
@@ -5743,28 +5920,44 @@ class Workbench(tk.Toplevel):
         # 当前若开着选品静态稿，把本轮结果回灌到网页
         self._sync_web_hydrate()
 
-    def _auto_export(self) -> None:
-        try:
-            meta = self.run_meta or {
-                "platform": self.current_platform,
-                "rank_type": self.rank_var.get(),
-                "country": self.country_var.get(),
-            }
-            platform = str(meta.get("platform") or self.current_platform)
-            rank_type = str(meta.get("rank_type") or self.rank_var.get())
-            country = str(meta.get("country") or self.country_var.get())
-            category = str(meta.get("category") or self.category_var.get())
-            self.export_info = selection_data.export(self.rows, platform, rank_type, country)
-            latest = selection_store.export_latest(
-                platform, country=country, rank_type=rank_type, category=category)
-            self.export_info["latest_csv"] = latest.get("csv", "")
-            self.export_info["latest_count"] = latest.get("count", "0")
-            self.log("本次导出：" + self.export_info.get("csv", ""))
-            self.log("持续更新总表：" + self.export_info.get("latest_csv", "")
-                     + "（" + self.export_info.get("latest_count", "0") + " 个商品）")
-        except Exception as exc:
-            self.log(f"导出失败：{exc}", "error")
-            app_log.error("选品结果导出", exc)
+    def _auto_export(self, on_done=None) -> None:
+        snapshot = list(self.rows)
+        if not snapshot:
+            if on_done:
+                self.after(0, on_done)
+            return
+        meta = self.run_meta or {
+            "platform": self.current_platform,
+            "rank_type": self.rank_var.get(),
+            "country": self.country_var.get(),
+        }
+        platform = str(meta.get("platform") or self.current_platform)
+        rank_type = str(meta.get("rank_type") or self.rank_var.get())
+        country = str(meta.get("country") or self.country_var.get())
+        category = str(meta.get("category") or self.category_var.get())
+
+        def work() -> None:
+            try:
+                info = selection_data.export(snapshot, platform, rank_type, country)
+                latest = selection_store.export_latest(
+                    platform, country=country, rank_type=rank_type, category=category)
+                info["latest_csv"] = latest.get("csv", "")
+                info["latest_count"] = latest.get("count", "0")
+
+                def apply() -> None:
+                    self.export_info = info
+                    self.log("本次导出：" + info.get("csv", ""))
+                    self.log("持续更新总表：" + info.get("latest_csv", "")
+                             + "（" + info.get("latest_count", "0") + " 个商品）")
+                    if on_done:
+                        on_done()
+
+                self.after(0, apply)
+            except Exception as exc:
+                app_log.error("选品结果导出", exc)
+                self.after(0, lambda e=exc: self.log(f"导出失败：{e}", "error"))
+
+        threading.Thread(target=work, daemon=True, name="auto-export").start()
 
     def _load_latest(self) -> None:
         if self.worker and self.worker.is_alive():
@@ -5773,37 +5966,62 @@ class Workbench(tk.Toplevel):
         platform = self.current_platform
         country = self.country_var.get().strip()
         rank_type = self.rank_var.get().strip()
-        try:
-            rows = selection_store.latest_rows(platform, country=country, rank_type=rank_type)
-            if not rows:
-                rows = selection_store.latest_rows(platform, limit=500)
-            if not rows:
-                self.log("没有找到可载入的持续更新总表；先跑一次选品。", "warn")
-                return
-            refreshed = []
-            for row in rows:
-                item = selection_data.normalize_row(dict(row), platform)
-                item = selection_data.validate_row(item)
-                item.update(selection_data.ai_judge(item))
-                refreshed.append(item)
-            rows = refreshed
-            self.rows = rows
-            self._all_rows = list(rows)
-            self.run_meta = {"platform": platform, "country": country,
-                             "rank_type": rank_type, "category": ""}
-            self._refresh_tree()
-            self.status_var.set(f"已载入上次总表 · {len(rows)} 条")
-            self._sync_web_hydrate()
-            self.log(f"已载入 {selection_data.PLATFORMS[platform]['name']} 上次总表："
-                     f"{len(rows)} 条；可以排序、搜索或导出，不会重跑。", "ok")
-        except Exception as exc:
-            self.log(f"载入上次总表失败：{exc}", "error")
-            app_log.error("载入上次总表", exc)
+        self.status_var.set("正在载入上次总表…")
+
+        def _work() -> None:
+            refreshed: List[Dict[str, Any]] = []
+            try:
+                rows = selection_store.latest_rows(platform, country=country, rank_type=rank_type)
+                if not rows:
+                    rows = selection_store.latest_rows(platform, limit=500)
+                if not rows:
+                    self.after(0, lambda: self._load_latest_done(None,
+                                "没有找到可载入的持续更新总表；先跑一次选品。", "warn"))
+                    return
+                for row in rows:
+                    item = selection_data.normalize_row(dict(row), platform)
+                    item = selection_data.validate_row(item)
+                    item.update(selection_data.ai_judge(item))
+                    refreshed.append(item)
+                self.after(0, lambda: self._load_latest_done(refreshed, None, None))
+            except Exception as exc:
+                self.after(0, lambda e=exc: self._load_latest_done(None, f"载入上次总表失败：{e}", "error"))
+                app_log.error("载入上次总表", exc)
+
+        threading.Thread(target=_work, name="load-latest", daemon=True).start()
+
+    def _load_latest_done(self, rows: Optional[List[Dict[str, Any]]],
+                          msg: Optional[str], level: Optional[str]) -> None:
+        if msg is not None:
+            self.log(msg, level or "info")
+            self.status_var.set("载入未完成")
+            return
+        if not rows:
+            return
+        platform = self.current_platform
+        country = self.country_var.get().strip()
+        rank_type = self.rank_var.get().strip()
+        self.rows = rows
+        self._all_rows = list(rows)
+        self._sort_cache_key = None
+        self._sort_cache_rows = None
+        self._search_idx = {}
+        self.run_meta = {"platform": platform, "country": country,
+                         "rank_type": rank_type, "category": ""}
+        self._refresh_tree()
+        self.status_var.set(f"已载入上次总表 · {len(rows)} 条")
+        self._sync_web_hydrate()
+        self.log(f"已载入 {selection_data.PLATFORMS[platform]['name']} 上次总表："
+                 f"{len(rows)} 条；可以排序、搜索或导出，不会重跑。", "ok")
 
     # ------------------------------------------------------------ 结果
     def _clear_results(self) -> None:
         self.rows = []
         self._all_rows = []
+        self._sort_cache_key = None
+        self._sort_cache_rows = None
+        self._fit_cache = {}
+        self._search_idx = {}
         self.export_info = {}
         self.last_new = 0
         self.last_updated = 0
@@ -5820,6 +6038,22 @@ class Workbench(tk.Toplevel):
         self._thumbs.clear()
         self._update_empty()
 
+    def _row_search_text(self, row: Dict[str, Any]) -> str:
+        """行级可搜索文本（小写）：按行对象缓存，避免每行重复多字段 join+lower。"""
+        idx = getattr(self, "_search_idx", None)
+        if idx is None:
+            idx = self._search_idx = {}
+        key = id(row)
+        text = idx.get(key)
+        if text is None:
+            text = " ".join(str(row.get(k) or "") for k in (
+                "标题", "店铺", "店铺名", "类目", "一级类目", "排名", "关联达人",
+                "跟品建议", "跟品理由", "销量口径", "筛选口径", "风险提示")).lower()
+            if len(idx) > 2000:
+                idx.clear()
+            idx[key] = text
+        return text
+
     def _matches(self, row: Dict[str, Any]) -> bool:
         try:
             q = self.search_var.get().strip().lower()
@@ -5833,10 +6067,7 @@ class Workbench(tk.Toplevel):
             return False
         if not q:
             return True
-        text = " ".join(str(row.get(k) or "") for k in (
-            "标题", "店铺", "店铺名", "类目", "一级类目", "排名", "关联达人",
-            "跟品建议", "跟品理由", "销量口径", "筛选口径", "风险提示"))
-        return q in text.lower()
+        return q in self._row_search_text(row)
 
     def _col_px(self, key: str) -> int:
         """列内可用的文字像素宽：列宽减去单元格左右内边距。"""
@@ -5854,21 +6085,35 @@ class Workbench(tk.Toplevel):
         font = font or getattr(self, "_cell_font", None)
         if font is None:
             return s
+        # 截断结果按「文本+像素宽+字体」缓存；同一行重复插入/刷新不必反复二分 measure。
+        cache = getattr(self, "_fit_cache", None)
+        if cache is None:
+            cache = self._fit_cache = {}
+        fkey = id(font)
+        ck = (s, int(px), fkey)
+        hit = cache.get(ck)
+        if hit is not None:
+            return hit
         try:
             if font.measure(s) <= px:
-                return s
-            ell = "…"
-            ell_w = font.measure(ell)
-            lo, hi = 0, len(s)
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                if font.measure(s[:mid]) + ell_w <= px:
-                    lo = mid
-                else:
-                    hi = mid - 1
-            return (s[:lo].rstrip() + ell) if lo else ell
+                out = s
+            else:
+                ell = "…"
+                ell_w = font.measure(ell)
+                lo, hi = 0, len(s)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if font.measure(s[:mid]) + ell_w <= px:
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                out = (s[:lo].rstrip() + ell) if lo else ell
         except Exception:
-            return s
+            out = s
+        if len(cache) > 512:
+            cache.clear()
+        cache[ck] = out
+        return out
 
     def _fit_px(self, text: Any, key: str) -> str:
         return self._fit_text(text, self._col_px(key))
@@ -6011,6 +6256,11 @@ class Workbench(tk.Toplevel):
                         continue
                     photo = ImageTk.PhotoImage(im, master=self.tree)
                     self._thumbs[iid] = photo
+                    # 缩略图缓存限量，超出按插入顺序淘汰最旧位图，避免长列表占满内存。
+                    if len(self._thumbs) > 240:
+                        for old in list(self._thumbs.keys())[:60]:
+                            if old in self._thumbs:
+                                del self._thumbs[old]
                     self.tree.item(iid, image=photo)
                 except Exception:
                     continue
@@ -6053,6 +6303,14 @@ class Workbench(tk.Toplevel):
         if not getattr(self, "tree", None):
             return
         self._search_job = None
+        # 先取消上一批尚未灌完的行队列，避免新旧两个 drain 回调并发往同一棵表插行。
+        _old = getattr(self, "_tree_drain_job", None)
+        if _old:
+            try:
+                self.after_cancel(_old)
+            except Exception:
+                pass
+            self._tree_drain_job = None
         self._thumb_generation = getattr(self, "_thumb_generation", 0) + 1
         try:
             children = self.tree.get_children()
@@ -6071,6 +6329,11 @@ class Workbench(tk.Toplevel):
         tree = getattr(self, "tree", None)
         if tree is None:
             return
+        try:
+            if not tree.winfo_exists():
+                return
+        except Exception:
+            return
         end = min(len(pending), start + batch)
         for row in pending[start:end]:
             self._insert_values(row)
@@ -6078,6 +6341,7 @@ class Workbench(tk.Toplevel):
             self._tree_drain_job = self.after(
                 0, lambda: self._drain_tree_rows(pending, end, batch))
             return
+        self._tree_drain_job = None
         self._update_sort_arrows()
         self._update_empty()
 
@@ -6138,19 +6402,28 @@ class Workbench(tk.Toplevel):
         self._open_1688_by_image(img)
 
     def _image_search_latest(self) -> None:
-        """类目行「以图搜款」：取本机商品库最近一条有主图的商品去 1688 图搜。"""
-        row: Dict[str, Any] = {}
-        for p in self.PRODUCT_PLATFORMS:
-            for r in selection_store.latest_rows(p, limit=30):
-                if str(r.get("主图") or "").strip():
-                    row = r
-                    break
-            if row:
-                break
-        if not row:
-            messagebox.showinfo("没有主图", "本机商品库还没有带主图的商品；先跑一轮选品再以图搜款。", parent=self)
-            return
-        self._image_search_1688_row(row)
+        """类目行「以图搜款」：后台取本机商品库最近一条有主图的商品去 1688 图搜。"""
+        def work() -> None:
+            row: Dict[str, Any] = {}
+            try:
+                for p in self.PRODUCT_PLATFORMS:
+                    for r in selection_store.latest_rows(p, limit=30):
+                        if str(r.get("主图") or "").strip():
+                            row = r
+                            break
+                    if row:
+                        break
+            except Exception as exc:
+                app_log.error("图搜取主图", exc)
+
+            def apply() -> None:
+                if not row:
+                    messagebox.showinfo("没有主图", "本机商品库还没有带主图的商品；先跑一轮选品再以图搜款。", parent=self)
+                    return
+                self._image_search_1688_row(row)
+            self.after(0, apply)
+
+        threading.Thread(target=work, name="img-search-latest", daemon=True).start()
 
     def _delete_rows_from_tree(self, iids: List[str], confirm: bool = True) -> None:
         rows = [self._row_data.get(i) for i in iids]
@@ -6188,7 +6461,15 @@ class Workbench(tk.Toplevel):
         rows = list(self._all_rows)
         state = getattr(self, "_sort_state", {}) or {}
         key = str(state.get("col") or "")
+        # 排序结果缓存：排序键/方向/行数未变时复用上次顺序，避免点列头或搜索抖动时
+        # 对全量行重复分组、取值、sort。数据更新后 _all_rows 行数/指纹变化即自动失效。
+        cache_key = (key, bool(state.get("desc")), len(rows))
+        if (getattr(self, "_sort_cache_key", None) == cache_key
+                and getattr(self, "_sort_cache_rows", None) is not None):
+            return self._sort_cache_rows
         if not key:
+            self._sort_cache_key = cache_key
+            self._sort_cache_rows = rows
             return rows
         desc = bool(state.get("desc"))
         numeric = key in ("rank", "price", "gmv", "sold", "pop", "creators",
@@ -6220,7 +6501,10 @@ class Workbench(tk.Toplevel):
                 val = str(raw).lower()
             valid.append((val, row))
         valid.sort(key=lambda x: x[0], reverse=desc)
-        return [r for _, r in valid] + blanks
+        ordered = [r for _, r in valid] + blanks
+        self._sort_cache_key = cache_key
+        self._sort_cache_rows = ordered
+        return ordered
 
     def _update_sort_arrows(self) -> None:
         state = getattr(self, "_sort_state", {}) or {}
@@ -6236,11 +6520,11 @@ class Workbench(tk.Toplevel):
         try:
             visible = len(self._row_data)
             total = len(self._all_rows)
+            filtering = bool((getattr(self, "search_var", None) and self.search_var.get().strip())
+                             or (getattr(self, "only_actionable_var", None) and self.only_actionable_var.get()))
             if visible:
                 self.empty_label.place_forget()
             else:
-                filtering = bool((getattr(self, "search_var", None) and self.search_var.get().strip())
-                                 or (getattr(self, "only_actionable_var", None) and self.only_actionable_var.get()))
                 if total and filtering:
                     self.empty_label.configure(text="没有匹配的商品\n换个关键字，或取消“只看建议跟/小量试”")
                 elif total == 0:
@@ -6249,8 +6533,6 @@ class Workbench(tk.Toplevel):
                     self.empty_label.configure(text="没有可显示的结果")
                 self.empty_label.place(relx=0.5, rely=0.56, anchor="center")
             if total:
-                filtering = bool((getattr(self, "search_var", None) and self.search_var.get().strip())
-                                 or (getattr(self, "only_actionable_var", None) and self.only_actionable_var.get()))
                 if filtering:
                     self.result_count.configure(text=f"显示 {visible} / 共 {total} 条")
                 else:
@@ -6488,26 +6770,46 @@ class Workbench(tk.Toplevel):
                 im.thumbnail((max_w, max_h))
                 photo = ImageTk.PhotoImage(im)
                 def apply() -> None:
+                    if not win.winfo_exists():
+                        return
                     win._large_photo = photo  # type: ignore[attr-defined]
                     label.configure(image=photo, text="")
                 win.after(0, apply)
             except Exception as exc:
-                win.after(0, lambda e=exc: label.configure(text=f"大图加载失败：{e}"))
+                def fail() -> None:
+                    if not win.winfo_exists():
+                        return
+                    label.configure(text=f"大图加载失败：{exc}")
+                win.after(0, fail)
         threading.Thread(target=work, daemon=True).start()
 
     def _batch_add_watch(self) -> None:
         rows = self._selected_rows()
         if not rows:
             return
-        ok = 0
-        for row in rows:
-            try:
-                selection_store.add_watch(self._row_platform(row), row)
-                ok += 1
-            except Exception:
-                pass
-        self.log(f"已加入跟品清单 {ok} 个商品；点运行区“跟品清单”查看。", "ok")
-        messagebox.showinfo("跟品清单", f"已加入 {ok} 个商品。", parent=self)
+        if self._batch_busy:
+            self.log("正在处理上一批，请稍候。", "warn")
+            return
+        self._batch_busy = True
+        snapshot = list(rows)
+
+        def work() -> None:
+            ok = 0
+            for row in snapshot:
+                try:
+                    selection_store.add_watch(self._row_platform(row), row)
+                    ok += 1
+                except Exception:
+                    pass
+
+            def done() -> None:
+                self._batch_busy = False
+                self.log(f"已加入跟品清单 {ok} 个商品；点运行区“跟品清单”查看。", "ok")
+                messagebox.showinfo("跟品清单", f"已加入 {ok} 个商品。", parent=self)
+
+            self.after(0, done)
+
+        threading.Thread(target=work, daemon=True, name="batch-watch").start()
 
     def _copy_main_image(self) -> None:
         """把选中商品的主图复制到系统剪贴板，便于直接到 1688 以图搜款。"""
@@ -6765,23 +7067,52 @@ class Workbench(tk.Toplevel):
         tree.pack(side="left", fill="both", expand=True)
         ys.pack(side="right", fill="y")
         id_map: Dict[str, int] = {}
+        _reload_job = {"id": None}
+
+        def _cancel_reload():
+            if _reload_job["id"] is not None:
+                try:
+                    win.after_cancel(_reload_job["id"])
+                except Exception:
+                    pass
+                _reload_job["id"] = None
+        win.bind("<Destroy>", lambda _e: _cancel_reload())
 
         def reload() -> None:
             for iid in tree.get_children():
                 tree.delete(iid)
             id_map.clear()
-            for r in selection_store.list_outcomes("", limit=2000):
-                iid = tree.insert("", "end", values=(
-                    str(r.get("updated_at") or "")[:16],
-                    selection_data.PLATFORMS.get(str(r.get("platform")), {}).get("name", str(r.get("platform") or "")),
-                    str(r.get("title") or "")[:60],
-                    str(r.get("label") or ""),
-                    "是" if int(r.get("success") or 0) else "否",
-                    r.get("sales30") or 0,
-                    r.get("profit") or 0,
-                    str(r.get("note") or "")[:40],
-                ))
-                id_map[iid] = int(r.get("id") or 0)
+            if _reload_job["id"] is not None:
+                try:
+                    win.after_cancel(_reload_job["id"])
+                except Exception:
+                    pass
+
+            def fetch() -> None:
+                rows = selection_store.list_outcomes("", limit=2000)
+                win.after(0, lambda: _drain(rows, 0))
+
+            def _drain(rows: list, start: int, batch: int = 60) -> None:
+                if not win.winfo_exists():
+                    return
+                end = min(len(rows), start + batch)
+                for r in rows[start:end]:
+                    iid = tree.insert("", "end", values=(
+                        str(r.get("updated_at") or "")[:16],
+                        selection_data.PLATFORMS.get(str(r.get("platform")), {}).get("name", str(r.get("platform") or "")),
+                        str(r.get("title") or "")[:60],
+                        str(r.get("label") or ""),
+                        "是" if int(r.get("success") or 0) else "否",
+                        r.get("sales30") or 0,
+                        r.get("profit") or 0,
+                        str(r.get("note") or "")[:40],
+                    ))
+                    id_map[iid] = int(r.get("id") or 0)
+                if end < len(rows):
+                    _reload_job["id"] = win.after(0, lambda: _drain(rows, end, batch))
+                else:
+                    _reload_job["id"] = None
+            threading.Thread(target=fetch, daemon=True, name="reload-outcomes").start()
         reload()
 
         foot = tk.Frame(win, bg=C["bg"])
@@ -6791,11 +7122,19 @@ class Workbench(tk.Toplevel):
                   padx=16, pady=7, cursor="hand2").pack(side="right")
 
         def export() -> None:
-            try:
-                path = selection_store.export_outcomes("")
-                messagebox.showinfo("已导出", path, parent=win)
-            except Exception as exc:
-                messagebox.showerror("导出失败", str(exc), parent=win)
+            def work() -> None:
+                try:
+                    path = selection_store.export_outcomes("")
+                    def done() -> None:
+                        if win.winfo_exists():
+                            messagebox.showinfo("已导出", path, parent=win)
+                    win.after(0, done)
+                except Exception as exc:
+                    def fail() -> None:
+                        if win.winfo_exists():
+                            messagebox.showerror("导出失败", str(exc), parent=win)
+                    win.after(0, fail)
+            threading.Thread(target=work, daemon=True, name="export-outcomes").start()
 
         def remove() -> None:
             sel = tree.selection()
@@ -6804,12 +7143,22 @@ class Workbench(tk.Toplevel):
             if not messagebox.askyesno("删除结果", "删除选中的真实结果？校准模型不会自动重训。",
                                        parent=win):
                 return
-            for iid in sel:
-                oid = id_map.get(iid)
-                if oid:
-                    selection_store.delete_outcome(oid)
-            reload()
-            self._refresh_calibration_label()
+            ids = [id_map.get(iid) for iid in sel if id_map.get(iid)]
+
+            def work() -> None:
+                try:
+                    selection_store.delete_outcomes(ids)
+                    def done() -> None:
+                        if win.winfo_exists():
+                            reload()
+                            self._refresh_calibration_label()
+                    win.after(0, done)
+                except Exception as exc:
+                    def fail() -> None:
+                        if win.winfo_exists():
+                            messagebox.showwarning("删除失败", str(exc), parent=win)
+                    win.after(0, fail)
+            threading.Thread(target=work, daemon=True, name="delete-outcomes").start()
 
         tk.Button(foot, text="导出 CSV", command=export, bd=0, bg=C["panel2"],
                   fg="#FFFFFF", activebackground=C["accent2"], font=_font(9),
@@ -6819,21 +7168,43 @@ class Workbench(tk.Toplevel):
                   padx=14, pady=7, cursor="hand2").pack(side="right", padx=(0, 8))
 
     def _run_calibration(self) -> None:
-        try:
-            report = selection_calibration.train(self.current_platform)
-        except selection_calibration.CalibrationError as exc:
-            messagebox.showwarning("还不能校准", str(exc), parent=self)
+        if getattr(self, "_calib_busy", False):
+            self.log("校准模型正在训练中，请稍候。", "warn")
             return
-        except Exception as exc:
-            messagebox.showerror("校准失败", str(exc), parent=self)
+        self._calib_busy = True
+        self.log("正在训练校准模型…", "sub")
+
+        def work() -> None:
+            try:
+                report = selection_calibration.train(self.current_platform)
+            except selection_calibration.CalibrationError as exc:
+                self.after(0, lambda: self._calib_done(None, str(exc), "warn"))
+                return
+            except Exception as exc:
+                self.after(0, lambda: self._calib_done(None, str(exc), "error"))
+                return
+            self.after(0, lambda: self._calib_done(report, None, None))
+
+        threading.Thread(target=work, name="calibration-train", daemon=True).start()
+
+    def _calib_done(self, report, msg: Optional[str], level: Optional[str]) -> None:
+        self._calib_busy = False
+        if msg is not None:
+            kind = level or "error"
+            if kind == "warn":
+                messagebox.showwarning("还不能校准", msg, parent=self)
+            else:
+                messagebox.showerror("校准失败", msg, parent=self)
             return
         # 用新模型重算当前结果表；历史数据不重训，只重算显示分。
-        try:
-            for row in self._all_rows:
-                row.update(selection_data.ai_judge(row))
-            self._refresh_tree()
-        except Exception:
-            pass
+        def _rejudge() -> None:
+            try:
+                for row in self._all_rows:
+                    row.update(selection_data.ai_judge(row))
+                self.after(0, self._refresh_tree)
+            except Exception:
+                pass
+        threading.Thread(target=_rejudge, name="rejudge", daemon=True).start()
         self._refresh_calibration_label()
         top = "、".join(f"{x['name']} {x['weight']:+.2f}" for x in report.get("top_features", []))
         lines = [
@@ -6852,24 +7223,41 @@ class Workbench(tk.Toplevel):
         rows = self._selected_rows()
         if not rows:
             return
-        try:
-            import csv
-            path = selection_data.OUTPUT_DIR / f"选品_选中_{time.strftime('%Y%m%d_%H%M%S')}.csv"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            keys = []
-            for row in rows:
-                for k in row.keys():
-                    if k not in keys:
-                        keys.append(k)
-            with path.open("w", newline="", encoding="utf-8-sig") as f:
-                w = csv.DictWriter(f, fieldnames=keys)
-                w.writeheader()
-                for row in rows:
-                    w.writerow({k: row.get(k, "") for k in keys})
-            self.log(f"已导出选中 {len(rows)} 条：" + str(path), "ok")
-            messagebox.showinfo("已导出", str(path), parent=self)
-        except Exception as exc:
-            messagebox.showerror("导出失败", str(exc), parent=self)
+        if self._batch_busy:
+            self.log("正在处理上一批，请稍候。", "warn")
+            return
+        self._batch_busy = True
+        snapshot = list(rows)
+
+        def work() -> None:
+            try:
+                import csv
+                path = selection_data.OUTPUT_DIR / f"选品_选中_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                keys = []
+                for row in snapshot:
+                    for k in row.keys():
+                        if k not in keys:
+                            keys.append(k)
+                with path.open("w", newline="", encoding="utf-8-sig") as f:
+                    w = csv.DictWriter(f, fieldnames=keys)
+                    w.writeheader()
+                    for row in snapshot:
+                        w.writerow({k: row.get(k, "") for k in keys})
+
+                def done() -> None:
+                    self._batch_busy = False
+                    self.log(f"已导出选中 {len(snapshot)} 条：" + str(path), "ok")
+                    messagebox.showinfo("已导出", str(path), parent=self)
+
+                self.after(0, done)
+            except Exception as exc:
+                def fail() -> None:
+                    self._batch_busy = False
+                    messagebox.showerror("导出失败", str(exc), parent=self)
+                self.after(0, fail)
+
+        threading.Thread(target=work, daemon=True, name="export-selected").start()
 
     # ------------------------------------------------------------ 商品详情
     def _open_product_detail(self, row: Dict[str, Any]) -> None:
@@ -7252,20 +7640,31 @@ class Workbench(tk.Toplevel):
         if not self.rows:
             messagebox.showinfo("没有数据", "先跑一段流水线再导出。", parent=self)
             return
-        self._auto_export()
         meta = self.run_meta or {"platform": self.current_platform}
-        try:
-            history = selection_store.export_history(str(meta.get("platform") or self.current_platform))
-            self.export_info["history_csv"] = history
-            self.log("观测历史：" + history)
-        except Exception as exc:
-            self.log(f"历史导出失败：{exc}", "warn")
-        messagebox.showinfo(
-            "已导出",
-            "本次：\n" + self.export_info.get("csv", "") +
-            "\n\n持续更新总表：\n" + self.export_info.get("latest_csv", "") +
-            "\n\n观测历史：\n" + self.export_info.get("history_csv", "（未生成）"),
-            parent=self)
+        platform = str(meta.get("platform") or self.current_platform)
+
+        def work() -> None:
+            try:
+                history = selection_store.export_history(platform)
+            except Exception as exc:
+                history = None
+                app_log.warn("观测历史导出", exc)
+
+            def apply() -> None:
+                if history is not None:
+                    self.export_info["history_csv"] = history
+                    self.log("观测历史：" + history)
+                messagebox.showinfo(
+                    "已导出",
+                    "本次：\n" + self.export_info.get("csv", "") +
+                    "\n\n持续更新总表：\n" + self.export_info.get("latest_csv", "") +
+                    "\n\n观测历史：\n" + self.export_info.get("history_csv", "（未生成）"),
+                    parent=self)
+
+            self.after(0, apply)
+
+        self._auto_export(on_done=lambda: threading.Thread(
+            target=work, daemon=True, name="export-history").start())
 
     def _open_output(self) -> None:
         path = selection_data.OUTPUT_DIR
@@ -7428,7 +7827,8 @@ class Workbench(tk.Toplevel):
         for _jattr in ("_thumb_job", "_prod_thumb_job", "_prod_drain_job",
                        "_tree_drain_job", "_dash_anim_job", "_home_draw_job",
                        "_search_job", "_log_see_job", "_log_flush_job",
-                       "_cursor_idle_job"):
+                       "_cursor_idle_job", "_redraw_job", "_rail_draw_job",
+                       "_wheel_job"):
             try:
                 _job = getattr(self, _jattr, None)
                 if _job:

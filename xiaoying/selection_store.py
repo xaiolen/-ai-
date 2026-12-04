@@ -23,6 +23,10 @@ from .selection_data import FIELDS, OUTPUT_DIR, csv_cell, num
 
 DB_PATH = OUTPUT_DIR / "selection_store.db"
 
+# 建表/索引/迁移只在进程内跑一次；后续 26 处 init_db() 调用直接返回，
+# 避免每次查询都重跑 executescript 解析整段 DDL。按库路径区分，便于测试换库重建。
+_DB_INIT_DONE: Optional[str] = None
+
 _PRODUCT_COLUMNS = (
     "platform", "product_key", "product_id", "title", "shop", "category",
     "country", "rank_type", "rank", "total_sales", "total_gmv", "sales7",
@@ -133,6 +137,9 @@ def _merge_legacy_duplicates(conn: sqlite3.Connection) -> None:
 
 
 def init_db() -> None:
+    global _DB_INIT_DONE
+    if _DB_INIT_DONE == str(DB_PATH):
+        return
     conn = _connect()
     try:
         conn.executescript(
@@ -195,6 +202,8 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_products_last
                 ON products(platform, last_seen);
+            CREATE INDEX IF NOT EXISTS idx_products_filter
+                ON products(platform, country, rank_type);
             CREATE INDEX IF NOT EXISTS idx_obs_key
                 ON observations(platform, product_key, observed_at);
             CREATE INDEX IF NOT EXISTS idx_obs_run
@@ -249,6 +258,8 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_outcomes_platform
                 ON outcomes(platform, updated_at);
+            CREATE INDEX IF NOT EXISTS idx_watchlist_platform_added
+                ON watchlist(platform, added_at);
             """
         )
         try:
@@ -264,6 +275,7 @@ def init_db() -> None:
         conn.commit()
     finally:
         conn.close()
+    _DB_INIT_DONE = str(DB_PATH)
 
 
 def record_run_start(run_id: str, platform: str, params: Dict[str, Any],
@@ -402,6 +414,22 @@ def remove_watch(platform: str, key: str) -> None:
         conn.execute("DELETE FROM watchlist WHERE platform=? AND product_key=?",
                      (str(platform), str(key)))
         conn.commit()
+    finally:
+        conn.close()
+
+
+def remove_watches(items: List[Tuple[str, str]]) -> int:
+    """批量移出跟品清单，单事务提交，避免逐条开连接写库。"""
+    init_db()
+    todo = [(str(p), str(k)) for p, k in items if p and k]
+    if not todo:
+        return 0
+    conn = _connect()
+    try:
+        conn.executemany(
+            "DELETE FROM watchlist WHERE platform=? AND product_key=?", todo)
+        conn.commit()
+        return len(todo)
     finally:
         conn.close()
 
@@ -555,6 +583,21 @@ def delete_outcome(outcome_id: int) -> None:
     try:
         conn.execute("DELETE FROM outcomes WHERE id=?", (int(outcome_id),))
         conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_outcomes(outcome_ids: List[int]) -> int:
+    """批量删除结果台账，单事务提交，避免逐条开连接写库。"""
+    init_db()
+    todo = [int(i) for i in outcome_ids if i]
+    if not todo:
+        return 0
+    conn = _connect()
+    try:
+        conn.executemany("DELETE FROM outcomes WHERE id=?", [(i,) for i in todo])
+        conn.commit()
+        return len(todo)
     finally:
         conn.close()
 
@@ -766,6 +809,33 @@ class SelectionStore:
         return {"products": int(cur.fetchone()["n"] or 0)}
 
 
+def library_counts(today_key: str = "") -> Dict[str, int]:
+    """首页 KPI 轻量计数：总数 / 今日新增走 SQL 聚合，不全量反序列化 payload_json。
+
+    审查、异常这类散落在 JSON 字段里的标记仍由调用方轻量过滤；这里只把最贵的
+    全表 COUNT 与日期匹配下推到数据库，避免库大时主线程逐条 json.loads。
+    """
+    init_db()
+    conn = _connect()
+    out = {"total": 0, "today": 0}
+    try:
+        row = conn.execute("SELECT COUNT(*) AS n FROM products").fetchone()
+        out["total"] = int(row["n"] or 0)
+        if today_key:
+            r = conn.execute(
+                "SELECT COUNT(*) AS n FROM products WHERE first_seen LIKE ?",
+                (f"%{today_key}%",)).fetchone()
+            out["today"] = int(r["n"] or 0)
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    return out
+
+
 def latest_rows(platform: str, limit: int = 0, country: str = "",
                 rank_type: str = "", category: str = "") -> List[Dict[str, Any]]:
     init_db()
@@ -814,9 +884,8 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
         return 0
     conn = _connect()
     try:
-        for platform, key in todo:
-            conn.execute("DELETE FROM products WHERE platform=? AND product_key=?",
-                         (platform, key))
+        conn.executemany(
+            "DELETE FROM products WHERE platform=? AND product_key=?", todo)
         conn.commit()
         return len(todo)
     finally:

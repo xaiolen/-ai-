@@ -247,7 +247,7 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
     <div class="modgrp" id="modgrp" title="软件业务入口"><button class="mb" data-open="selection">半自动选品</button><button class="mb" data-open="products">商品库</button><button class="mb" data-open="profit">利润测算</button></div>
     <div class="setbtn2" id="btnSettings" title="设置">&#9881;</div>
     <div class="topright">
-      <div class="pulse"><i class="led"></i><span>同步正常 · 延迟 <b id="lag" style="font-family:var(--num)">1.2</b>s</span></div>
+      <div class="pulse" title="当前为本地示例数据，未接入店铺真实后台"><i class="led" style="background:#FFD166"></i><span>示例演示 · 未接真实数据</span></div>
       <span class="tag gy" id="pf-tag">国内抖音 · 示例数据</span>
       <div class="clock"><b id="clk">00:00:00</b><i id="dte">—</i></div>
     </div>
@@ -711,7 +711,15 @@ function ec(id){
 function reg(id, fn){ BUILDERS.push({id:id, fn:fn}); }
 function buildAll(){
   var p = P(), d = D(p);
-  BUILDERS.forEach(function(b){ var c = ec(b.id); if(c) c.setOption(b.fn(p,d), true); });
+  BUILDERS.forEach(function(b){
+    var el = document.getElementById(b.id);
+    if(!el) return;
+    // 离页隐藏容器不 init/setOption，避免多页 canvas 常驻占内存与 GPU；
+    // 切回该页时 setPage 的 60ms 延迟构建会按需补上。
+    var sec = el.closest ? el.closest('.page') : null;
+    if(sec && !sec.classList.contains('on')) return;
+    var c = ec(b.id); if(c) c.setOption(b.fn(p,d), true);
+  });
 }
 
 /* ── KPI 迷你趋势 ── */
@@ -1339,6 +1347,11 @@ var PL = {
     if(r.npr < 0.08){ tag.className='tag rd'; tag.textContent='净利率告警 <8%'; }
     else if(r.npr < 0.15){ tag.className='tag am'; tag.textContent='低于目标 15%'; }
     else { tag.className='tag'; tag.textContent='净利率健康'; }
+  },
+  _liveTimer: null,
+  liveDebounced: function(){
+    if(PL._liveTimer) clearTimeout(PL._liveTimer);
+    PL._liveTimer = setTimeout(PL.live, 120);
   }
 };
 
@@ -1364,10 +1377,23 @@ function _chartsIn(pageKey){
   });
   return out;
 }
+var __pageBuildT = null;
 function setPage(key){
   document.querySelectorAll('.page').forEach(function(el){ el.classList.toggle('on', el.id === 'p-'+key); });
   document.querySelectorAll('#nav button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pg')===key); });
-  setTimeout(function(){ _chartsIn(key).forEach(function(c){ try{c.resize();}catch(e){} }); }, 60);
+  // 离页图表销毁回收，避免多页 canvas 常驻占内存；回页时由 buildAll 按需重建。
+  Object.keys(CHARTS).forEach(function(k){
+    var c = CHARTS[k]; if(!c) return;
+    var el = c.getDom(); if(!el) return;
+    var sec = el.closest ? el.closest('.page') : null;
+    if(sec && sec.id !== 'p-'+key){ try{ c.dispose(); }catch(e){} CHARTS[k] = null; }
+  });
+  // 重复切页先清旧构建定时器，避免多个 60ms 回调堆积重复 buildAll/resize。
+  if(__pageBuildT){ clearTimeout(__pageBuildT); __pageBuildT = null; }
+  __pageBuildT = setTimeout(function(){
+    __pageBuildT = null;
+    buildAll(); _chartsIn(key).forEach(function(c){ try{c.resize();}catch(e){} });
+  }, 60);
   if(window.CVFunnel) window.CVFunnel.sync();
 }
 document.getElementById('nav').addEventListener('click', function(e){
@@ -1376,8 +1402,8 @@ document.getElementById('nav').addEventListener('click', function(e){
 document.querySelectorAll('.pk').forEach(function(b){
   b.addEventListener('click', function(){ setPlatform(b.getAttribute('data-pf')); });
 });
-document.getElementById('in-cost').addEventListener('input', PL.live);
-document.getElementById('in-price').addEventListener('input', PL.live);
+document.getElementById('in-cost').addEventListener('input', PL.liveDebounced);
+document.getElementById('in-price').addEventListener('input', PL.liveDebounced);
 
 /* ══════════ 时钟 / 整屏缩放 / 实时模拟 ══════════ */
 var WK = ['周日','周一','周二','周三','周四','周五','周六'];
@@ -1385,7 +1411,6 @@ function tick(){
   var dt = new Date(), q = function(n){ return n<10 ? '0'+n : ''+n; };
   txt('clk', q(dt.getHours())+':'+q(dt.getMinutes())+':'+q(dt.getSeconds()));
   txt('dte', dt.getFullYear()+'.'+q(dt.getMonth()+1)+'.'+q(dt.getDate())+'  '+WK[dt.getDay()]);
-  txt('lag', (1.0 + Math.random()*0.5).toFixed(1));
 }
 var stage = document.getElementById('stage');
 function fitStage(){ var k = Math.min(window.innerWidth/1920, window.innerHeight/1080); window.__SC__ = k; stage.style.zoom = k; }
@@ -1406,6 +1431,8 @@ if(window.CVFunnel) window.CVFunnel.init();
 setPlatform('dy');
 setPage(INIT_PAGE);
 setInterval(function(){
+  // 仅在接入真实数据（goLive）后才做累计刷新；示例态不随机滚动，避免把假数据做成"实时"。
+  if(!window.XY || window.XY.isDemo()) return;
   var p = P(), q = 2 + Math.floor(Math.random()*7);
   p._o = (p._o||0) + q;
   p._g = (p._g||0) + q * D(p).aov;
@@ -1484,10 +1511,15 @@ setInterval(function(){
   // 宿主开机全程 alpha 0 等这个信号，收到就一次性把窗口露出来——既不会闪白，
   // 也不会先给用户看一段"窗口出来了里面空的"。1.5 秒兜底，绝不让窗口一直藏着。
   (function(){
-    var sent = 0;
-    function done(){ if(!sent){ sent = 1; send('boot:painted'); } }
+    var sent = 0, fallback = null;
+    function done(){
+      if(sent) return;
+      sent = 1;
+      if(fallback){ clearTimeout(fallback); fallback = null; }
+      send('boot:painted');
+    }
     requestAnimationFrame(function(){ requestAnimationFrame(done); });
-    setTimeout(done, 2500);
+    fallback = setTimeout(done, 2500);
   })();
   window.addEventListener('error', function(e){
     var f = String(e.filename||'').split('/').pop();
@@ -1506,6 +1538,7 @@ setInterval(function(){
       else t[k] = v;
     }
   }
+  var __live = false;
   window.XY = {
     platform: function(k){ try{ setPlatform(k); return true; }catch(e){ return false; } },
     page: function(k){ try{ setPage(k); return true; }catch(e){ return false; } },
@@ -1518,13 +1551,14 @@ setInterval(function(){
       }catch(e){ return false; }
     },
     goLive: function(label){
+      __live = true;
       try{
         var tag = document.getElementById('pf-tag');
         if(tag){ tag.className = 'tag'; tag.textContent = label || '实时数据'; }
         return true;
       }catch(e){ return false; }
     },
-    isDemo: function(){ return true; }
+    isDemo: function(){ return !__live; }
   };
 })();
 </script>

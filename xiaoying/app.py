@@ -22,6 +22,27 @@ import tkinter as tk
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# 聊天意图判定高频正则预编译：每条用户消息都要走一遍，避免重复 re.compile。
+_RE_GREETING = re.compile(r"(你好|您好|谢谢|谢谢你|你是谁|你叫什么|早上好|晚上好)")
+_RE_DATE_Q = re.compile(
+    r"(现在|今天|明天|昨天|后天)?(是)?(几月几号|几号|星期几|周几|礼拜几|"
+    r"什么日期|日期|时间|几点|现在几点|多少号)")
+_RE_QUESTION = re.compile(r"^(怎么|为什么|什么是|是什么|谁是|介绍|解释|说说)")
+_RE_ACTION_HINT = re.compile(
+    r"(打开|关闭|点击|双击|右键|输入|发送|发给|搜索|搜一下|帮我查|查一下|查查|查|"
+    r"热榜|榜单|排行|热搜|抖音|下载|安装|卸载|截图|操作|运行程序|运行软件|运行脚本|运行命令|运行一下|抓取|导出|保存到|新建|删掉|删除|复制|粘贴|"
+    r"滚动|登录|进入|去查|找一下|给我找|帮我下|帮我打开|帮我点|去打开|"
+    r"帮我把|帮我在|替我|操控|操作我的电脑|操作电脑|桌面|鼠标|键盘|屏幕上|"
+    r"整理|重命名|移动文件|打开文件|关闭窗口|切换窗口|网页|资料|最新|新闻|"
+    r"搜一搜|搜搜|查询|查下|下载文件)")
+_RE_QUESTION_ACTION = re.compile(
+    r"(打开|关闭|点击|输入|发送|搜索|搜一下|查一下|查查|下载|安装|截图|操作|运行|抓取|导出)")
+_RE_CORRECT = re.compile(r"^(?:纠正|模型纠正|答错了)\s*[：:]\s*(.+)$", re.S)
+_RE_FORGET = re.compile(r"^(?:删除偏好|忘记偏好|忘掉偏好|忘记|删除记忆)\s*[：:]?\s*(.+)$", re.S)
+_RE_REMEMBER = re.compile(r"^(?:记住|偏好|以后都|别忘了)\s*[：:]?\s*(.+)$", re.S)
+_RE_KV = re.compile(r"^(.+?)\s*[：=]\s*(.+)$", re.S)
+_RE_CANVAS = re.compile(r"^(把|将|在最后|在开头|删掉|删除|改成|换成|加一步|调整|改一下)")
+
 from PIL import Image, ImageTk
 
 from . import theme, glass, activity, __version__
@@ -299,7 +320,8 @@ class App(tk.Tk):
         # 那部分由 _startup_selfcheck 里的 auto_fix 开关管。
         threading.Thread(target=self._startup_selfcheck,
                          name="selfcheck-boot", daemon=True).start()
-        self._refresh_model_catalog()
+        threading.Thread(target=self._refresh_model_catalog,
+                         name="model-catalog", daemon=True).start()
         # 日志修剪：纯文件操作，放后台跑，不占启动时间
         threading.Thread(target=self._trim_logs_boot, name="log-trim",
                          daemon=True).start()
@@ -2225,7 +2247,7 @@ class App(tk.Tk):
 
         # 轻量反馈闭环：用户用“纠正：……”记下正确答案，不训练权重，
         # 只作为后续同类请求的少样本参考。不会把这句话发给模型。
-        m = re.match(r"^(?:纠正|模型纠正|答错了)\s*[：:]\s*(.+)$", text, flags=re.S)
+        m = _RE_CORRECT.match(text)
         if m:
             corr = m.group(1).strip()
             if corr:
@@ -2250,7 +2272,7 @@ class App(tk.Tk):
                 self._append_chat("bot", "已记下的长期偏好：\n" + "\n".join(lines))
             return
 
-        md = re.match(r"^(?:删除偏好|忘记偏好|忘掉偏好|忘记|删除记忆)\s*[：:]?\s*(.+)$", text, flags=re.S)
+        md = _RE_FORGET.match(text)
         if md:
             key = md.group(1).strip()
             from . import memory_store
@@ -2268,10 +2290,10 @@ class App(tk.Tk):
 
         # 长期偏好：用户说「记住：xxx=yyy」「以后都 xxx」，写入本地长期记忆，
         # 后续对话/执行自动带上；只存本机 runtime/memory.json，不上传。
-        mp = re.match(r"^(?:记住|偏好|以后都|别忘了)\s*[：:]?\s*(.+)$", text, flags=re.S)
+        mp = _RE_REMEMBER.match(text)
         if mp:
             rest = mp.group(1).strip()
-            kv = re.match(r"^(.+?)\s*[：=]\s*(.+)$", rest, flags=re.S)
+            kv = _RE_KV.match(rest)
             key, val = (kv.group(1).strip(), kv.group(2).strip()) if kv else ("常用要求", rest)
             if key and val:
                 try:
@@ -2315,7 +2337,7 @@ class App(tk.Tk):
 
         # ---- 改流程指令：走 canvas 建议卡片，不直接改 ----
         if (self.assistant.available and self.wf.steps and
-                re.match(r"^(把|将|在最后|在开头|删掉|删除|改成|换成|加一步|调整|改一下)", text)):
+                _RE_CANVAS.match(text)):
             self._suggest_canvas(text)
             return
 
@@ -2338,25 +2360,13 @@ class App(tk.Tk):
         core = text.strip().strip("，。！？!? ")
         # 纯闲聊/纯日期问答不走执行路由；只要句子里出现“查/搜/打开/下载”
         # 这类动作，即使带“今天”也照样去执行，不能再被“今天”误判成闲聊。
-        if re.fullmatch(r"(你好|您好|谢谢|谢谢你|你是谁|你叫什么|早上好|晚上好)", core):
+        if _RE_GREETING.fullmatch(core):
             return False
-        if re.fullmatch(
-                r"(现在|今天|明天|昨天|后天)?(是)?(几月几号|几号|星期几|周几|礼拜几|"
-                r"什么日期|日期|时间|几点|现在几点|多少号)",
-                core):
+        if _RE_DATE_Q.fullmatch(core):
             return False
-        if re.match(r"^(怎么|为什么|什么是|是什么|谁是|介绍|解释|说说)", core) and not re.search(
-                r"(打开|关闭|点击|输入|发送|搜索|搜一下|查一下|查查|下载|安装|截图|操作|运行|抓取|导出)",
-                core):
+        if _RE_QUESTION.match(core) and not _RE_QUESTION_ACTION.search(core):
             return False
-        return bool(re.search(
-            r"(打开|关闭|点击|双击|右键|输入|发送|发给|搜索|搜一下|帮我查|查一下|查查|查|"
-            r"热榜|榜单|排行|热搜|抖音|下载|安装|卸载|截图|操作|运行程序|运行软件|运行脚本|运行命令|运行一下|抓取|导出|保存到|新建|删掉|删除|复制|粘贴|"
-            r"滚动|登录|进入|去查|找一下|给我找|帮我下|帮我打开|帮我点|去打开|"
-            r"帮我把|帮我在|替我|操控|操作我的电脑|操作电脑|桌面|鼠标|键盘|屏幕上|"
-            r"整理|重命名|移动文件|打开文件|关闭窗口|切换窗口|网页|资料|最新|新闻|"
-            r"搜一搜|搜搜|查询|查下|下载文件)",
-            core))
+        return bool(_RE_ACTION_HINT.search(core))
 
     def _run_action(self, text: str):
         """复用执行层：能生成的直接生成，能读网页的走浏览器，其余走 CUA。"""
@@ -3433,8 +3443,6 @@ class App(tk.Tk):
         win.configure(bg=C["bg"])
         win.geometry("640x460")
         win.transient(parent or self)
-        st = cache_cleaner.stats()
-        bst = cache_cleaner.browser_cache_stats()
         labels = {"logs": "日志文字", "failures": "失败截图", "images": "商品主图",
                   "exports": "导出快照", "tmp": "临时文件", "img_search": "搜款主图"}
         body = tk.Frame(win, bg=C["bg"])
@@ -3443,20 +3451,44 @@ class App(tk.Tk):
                  bg=C["bg"], fg=C["sub"], wraplength=580, justify="left",
                  font=(self.th["family"], 9)).pack(anchor="w", pady=(0, 8))
         vars_map = {}
+        # 统计先建占位标签引用，后台 rglob 算完再回填文字，避免打开弹窗时主线程扫目录。
+        stat_labels = {}
         for key, label in labels.items():
-            s = st.get(key) or {}
             v = tk.BooleanVar(value=True)
             vars_map[key] = v
-            tk.Checkbutton(body, text=f"{label}：{int(s.get('files', 0))} 个 / {s.get('mb', 0)} MB / 最旧 {s.get('oldest_days', 0)} 天",
-                           variable=v, bg=C["bg"], fg=C["sub"], selectcolor=C["panel2"],
-                           activebackground=C["bg"], activeforeground=C["text"],
-                           anchor="w", font=(self.th["family"], 9)).pack(anchor="w", pady=2)
+            lb = tk.Checkbutton(body, text=f"{label}：统计中…",
+                                variable=v, bg=C["bg"], fg=C["sub"], selectcolor=C["panel2"],
+                                activebackground=C["bg"], activeforeground=C["text"],
+                                anchor="w", font=(self.th["family"], 9))
+            lb.pack(anchor="w", pady=2)
+            stat_labels[key] = lb
         browser_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(body, text=f"浏览器 Cache / Code Cache：{int(bst.get('files', 0))} 个 / {bst.get('mb', 0)} MB"
+        bst_lb = tk.Checkbutton(body, text="浏览器 Cache / Code Cache：统计中…"
                                   "（不删登录资料，浏览器开着也能清）",
-                       variable=browser_var, bg=C["bg"], fg=C["sub"], selectcolor=C["panel2"],
-                       activebackground=C["bg"], activeforeground=C["text"], anchor="w",
-                       font=(self.th["family"], 9)).pack(anchor="w", pady=(8, 2))
+                                variable=browser_var, bg=C["bg"], fg=C["sub"],
+                                selectcolor=C["panel2"],
+                                activebackground=C["bg"], activeforeground=C["text"], anchor="w",
+                                font=(self.th["family"], 9))
+        bst_lb.pack(anchor="w", pady=(8, 2))
+
+        def _fill_stats() -> None:
+            try:
+                st = cache_cleaner.stats()
+                bst = cache_cleaner.browser_cache_stats()
+            except Exception:
+                st, bst = {}, {}
+            def apply() -> None:
+                if not win.winfo_exists():
+                    return
+                for key, lb in stat_labels.items():
+                    s = st.get(key) or {}
+                    lb.configure(text=f"{labels[key]}：{int(s.get('files', 0))} 个 / "
+                                       f"{s.get('mb', 0)} MB / 最旧 {s.get('oldest_days', 0)} 天")
+                bst_lb.configure(text=f"浏览器 Cache / Code Cache：{int(bst.get('files', 0))} 个 / "
+                                      f"{bst.get('mb', 0)} MB（不删登录资料，浏览器开着也能清）")
+            self.after(0, apply)
+
+        threading.Thread(target=_fill_stats, name="cache-stats", daemon=True).start()
         days_row = tk.Frame(body, bg=C["bg"])
         days_row.pack(anchor="w", pady=(8, 0))
         tk.Label(days_row, text="保留最近天数", bg=C["bg"], fg=C["sub"],
@@ -3487,37 +3519,53 @@ class App(tk.Tk):
             if days not in cache_cleaner.KEEP_DAYS_CHOICES:
                 days = cache_cleaner.DEFAULT_KEEP_DAYS
             cats = [k for k, v in vars_map.items() if v.get()]
-            out = cache_cleaner.clean(cats, days=days)
-            db_out = cache_cleaner.clean_db_history(days)
-            db_rows = 0
-            for part in (db_out.get("selection") or {}, db_out.get("runs") or {}):
-                if isinstance(part, dict):
-                    db_rows += sum(int(v) for v in part.values() if isinstance(v, (int, float)))
-            browser_note = ""
-            if browser_var.get():
+            want_browser = bool(browser_var.get())
+            # 扫描目录与删文件挪后台线程，避免大缓存目录 rglob 把主线程卡住；
+            # 清理中按钮置忙，结果回主线程再写。
+            result.configure(text="正在清理缓存…", fg=C["sub"])
+
+            def work() -> None:
                 try:
-                    from .browser import browser
-                    b = browser()
-                    if b.running():
-                        # 浏览器开着时走 WebView2 原生清理，避免文件被占用；不删 Cookie
-                        br = b.clear_cache()
-                        if br.get("ok"):
-                            out["mb"] = round(out.get("mb", 0) + br.get("freed_mb", 0), 1)
-                            browser_note = f"浏览器缓存释放 {br.get('freed_mb', 0)} MB（登录状态保留）。"
-                        else:
-                            browser_note = "浏览器缓存清理失败：" + str(br.get("error") or br)
-                    else:
-                        br = cache_cleaner.clean_browser_cache()
-                        out["deleted"] += br.get("deleted", 0)
-                        out["mb"] = round(out.get("mb", 0) + br.get("mb", 0), 1)
-                        browser_note = f"浏览器缓存释放 {br.get('mb', 0)} MB（登录状态保留）。"
+                    out = cache_cleaner.clean(cats, days=days)
+                    db_out = cache_cleaner.clean_db_history(days)
+                    db_rows = 0
+                    for part in (db_out.get("selection") or {}, db_out.get("runs") or {}):
+                        if isinstance(part, dict):
+                            db_rows += sum(int(v) for v in part.values() if isinstance(v, (int, float)))
+                    browser_note = ""
+                    if want_browser:
+                        try:
+                            from .browser import browser
+                            b = browser()
+                            if b.running():
+                                # 浏览器开着时走 WebView2 原生清理，避免文件被占用；不删 Cookie
+                                br = b.clear_cache()
+                                if br.get("ok"):
+                                    out["mb"] = round(out.get("mb", 0) + br.get("freed_mb", 0), 1)
+                                    browser_note = f"浏览器缓存释放 {br.get('freed_mb', 0)} MB（登录状态保留）。"
+                                else:
+                                    browser_note = "浏览器缓存清理失败：" + str(br.get("error") or br)
+                            else:
+                                br = cache_cleaner.clean_browser_cache()
+                                out["deleted"] += br.get("deleted", 0)
+                                out["mb"] = round(out.get("mb", 0) + br.get("mb", 0), 1)
+                                browser_note = f"浏览器缓存释放 {br.get('mb', 0)} MB（登录状态保留）。"
+                        except Exception as exc:
+                            browser_note = f"浏览器缓存清理失败：{exc}"
+                    self.cfg.setdefault("cache", {})["keep_days"] = days
+                    db_note = f"；清理历史记录 {db_rows} 条" if db_rows else ""
+                    text = (f"已删除 {out.get('deleted')} 个文件，释放 {out.get('mb')} MB{db_note}。\n"
+                            + browser_note).strip()
+                    fg = C["ok"] if "失败" not in browser_note else C["warn"]
+                    self.after(0, lambda: (
+                        result.configure(text=text, fg=fg),
+                        self.log(f"手动清理缓存：{out.get('deleted')} 个文件 / {out.get('mb')} MB{db_note}；{browser_note}", "ok"),
+                    ))
                 except Exception as exc:
-                    browser_note = f"浏览器缓存清理失败：{exc}"
-            self.cfg.setdefault("cache", {})["keep_days"] = days
-            db_note = f"；清理历史记录 {db_rows} 条" if db_rows else ""
-            result.configure(text=(f"已删除 {out.get('deleted')} 个文件，释放 {out.get('mb')} MB{db_note}。\n"
-                                   + browser_note).strip(), fg=C["ok"] if "失败" not in browser_note else C["warn"])
-            self.log(f"手动清理缓存：{out.get('deleted')} 个文件 / {out.get('mb')} MB{db_note}；{browser_note}", "ok")
+                    self.after(0, lambda: result.configure(
+                        text=f"清理失败：{exc}", fg=C["warn"]))
+
+            threading.Thread(target=work, name="cache-clean", daemon=True).start()
 
         self._btn(win, "关闭", win.destroy, kind="ghost").pack(side="right", padx=(8, 16), pady=14)
         self._btn(win, "开始清理", do_clean, kind="primary").pack(side="right", pady=14)

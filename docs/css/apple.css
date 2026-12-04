@@ -141,8 +141,8 @@ input:focus,.inp:focus,select:focus{
   box-shadow:0 0 0 3px rgba(10,132,255,.25) !important;
 }
 
-/* ── 10. 动效：只保留必要的过渡，装饰动画全部停掉 ───────────────────── */
-*{animation-duration:0s !important;animation-iteration-count:1 !important}
+/* ── 10. 动效：循环/装饰动画停掉；短入场与过渡保留（见第 15 层质感规则） ── */
+*{animation-iteration-count:1 !important}
 *{scroll-behavior:auto !important}
 
 /* ── 11. 滚动条：细、无按钮，苹果式 ────────────────────────────────── */
@@ -227,3 +227,157 @@ h1{line-height:1.18 !important;margin:0 !important}
 /* 标题与副标题之间再留一口气，中文字形下沿不贴 */
 h1{line-height:1.3 !important}
 h1 s,.h1row s,h1 span.sub{margin-top:10px !important}
+
+/* ════════════════════════════════════════════════════════════════════════
+   15. 精致质感层 · Apple-style depth & craft
+   目标：跳出"纯色方块"，做出有层次、有光影、有材质的高级外国风。
+   性能口径：只用静态分层阴影 / 单边高光 / transform / opacity；
+   不引入大面积实时 backdrop-filter（那是本机卡顿主因）；动效短、可被系统降级。
+   ════════════════════════════════════════════════════════════════════════ */
+:root{
+  /* 柔和分层阴影：近层贴边、远层弥散，冷调蓝黑，不做硬黑边 */
+  --ap-shadow-1: 0 1px 2px rgba(0,0,0,.32), 0 1px 1px rgba(0,0,0,.20);
+  --ap-shadow-2: 0 6px 16px rgba(0,0,0,.38), 0 2px 6px rgba(0,0,0,.24);
+  --ap-shadow-3: 0 16px 40px rgba(0,0,0,.46), 0 4px 12px rgba(0,0,0,.28);
+  /* 顶部高光发丝边：模拟材质受光 */
+  --ap-highlight: inset 0 1px 0 rgba(255,255,255,.08);
+  --ap-highlight-soft: inset 0 1px 0 rgba(255,255,255,.05);
+  /* 圆角阶梯：大卡 22 / 中件 14 / 小件 10 / 胶囊 999 */
+  --ap-r-lg:22px; --ap-r-md:14px; --ap-r-sm:10px;
+  /* 缓动：苹果常用的标准曲线，起收利落 */
+  --ap-ease: cubic-bezier(.32,.72,0,1);
+  --ap-ease-spring: cubic-bezier(.34,1.4,.4,1);
+  /* 主强调色：优先跟随页面自己的 --sel/--accent，缺省回退苹果蓝，避免把品牌色强改蓝 */
+  --ap-brand: var(--sel, var(--accent, #0a84ff));
+}
+
+/* 背景不再是一片死黑：叠一层极缓的竖向冷调渐变，分层感来自底色而非重装饰 */
+html,body{
+  background:
+    radial-gradient(1200px 700px at 78% -10%, rgba(255,255,255,.05), transparent 60%),
+    radial-gradient(1000px 600px at -10% 110%, rgba(48,209,88,.05), transparent 55%),
+    var(--ap-bg) !important;
+}
+
+/* ── 卡片 / 面板：分层浮起 + 顶光 + 柔和投影 ─────────────────────────── */
+.card,.kpi,.panel,.tile,section.card,.grid>.card,.cards>.card{
+  border-radius:var(--ap-r-lg) !important;
+  border:1px solid var(--ap-line-soft) !important;
+  box-shadow:var(--ap-shadow-1), var(--ap-highlight) !important;
+  background:linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,0) 40%),
+             var(--ap-surface) !important;
+  transition:transform .22s var(--ap-ease), box-shadow .22s var(--ap-ease),
+             border-color .22s var(--ap-ease), background-color .22s var(--ap-ease) !important;
+}
+/* KPI / 小磁贴更轻一档圆角与阴影 */
+.kpi,.tile{border-radius:var(--ap-r-md) !important; box-shadow:var(--ap-shadow-1), var(--ap-highlight-soft) !important}
+/* 悬停：浮起 3px + 投影加深 + 高光边提亮，反馈明确但不跳 */
+.card:hover,.kpi:hover,.tile:hover,section.card:hover{
+  transform:translateY(-3px) !important;
+  border-color:rgba(255,255,255,.18) !important;
+  box-shadow:var(--ap-shadow-2), var(--ap-highlight) !important;
+}
+/* 选中/激活态卡片：主色细边 + 内发光 */
+.card.on,.card.active,.tile.on{
+  border-color:var(--ap-brand) !important;
+  box-shadow:0 0 0 1px rgba(255,255,255,.08), var(--ap-shadow-2), var(--ap-highlight) !important;
+}
+
+/* ── 按钮：材质高光 + 按压回弹 + 层级色彩 ───────────────────────────── */
+.btn,button,.pill,.tab,.primary{
+  border-radius:var(--ap-r-sm) !important;
+  font-weight:500;
+  letter-spacing:.1px;
+  box-shadow:var(--ap-shadow-1), var(--ap-highlight-soft) !important;
+  transition:transform .16s var(--ap-ease-spring), background-color .16s var(--ap-ease),
+             border-color .16s var(--ap-ease), box-shadow .16s var(--ap-ease),
+             color .16s var(--ap-ease) !important;
+}
+/* 主按钮：实色渐变 + 更明显的顶光，像实体按键 */
+.btn.pri,.primary,.pill.on{
+  background:linear-gradient(180deg, rgba(255,255,255,.14), rgba(255,255,255,0) 45%),
+             var(--ap-blue) !important;
+  box-shadow:0 1px 2px rgba(0,0,0,.35), 0 0 0 1px rgba(255,255,255,.08) inset,
+             var(--ap-highlight) !important;
+}
+.btn.pri:hover,.primary:hover,.pill.on:hover{
+  filter:brightness(1.08);
+  transform:translateY(-1px) !important;
+  box-shadow:var(--ap-shadow-2), var(--ap-highlight) !important;
+}
+.btn.pri:active,.primary:active,.pill.on:active{transform:scale(.97) translateY(0) !important}
+/* 次级按钮：描边玻璃面 */
+.btn:not(.pri),.pill:not(.on),.tab{
+  background:linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,0) 50%),
+             var(--ap-surface-2) !important;
+  border:1px solid var(--ap-line) !important;
+}
+.btn:not(.pri):hover,.pill:not(.on):hover,.tab:hover{
+  background-color:var(--ap-surface-3) !important;
+  border-color:rgba(255,255,255,.2) !important;
+  transform:translateY(-1px) !important;
+}
+button:disabled,.btn:disabled{opacity:.45;cursor:not-allowed;transform:none !important;box-shadow:none !important}
+
+/* ── 侧边导航：胶囊激活态 + 左侧指示条呼吸 ───────────────────────────── */
+.nav button,#nav button{
+  border-radius:var(--ap-r-sm) !important;
+  transition:background-color .18s var(--ap-ease), color .18s var(--ap-ease),
+             transform .18s var(--ap-ease) !important;
+}
+.nav button:hover,#nav button:hover{transform:translateX(2px) !important}
+.nav button.on,#nav button.on{
+  background:linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,0) 55%),
+             var(--ap-surface-3) !important;
+  box-shadow:var(--ap-shadow-1), var(--ap-highlight-soft) !important;
+}
+.nav button.on::before{
+  background:var(--ap-blue) !important;
+  box-shadow:0 0 8px var(--ap-brand) !important;
+}
+
+/* ── 输入 / 下拉 / 搜索：内凹材质 + 聚焦光环 ─────────────────────────── */
+input,select,textarea,.search{
+  border-radius:var(--ap-r-sm) !important;
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.25), var(--ap-highlight-soft) !important;
+  transition:border-color .16s var(--ap-ease), box-shadow .16s var(--ap-ease) !important;
+}
+input:focus,select:focus,textarea:focus,.search:focus-within{
+  border-color:var(--ap-brand) !important;
+  box-shadow:0 0 0 3px rgba(255,255,255,.10), inset 0 1px 2px rgba(0,0,0,.2) !important;
+}
+
+/* ── 表格：行分层 + 悬停提亮 + 表头材质 ─────────────────────────────── */
+table thead th{
+  background:linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,0) 60%) !important;
+  border-bottom:1px solid var(--ap-line) !important;
+}
+tbody tr{transition:background-color .14s var(--ap-ease), transform .14s var(--ap-ease) !important}
+tbody tr:hover td{background:rgba(255,255,255,.05) !important}
+tbody tr.selected td,tbody tr.on td{background:rgba(255,255,255,.07) !important}
+
+/* ── 标签 / 胶囊状态：轻投影 + 饱和底色 ─────────────────────────────── */
+.chip,.tag,.badge{
+  border-radius:999px !important;
+  box-shadow:var(--ap-shadow-1), var(--ap-highlight-soft) !important;
+  border:1px solid var(--ap-line-soft) !important;
+}
+
+/* ── 微动效：入场 stagger 感 + 悬停位移，短而克制 ────────────────────── */
+@keyframes apRise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.card,.kpi,.tile,.panel{animation:apRise .3s var(--ap-ease) both}
+.card:nth-child(2),.kpi:nth-child(2){animation-delay:.04s}
+.card:nth-child(3),.kpi:nth-child(3){animation-delay:.08s}
+.card:nth-child(4),.kpi:nth-child(4){animation-delay:.12s}
+
+/* 进度条：轨道内凹 + 填充渐变微光 */
+.prog{box-shadow:inset 0 1px 2px rgba(0,0,0,.3) !important}
+.prog i{
+  background:linear-gradient(90deg, var(--ap-brand), var(--ap-blue)) !important;
+  box-shadow:0 0 10px rgba(255,255,255,.18) !important;
+}
+
+/* 尊重系统减弱动效：关闭动画与位移 */
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}
+}

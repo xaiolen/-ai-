@@ -204,7 +204,9 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "XiaoyingGateway/2.0"
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        print(f"[gateway] {self.address_string()} {fmt % args}")
+        # 本地网关每请求都打控制台会刷屏；默认静默，需要排查时由配置打开。
+        if os.environ.get("XY_GATEWAY_LOG") == "1":
+            print(f"[gateway] {self.address_string()} {fmt % args}")
 
     # ------------------------------------------------------------ HTTP
     def _token_ok(self) -> bool:
