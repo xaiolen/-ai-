@@ -77,9 +77,12 @@ def _connect() -> sqlite3.Connection:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=8000")
+        # 打开后探一次页头；坏库（截断/非 db）可能在连接阶段不报错，
+        # 到首条查询才抛 DatabaseError，这里提前识别并归档重建。
+        conn.execute("PRAGMA user_version").fetchone()
         return conn
     except sqlite3.Error:
-        # 坏库（截断/非 db）在打开或设 WAL 时就报错：先归档坏文件再建新库。
+        # 坏库（截断/非 db）在打开、设 WAL 或探页头时就报错：先归档坏文件再建新库。
         try:
             _rebuild_corrupt_db(None)
         except Exception:
@@ -156,16 +159,37 @@ def _rebuild_corrupt_db(conn: Optional[sqlite3.Connection] = None) -> None:
             conn.close()
         except Exception:
             pass
+    # Windows 上 close 后句柄释放有延迟，稍候再移动，避免坏文件被占用残留。
+    time.sleep(0.25)
     bak_dir = OUTPUT_DIR / "corrupt"
     bak_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     for suffix in ("", "-wal", "-shm"):
         f = DB_PATH.with_name(DB_PATH.name + suffix)
-        if f.exists():
+        if not f.exists():
+            continue
+        moved = False
+        for _ in range(3):
             try:
                 shutil.move(str(f), str(bak_dir / f"{DB_PATH.name}{suffix}.{stamp}"))
+                moved = True
+                break
             except Exception:
+                time.sleep(0.15)
+        if moved:
+            continue
+        # 移不走（占用/权限）：先尝试删除；仍被占用时截断清空文件内容，
+        # 让新连接基于空文件建库，而不是保留坏页被再次读到。
+        try:
+            f.unlink()
+            continue
+        except Exception:
+            pass
+        try:
+            with open(f, "wb"):
                 pass
+        except Exception:
+            pass
 
 
 _SCHEMA_SQL = """
@@ -308,7 +332,13 @@ def init_db() -> None:
         conn.commit()
     except sqlite3.Error:
         # 主库损坏：归档坏文件（含 WAL/SHM）后重建空库，不让坏库阻断启动。
-        _rebuild_corrupt_db(conn)
+        # 旧连接可能尚未成功建立、仍持有坏文件句柄，这里不把它传进归档；
+        # 由下方 _connect() 在干净状态下重新归档并建新库。
+        try:
+            conn.close()
+        except Exception:
+            pass
+        _rebuild_corrupt_db(None)
         try:
             _DB_INIT_DONE = None
             conn = _connect()
