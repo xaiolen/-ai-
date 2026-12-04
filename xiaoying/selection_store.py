@@ -64,17 +64,30 @@ def product_key(platform: str, row: Dict[str, Any]) -> str:
     scope_hash = hashlib.sha1(scope.encode("utf-8")).hexdigest()[:8]
     if pid:
         return f"id:{pid}|{scope_hash}"
-    basis = "%s|%s|%s|%s" % (platform, row.get("标题") or "", row.get("店铺") or "", scope)
+    basis = "%s|%s|%s|%s|%s" % (
+        platform, row.get("标题") or "", row.get("店铺") or "",
+        row.get("商品链接") or row.get("TikTok链接") or "", scope)
     return "hash:" + hashlib.sha1(basis.encode("utf-8")).hexdigest()[:20]
 
 
 def _connect() -> sqlite3.Connection:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=20)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=8000")
-    return conn
+    try:
+        conn = sqlite3.connect(str(DB_PATH), timeout=20)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=8000")
+        return conn
+    except sqlite3.Error:
+        # 坏库（截断/非 db）在打开或设 WAL 时就报错：先归档坏文件再建新库。
+        try:
+            _rebuild_corrupt_db(None)
+        except Exception:
+            pass
+        conn = sqlite3.connect(str(DB_PATH), timeout=20)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=8000")
+        return conn
 
 
 def _merge_legacy_duplicates(conn: sqlite3.Connection) -> None:
@@ -136,14 +149,26 @@ def _merge_legacy_duplicates(conn: sqlite3.Connection) -> None:
             )
 
 
-def init_db() -> None:
-    global _DB_INIT_DONE
-    if _DB_INIT_DONE == str(DB_PATH):
-        return
-    conn = _connect()
-    try:
-        conn.executescript(
-            """
+def _rebuild_corrupt_db(conn: Optional[sqlite3.Connection] = None) -> None:
+    """主库损坏（截断/非 db/页读不出）时归档坏文件并重建空库，避免阻断采集启动。"""
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    bak_dir = OUTPUT_DIR / "corrupt"
+    bak_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    for suffix in ("", "-wal", "-shm"):
+        f = DB_PATH.with_name(DB_PATH.name + suffix)
+        if f.exists():
+            try:
+                shutil.move(str(f), str(bak_dir / f"{DB_PATH.name}{suffix}.{stamp}"))
+            except Exception:
+                pass
+
+
+_SCHEMA_SQL = """
             CREATE TABLE IF NOT EXISTS products (
                 platform TEXT NOT NULL,
                 product_key TEXT NOT NULL,
@@ -261,7 +286,15 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_watchlist_platform_added
                 ON watchlist(platform, added_at);
             """
-        )
+
+
+def init_db() -> None:
+    global _DB_INIT_DONE
+    if _DB_INIT_DONE == str(DB_PATH):
+        return
+    conn = _connect()
+    try:
+        conn.executescript(_SCHEMA_SQL)
         try:
             version = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
             if version < 1:
@@ -273,8 +306,25 @@ def init_db() -> None:
             # 迁移失败不能挡住正常采集；下次启动再试。
             pass
         conn.commit()
+    except sqlite3.Error:
+        # 主库损坏：归档坏文件（含 WAL/SHM）后重建空库，不让坏库阻断启动。
+        _rebuild_corrupt_db(conn)
+        try:
+            _DB_INIT_DONE = None
+            conn = _connect()
+            conn.executescript(_SCHEMA_SQL)
+            conn.commit()
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
     finally:
-        conn.close()
+        try:
+            conn.close()
+        except Exception:
+            pass
     _DB_INIT_DONE = str(DB_PATH)
 
 
@@ -620,7 +670,7 @@ def export_outcomes(platform: str = "", stamp: str = "") -> str:
                 "记录时间": r.get("updated_at") or "",
                 "平台": r.get("platform") or "",
                 "商品ID": r.get("product_id") or "",
-                "标题": r.get("title") or "",
+                "标题": csv_cell(r.get("title") or ""),
                 "结果标签": r.get("label") or "",
                 "是否成功": "成功" if int(r.get("success") or 0) else "失败",
                 "7天销量": r.get("sales7") or 0,
@@ -630,7 +680,7 @@ def export_outcomes(platform: str = "", stamp: str = "") -> str:
                 "实际利润": r.get("profit") or 0,
                 "退货率%": r.get("return_rate") or 0,
                 "规则分": r.get("rule_score") or 0,
-                "备注": r.get("note") or "",
+                "备注": csv_cell(r.get("note") or ""),
             })
     return str(path)
 

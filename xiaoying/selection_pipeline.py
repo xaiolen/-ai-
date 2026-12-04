@@ -563,6 +563,14 @@ def _result(resp: Dict[str, Any], default: Any = None) -> Any:
     return default
 
 
+def _safe_eval(b: Any, js: str, default: Any = None) -> Any:
+    """浏览器 eval 掉线/抛错时回落默认值，不让翻页/读表因异常冒泡中断整轮。"""
+    try:
+        return _result(b.eval(js), default)
+    except Exception:
+        return default
+
+
 class SelectionPipeline:
     def __init__(self, cfg: Dict[str, Any], emit: Callable[[Dict[str, Any]], None],
                  stop_event: Optional[threading.Event] = None,
@@ -870,13 +878,16 @@ class SelectionPipeline:
                 "佣金比例": p.get("佣金比例"), "关联达人": p.get("关联达人数"),
                 "商品链接": p.get("商品链接"), "TikTok链接": p.get("TikTok链接"),
                 "采集方式": "FastMoss API",
-                "运费": "", "商品卡占比": 0, "视频占比": 0, "直播占比": 0,
+                "运费": "", "商品卡占比": "", "视频占比": "", "直播占比": "",
                 "7天数据来源": "API",
                 "销量口径": "API近7天",
                 "数据可信度": ("高" if (num(p.get("近7天销量")) > 0 and p.get("商品ID"))
                               else ("中" if p.get("商品ID") else "低")),
             }
-            self._add_row(raw)
+            try:
+                self._add_row(raw)
+            except Exception as exc:
+                self.log(f"API 第 {rank} 名入库失败，已跳过该条：{exc}", "warn")
             time.sleep(0.05)
         self.log(f"额度模式完成，{len(self.rows)} 条。", "ok")
 
@@ -1034,7 +1045,7 @@ class SelectionPipeline:
     def _inspect_page(self) -> None:
         """开跑前先上前看页面：加载、表头、阻断提示。通过才放行采集。"""
         b = browser()
-        res = _result(b.eval(_JS_PREFLIGHT)) or {}
+        res = _safe_eval(b, _JS_PREFLIGHT, {}) or {}
         if not res:
             self._vision_recheck("读不到页面状态，可能浏览器卡住或页面被拦截")
             return
@@ -1169,13 +1180,22 @@ class SelectionPipeline:
                 if rank > self.end_rank:
                     break
                 self._wait_if_paused()
-                detail = self._capture_one(idx, item, heads, rank)
-                self._add_row(detail)
+                try:
+                    detail = self._capture_one(idx, item, heads, rank)
+                    self._add_row(detail)
+                except Exception as exc:
+                    # 单条解析/归一化/写库异常不能中断整页采集；记 warn 跳过该条继续下一条。
+                    self.log(f"第 {rank} 名采集失败，已跳过该条：{exc}", "warn")
                 self.processed += 1
                 self.emit({"type": "progress", "done": self.processed,
                            "total": self._total_hint(),
                            "text": f"第 {rank} 名"})
-                time.sleep(float(self.cfg.get("interval") or 0.9))
+                # 间隔钳制在 0.2~10 秒：避免配置负数/非法值导致空转或长时间挂起。
+                try:
+                    interval = float(self.cfg.get("interval") or 0.9)
+                except (TypeError, ValueError):
+                    interval = 0.9
+                time.sleep(min(10.0, max(0.2, interval)))
             page += 1
         self.log(f"网页流水线完成，{len(self.rows)} 条。", "ok")
 
@@ -1222,7 +1242,7 @@ class SelectionPipeline:
         if self.platform == "zhenghe":
             period = str(self.cfg.get("period") or "")
             if period:
-                r = _result(b.eval(_js(_JS_RANK_PERIOD, value=period)))
+                r = _safe_eval(b, _js(_JS_RANK_PERIOD, value=period), {})
                 self.log(f"榜单周期：{period} {'已切换' if r else '切换失败'}", "info" if r else "warn")
                 time.sleep(1.2)
         cat_title = "商品类目" if self.platform == "zhenghe" else "商品分类"
@@ -1284,9 +1304,9 @@ class SelectionPipeline:
                 val = str(self.cfg.get(key) or "")
                 if not val:
                     continue
-                r = _result(b.eval(_js(_JS_SET_DATE, which=which, value=val)))
+                r = _safe_eval(b, _js(_JS_SET_DATE, which=which, value=val), {})
                 time.sleep(0.8)
-                readback = str(_result(b.eval(_js(_JS_GET_DATE, which=which))) or "")
+                readback = str(_safe_eval(b, _js(_JS_GET_DATE, which=which), "") or "")
                 norm_val = val.replace("/", "-").replace(".", "-").strip()
                 norm_read = readback.replace("/", "-").replace(".", "-").strip()
                 if not r or norm_val not in norm_read:
@@ -1323,13 +1343,13 @@ class SelectionPipeline:
             return False
 
         def read_current() -> str:
-            r = _result(b.eval(_js(_JS_READ_VALUE, titles=titles))) or {}
+            r = _safe_eval(b, _js(_JS_READ_VALUE, titles=titles), {}) or {}
             cur = self._norm_text(str(r.get("current") or ""))
             checked = [self._norm_text(x) for x in (r.get("checked") or [])]
             return cur + "|" + "|".join(checked)
 
         def click_by_text(kw: str, mode: str) -> bool:
-            r = _result(b.eval(_js(_JS_CLICK_TEXT, want=kw, mode=mode)))
+            r = _safe_eval(b, _js(_JS_CLICK_TEXT, want=kw, mode=mode), {})
             return isinstance(r, dict) and bool(r.get("ok"))
 
         # 已是目标值则短路。
@@ -1444,7 +1464,7 @@ class SelectionPipeline:
                 self.log(f"侧栏筛选“{title}”未生效，回退行内筛选：{exc}", "warn")
         res: Any = {}
         for attempt in range(3):
-            res = _result(b.eval(_js(_JS_FILTER, title=title, value=value)))
+            res = _safe_eval(b, _js(_JS_FILTER, title=title, value=value), {})
             if isinstance(res, dict) and res.get("ok"):
                 break
             time.sleep(1.0)
@@ -1455,14 +1475,14 @@ class SelectionPipeline:
                     try:
                         b.click(text=label)
                         time.sleep(0.8)
-                        res = _result(b.eval(_js(_JS_FILTER, title=title, value=value)))
+                        res = _safe_eval(b, _js(_JS_FILTER, title=title, value=value), {})
                         if isinstance(res, dict) and res.get("ok"):
                             break
                     except Exception:
                         continue
         if isinstance(res, dict) and res.get("ok"):
             time.sleep(1.2)
-            sel = _result(b.eval(_js(_JS_SELECTED, title=title))) or ""
+            sel = _safe_eval(b, _js(_JS_SELECTED, title=title), "") or ""
             sel = str(sel)
             target = re.sub(r"[\s\u00a0:：]+", "", str(value))
             if target not in re.sub(r"[\s\u00a0:：]+", "", sel):
@@ -1484,7 +1504,7 @@ class SelectionPipeline:
         opened = False
         res: Any = {}
         for _ in range(3):
-            res = _result(b.eval(_js(_JS_SIDE_OPEN, title=title, value=value, aliases=aliases)))
+            res = _safe_eval(b, _js(_JS_SIDE_OPEN, title=title, value=value, aliases=aliases), {})
             if isinstance(res, dict) and res.get("ok"):
                 if res.get("already"):
                     self.log(f"{title} → {value} 已生效（页面当前即为目标）")
@@ -1498,7 +1518,7 @@ class SelectionPipeline:
         time.sleep(1.2)
         picked = False
         for _ in range(3):
-            res = _result(b.eval(_js(_JS_SIDE_PICK, value=value)))
+            res = _safe_eval(b, _js(_JS_SIDE_PICK, value=value), {})
             if isinstance(res, dict) and res.get("ok"):
                 picked = True
                 break
@@ -1507,7 +1527,7 @@ class SelectionPipeline:
             err = res.get("err") if isinstance(res, dict) else "未知"
             raise RuntimeError(f"{title} 浮层里没找到“{value}”：{err}")
         time.sleep(1.2)
-        cur = str(_result(b.eval(_js(_JS_SIDE_CURRENT, title=title, aliases=aliases))) or "")
+        cur = str(_safe_eval(b, _js(_JS_SIDE_CURRENT, title=title, aliases=aliases), "") or "")
         target = re.sub(r"[\s\u00a0:：]+", "", str(value))
         if target not in re.sub(r"[\s\u00a0:：]+", "", cur):
             raise RuntimeError(
@@ -1523,8 +1543,9 @@ class SelectionPipeline:
             js = _JS_ROWS_FASTMOSS
         else:
             js = _JS_ROWS_ZHENGHE
+        res: Dict[str, Any] = {}
         for _ in range(3):
-            res = _result(browser().eval(js))
+            res = _safe_eval(browser(), js, {}) or {}
             if isinstance(res, dict) and res.get("rows"):
                 return res
             time.sleep(1.2)
@@ -1534,11 +1555,11 @@ class SelectionPipeline:
         b = browser()
         if self.platform == "fastmoss":
             for attempt in range(3):
-                res = _result(b.eval(_js(_JS_GOTO_FASTMOSS, page=page)))
+                res = _safe_eval(b, _js(_JS_GOTO_FASTMOSS, page=page), {})
                 time.sleep(2.2)
                 if not (isinstance(res, dict) and res.get("ok")):
                     continue
-                state = _result(b.eval(_JS_PAGE_STATE)) or {}
+                state = _safe_eval(b, _JS_PAGE_STATE, {}) or {}
                 actual = int(state.get("page") or 0) if isinstance(state, dict) else 0
                 if actual == page:
                     return True
@@ -1551,7 +1572,7 @@ class SelectionPipeline:
 
         # 飞瓜：分页结构与郑和不一定相同，用兼容型页码探测；读不到页码时不假装翻页成功。
         if self.platform == "feigua":
-            state = _result(b.eval(_JS_PAGE_STATE_FEIGUA)) or {}
+            state = _safe_eval(b, _JS_PAGE_STATE_FEIGUA, {}) or {}
             current = int(state.get("page") or 0) if isinstance(state, dict) else 0
             if current == 0:
                 self.log("飞瓜分页结构未适配：读不到当前页码，本次只采第一页；"
@@ -1559,12 +1580,12 @@ class SelectionPipeline:
                 return False
             attempts = 0
             while current < page and attempts < page + 2:
-                res = _result(b.eval(_JS_NEXT_PAGE))
+                res = _safe_eval(b, _JS_NEXT_PAGE, {})
                 time.sleep(2.0)
                 if not (isinstance(res, dict) and res.get("ok")):
                     self.log("飞瓜没有可点的“下一页”，已到最后一页。", "warn")
                     return False
-                state = _result(b.eval(_JS_PAGE_STATE_FEIGUA)) or {}
+                state = _safe_eval(b, _JS_PAGE_STATE_FEIGUA, {}) or {}
                 nxt = int(state.get("page") or 0) if isinstance(state, dict) else 0
                 if nxt == 0 or nxt <= current:
                     self.log(f"飞瓜翻页没有前进：当前第 {current} 页，目标第 {page} 页。", "error")
@@ -1575,18 +1596,18 @@ class SelectionPipeline:
 
         # 郑和没有“跳到第 N 页”，按当前页码逐页点下一页；读不到页码就失败，
         # 不再用“点两次下一页”假装成功。
-        state = _result(b.eval(_JS_PAGE_STATE)) or {}
+        state = _safe_eval(b, _JS_PAGE_STATE, {}) or {}
         current = int(state.get("page") or 0) if isinstance(state, dict) else 0
         if current == 0:
             self.log("郑和分页状态读不到当前页码，已中止，避免重复/错位。", "error")
             return False
         attempts = 0
         while current < page and attempts < page + 2:
-            res = _result(b.eval(_JS_NEXT_PAGE))
+            res = _safe_eval(b, _JS_NEXT_PAGE, {})
             time.sleep(2.0)
             if not (isinstance(res, dict) and res.get("ok")):
                 return False
-            state = _result(b.eval(_JS_PAGE_STATE)) or {}
+            state = _safe_eval(b, _JS_PAGE_STATE, {}) or {}
             nxt = int(state.get("page") or 0) if isinstance(state, dict) else 0
             if nxt == 0 or nxt <= current:
                 self.log(f"郑和翻页没有前进：当前第 {current} 页，目标第 {page} 页。", "error")

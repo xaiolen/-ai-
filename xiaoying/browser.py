@@ -420,6 +420,12 @@ class BrowserService:
                 subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=8)
             except Exception:
                 pass
+        # 收尾清掉命令/响应/取消残留，避免下次冷启动读到上一轮的脏响应。
+        for p in (CMD_PATH, RESP_PATH, CANCEL_PATH):
+            try:
+                p.unlink()
+            except Exception:
+                pass
         return {"ok": True, "running": False}
 
     def show(self) -> Dict[str, Any]:
@@ -469,6 +475,12 @@ class BrowserService:
             data = _read_json(RESP_PATH)
             if data and int(data.get("id", -2)) == cid:
                 return data
+            if data is None:
+                # 响应是损坏/半截 JSON：清掉残留，避免每个轮次反复读同一个坏文件。
+                try:
+                    RESP_PATH.unlink()
+                except Exception:
+                    pass
             if not self.running():
                 return {"ok": False, "error": "内置浏览器进程已退出"}
             time.sleep(0.12)

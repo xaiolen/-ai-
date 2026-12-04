@@ -884,6 +884,11 @@ def normalize_row(raw: Dict[str, Any], platform: str = "fastmoss") -> Dict[str, 
     price_text = str(raw.get("售价文本") or raw.get("售价") or "")
     main_price = price_text.split("(")[0]
     prices = [float(x) for x in re.findall(r"[0-9]+(?:\.[0-9]+)?", main_price)]
+    # 价格上下文守卫：没有货币符号（RM/$/¥/￥/€/£/价格等）时，裸数字若 ≥1000 多半是
+    # 库存/编号/库存号，不当售价；避免把非价格数字写进售价下限/上限被后续当真值使用。
+    has_currency = bool(re.search(r"(RM|MYR|\$|¥|￥|€|£|价格|售价|Price)", main_price, re.I))
+    if prices and not has_currency:
+        prices = [x for x in prices if x < 1000]
     if prices and not num(out.get("售价下限")):
         out["售价下限"] = min(prices)
         out["售价上限"] = max(prices)
@@ -955,6 +960,10 @@ def validate_row(row: Dict[str, Any]) -> Dict[str, Any]:
     lo, hi = num(row.get("售价下限")), num(row.get("售价上限"))
     if lo and hi and lo > hi:
         warnings.append(f"价格区间反向（{lo:g} > {hi:g}），价格不采信")
+        row["售价下限"] = row["售价上限"] = ""
+    # 极端价格 sanity：负价或高得离谱（>10000 本币）多半是把邮编/编号/库存号当价格，不采信。
+    if (lo and (lo < 0 or lo > 10000)) or (hi and (hi < 0 or hi > 10000)):
+        warnings.append(f"价格数值异常（{lo:g}~{hi:g}），疑似抓错，价格不采信")
         row["售价下限"] = row["售价上限"] = ""
     if not row.get("标题"):
         warnings.append("标题为空")

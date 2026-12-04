@@ -154,7 +154,20 @@ def test_selection_parse() -> None:
     assert d._num_or_blank(12.5) == 12.5
     assert d.pct("23.4%") == 23.4
     assert d.money("$1,200") == 1200.0
-    print("[ok] 选品数值解析：占位留空、千/万/亿与千分位口径")
+    # CSV 公式注入防护：= + - @ / 制表符开头的文本前加撇号；数字与空值原样保留。
+    assert d.csv_cell("=cmd|' /C calc'") == "'=cmd|' /C calc'"
+    assert d.csv_cell("+123") == "'+123"
+    assert d.csv_cell("-123") == "'-123"
+    assert d.csv_cell("@SUM(A1)") == "'@SUM(A1)"
+    assert d.csv_cell("普通标题") == "普通标题"
+    assert d.csv_cell(25.9) == 25.9
+    assert d.csv_cell("") == ""
+    # 价格上下文守卫：无货币符号的大数字（库存/编号）不写进售价；带货币符号的正常价格保留。
+    r_no_cur = d.normalize_row({"售价文本": "库存 1200 件"}, "fastmoss")
+    assert not d.num(r_no_cur.get("售价下限")), "无货币符号的库存数字被误当售价"
+    r_cur = d.normalize_row({"售价文本": "RM 12.50"}, "fastmoss")
+    assert d.num(r_cur.get("售价下限")) == 12.5, "带货币符号的正常售价未采信"
+    print("[ok] 选品数值解析：占位留空、千/万/亿与千分位口径、CSV 公式注入防护")
 
 
 def test_yingdao_lib() -> None:
@@ -243,6 +256,15 @@ def test_observation() -> None:
     assert "页面标题：热销榜" in brief and "表头/栏目" in brief, brief
     assert observation_brief([]) == ""
     print("[ok] 观察摘要：标题/表头/正文行提取，空输入兜底")
+
+
+def test_ocr_fallback() -> None:
+    from .vision import OCR
+    # 关闭引擎 + 空配置：read 不抛异常，返回空列表。
+    ocr = OCR({"ocr": {"enabled": False}})
+    assert ocr.read(None) == []
+    assert ocr.read_text(None) == ""
+    print("[ok] OCR：无引擎/识别失败安静降级为空结果")
 
 
 def test_task_state() -> None:
@@ -513,6 +535,10 @@ def test_browser_profile_proxy() -> None:
     assert "组件缺失" in d2
     d3 = browser.describe_startup_error("内置浏览器进程已退出")
     assert d3 == "内置浏览器进程已退出"
+    # 启动/收尾会清掉命令与响应残留；IPC 读到损坏响应不崩在调用点。
+    svc = browser.BrowserService.get()
+    assert hasattr(svc, "close") and callable(browser._read_json)
+    assert browser._read_json(browser.RESP_PATH) in (None, dict)
     print("[ok] 浏览器：profile 隔离目录派生、代理参数解析与非法兜底、连接配置规整、启动失败归类")
 
 
@@ -557,8 +583,14 @@ def test_fastmoss_api() -> None:
     assert abs(row["售价数值"] - 25.90) < 1e-9
     assert abs(row["佣金比例"] - 12.5) < 1e-9
     assert row["近7天销量"] == 320
+    # 接口缺字段必须留空，不能落 0（避免缺数据被当成真实零销量/零达人）。
+    blank_row = fastmoss_api.normalize_product({"product_id": "P2", "title": "空字段"}, region="MY")
+    assert blank_row["近7天销量"] == "" and blank_row["总销量"] == ""
+    assert blank_row["近7天销售额"] == "" and blank_row["总销售额"] == ""
+    assert blank_row["关联达人数"] == ""
+    assert blank_row["单件佣金估算"] == "" and blank_row["近7天佣金池估算"] == ""
     assert fastmoss_api.__version__ == __version__
-    print("[ok] FastMoss API：单位换算/字段映射/版本号跟随")
+    print("[ok] FastMoss API：单位换算/字段映射/缺失留空/版本号跟随")
 
 
 def test_profit_estimate() -> None:
@@ -597,6 +629,14 @@ def test_profit_estimate() -> None:
     nofx = selection_data.estimate_profit(
         {"售价下限": 65.9, "佣金比例": 10, "国家/地区": "火星", "1688采购价": 18})
     assert "估算" in nofx["利润口径"], "对不上汇率时回落成本率假设，不臆造折算"
+
+    # 价格 sanity：反向区间、负价、离谱高价（邮编/编号误入）都不采信，置空并留校验提示。
+    rev = selection_data.validate_row({"售价下限": 120, "售价上限": 30})
+    assert rev["售价下限"] == "" and rev["售价上限"] == "", "反向价格应置空"
+    huge = selection_data.validate_row({"售价下限": 99999, "售价上限": 99999})
+    assert huge["售价下限"] == "" and huge["售价上限"] == "", "离谱高价应置空"
+    ok = selection_data.validate_row({"售价下限": 25.9, "售价上限": 32.0})
+    assert ok["售价下限"] == 25.9, "正常价格区间应保留"
 
     # 阈值归一：带百分号 18% -> 0.18；小数 0.15 保持小数；裸数字 20 -> 0.20。
     p = SelectionPipeline.__new__(SelectionPipeline)
@@ -642,7 +682,13 @@ def test_selection_table() -> None:
     # 全选 / 清理历史方法挂接。
     assert "def _select_all" in src
     assert "def _clear_run_history" in src
-    print("[ok] 选品台账：新列就位、净利率列移除、全选/清理历史方法挂接")
+    # 空标题/空商品ID 时，商品链接参与消歧：两条不同链接不能撞成同一个 key。
+    k1 = selection_store.product_key("fastmoss", {"国家/地区": "MY", "榜单": "销量榜",
+                                                  "商品链接": "https://x/1"})
+    k2 = selection_store.product_key("fastmoss", {"国家/地区": "MY", "榜单": "销量榜",
+                                                  "商品链接": "https://x/2"})
+    assert k1 != k2, "缺标题/ID 的不同商品被台账合并成同一条"
+    print("[ok] 选品台账：新列就位、净利率列移除、全选/清理历史方法挂接、空身份链接消歧")
 
 
 def test_backup_restore() -> None:
@@ -683,6 +729,32 @@ def test_app_log() -> None:
     app_log.error("selftest", RuntimeError("error 样例"), "不抛异常")
     assert app_log.log_dir() is not None
     print("[ok] 落盘日志：info/warn/error 写入不反噬主流程")
+
+
+def test_corrupt_db_rebuild() -> None:
+    """主库损坏（非 db/截断）时归档坏文件并重建空库，不阻断初始化。"""
+    import tempfile
+    from pathlib import Path
+    from xiaoying import selection_store, selection_data
+    old_db, old_done = selection_store.DB_PATH, selection_store._DB_INIT_DONE
+    old_out = selection_store.OUTPUT_DIR, selection_data.OUTPUT_DIR
+    tmp = Path(tempfile.mkdtemp())
+    selection_store.DB_PATH = tmp / "t.db"
+    selection_store.OUTPUT_DIR = tmp
+    selection_data.OUTPUT_DIR = tmp
+    selection_store._DB_INIT_DONE = None
+    try:
+        # 写入一段非 SQLite 字节，模拟损坏/被截断的库文件。
+        selection_store.DB_PATH.write_bytes(b"this is not a sqlite database" * 20)
+        selection_store.init_db()  # 不应抛异常
+        rows = selection_store.latest_rows("fastmoss")
+        assert rows == [], "损坏库重建后应是空库"
+        corrupt = list((tmp / "corrupt").glob("t.db.*")) if (tmp / "corrupt").exists() else []
+        assert corrupt, "损坏库未被归档到 corrupt 目录"
+    finally:
+        selection_store.DB_PATH, selection_store._DB_INIT_DONE = old_db, old_done
+        selection_store.OUTPUT_DIR, selection_data.OUTPUT_DIR = old_out
+    print("[ok] 选品库：损坏库归档重建不阻断启动")
 
 
 def test_ui_backup_actions() -> None:
@@ -845,13 +917,13 @@ def main() -> int:
              test_config_profile, test_validate_schema, test_risky_step, test_profit_fields,
              test_selection_parse,
              test_yingdao_lib, test_yingdao_exec, test_memory_store, test_observation,
-             test_task_state, test_model_router, test_agent_review,
+             test_ocr_fallback, test_task_state, test_model_router, test_agent_review,
              test_agent_eval, test_subgoal_split, test_trail_compaction,
              test_subgoal_rule, test_success_conclusion, test_merge_lists_executor,
              test_complex_endpoint,
              test_image_magic, test_threshold_parse, test_fastmoss_api, test_profit_estimate, test_knowledge_repo, test_browser_profile_proxy,
              test_backoff, test_selection_table, test_feigua_platform,
-             test_retention_cleanup, test_backup_restore, test_app_log,
+             test_retention_cleanup, test_backup_restore, test_corrupt_db_rebuild, test_app_log,
              test_ui_backup_actions, test_feigua_row_mapping, test_selection_brain,
              test_selection_adaptive]
     failed = 0

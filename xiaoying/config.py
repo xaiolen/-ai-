@@ -492,10 +492,23 @@ def save_config(cfg: Dict[str, Any]) -> None:
     from . import secret_vault
     portable = bool(((clean.get("llm") or {}).get("secret_portable")))
     sealed = secret_vault.seal_config(clean, portable=portable)
-    p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(sealed, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, p)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(sealed, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception as e:
+        # 写盘失败（磁盘满/目录不可写/编码）不向上抛：清掉残留 tmp 并记日志，
+        # 避免配置保存回调整条崩掉；内存中的 cfg 仍保留，下次可再存。
+        try:
+            tmp.unlink()
+        except Exception:
+            pass
+        try:
+            from . import app_log
+            app_log.record("error", "config.save", e, f"配置保存失败 {p.name}")
+        except Exception:
+            pass
     try:
         _CFG_CACHE["key"] = None
         _CFG_CACHE["data"] = None

@@ -162,6 +162,27 @@ def _commission_rate(value: Any) -> float:
     return float(m.group(1)) if m else 0.0
 
 
+def _blank_num(value: Any) -> bool:
+    """接口字段是否缺失/占位：None、空串、--/-、无数字都算缺失。
+
+    与网页路径口径一致：缺失留空（None），不能落 0，避免把缺数据误读成真实零销量/零达人。
+    """
+    if value is None:
+        return True
+    text = str(value or "").replace(",", "").replace("\u00a0", "").strip()
+    if not text or text in ("--", "-", "—", "N/A", "n/a"):
+        return True
+    return re.search(r"-?[0-9]+(?:\.[0-9]+)?", text) is None
+
+
+def _int_or_blank(value: Any):
+    return "" if _blank_num(value) else int(_num(value))
+
+
+def _float_or_blank(value: Any, ndigits: int = 2):
+    return "" if _blank_num(value) else round(_num(value), ndigits)
+
+
 def _category_text(category: Any) -> str:
     if not isinstance(category, dict):
         return str(category or "")
@@ -178,33 +199,38 @@ def normalize_product(item: Dict[str, Any], region: str = "MY") -> Dict[str, Any
     price_text = str(item.get("price") or "")
     price = _num(price_text)
     commission = _commission_rate(item.get("commission_rate"))
-    day7_sold = int(_num(item.get("day7_units_sold")))
-    day7_gmv = _num(item.get("day7_gmv"))
-    total_sold = int(_num(item.get("total_units_sold")))
-    total_gmv = _num(item.get("total_gmv"))
-    creators = int(_num(item.get("creator_count")))
+    # 销量/GMV/达人：接口没返回就留空（None→""），不补 0，避免缺数据被当成真实零值。
+    day7_sold = _int_or_blank(item.get("day7_units_sold"))
+    day7_gmv = _float_or_blank(item.get("day7_gmv"))
+    total_sold = _int_or_blank(item.get("total_units_sold"))
+    total_gmv = _float_or_blank(item.get("total_gmv"))
+    creators = _int_or_blank(item.get("creator_count"))
     shop = item.get("shop") if isinstance(item.get("shop"), dict) else {}
-    unit_comm = round(price * commission / 100.0, 2)
+    shop_sales = _int_or_blank(shop.get("total_units_sold"))
+    # 单件佣金/佣金池：价格或佣金缺失时不强行估算，留空，不产出虚假单件佣金。
+    unit_comm = round(price * commission / 100.0, 2) if price and commission else ""
+    day7_pool = (round(day7_gmv * commission / 100.0, 2)
+                 if isinstance(day7_gmv, (int, float)) and commission else "")
     return {
         "商品ID": str(item.get("product_id") or ""),
         "标题": str(item.get("title") or ""),
         "地区": str(item.get("region") or region),
         "售价": price_text,
-        "售价数值": round(price, 2),
+        "售价数值": round(price, 2) if price_text.strip() else "",
         "类目": _category_text(item.get("category")),
-        "评分": round(_num(item.get("product_rating")), 2),
-        "佣金比例": commission,
+        "评分": round(_num(item.get("product_rating")), 2) if not _blank_num(item.get("product_rating")) else "",
+        "佣金比例": commission if not _blank_num(item.get("commission_rate")) else "",
         "单件佣金估算": unit_comm,
         "店铺": str(shop.get("name") or ""),
         "店铺ID": str(shop.get("seller_id") or ""),
-        "店铺销量": int(_num(shop.get("total_units_sold"))),
+        "店铺销量": shop_sales,
         "近7天销量": day7_sold,
-        "近7天销售额": round(day7_gmv, 2),
+        "近7天销售额": day7_gmv,
         "总销量": total_sold,
-        "总销售额": round(total_gmv, 2),
+        "总销售额": total_gmv,
         "关联达人数": creators,
-        "近7天佣金池估算": round(day7_gmv * commission / 100.0, 2),
-        "选品分": round((max(day7_sold, 0) ** 0.5) * (commission / 100.0) * 100, 2),
+        "近7天佣金池估算": day7_pool,
+        "选品分": "",
         "商品链接": str(item.get("fastmoss_url") or (f"https://www.fastmoss.com/zh/e-commerce/detail/{item.get('product_id')}" if item.get("product_id") else "")),
         "TikTok链接": str(item.get("tiktok_url") or ""),
         "数据源": "FastMoss OpenAPI",

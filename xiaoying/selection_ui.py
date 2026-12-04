@@ -3746,7 +3746,7 @@ class Workbench(tk.Toplevel):
                 pass
 
         local = self._localize_image(img)
-        if not local:
+        if not local or not os.path.exists(local):
             try:
                 self.after(0, lambda: messagebox.showinfo(
                     "没有主图", "这条商品没有可上传的主图。", parent=self))
@@ -3782,27 +3782,33 @@ class Workbench(tk.Toplevel):
                         break
                     time.sleep(0.5)
                 if ready:
-                    b.call("upload_files", {"files": [local]}, timeout=10)
-                    # 页面上的 file input 一点就会弹文件选择框，壳子把待注入的文件塞进去
+                    up = b.call("upload_files", {"files": [local]}, timeout=10)
                     click = b.call("eval", {"js": js_click}, timeout=10)
-                    if click.get("result") == "clicked":
+                    if up.get("ok") and click.get("result") == "clicked":
                         post("ok", "已打开 1688 图搜页并上传主图。")
                         return
-                    post("warn", "没找到可上传的文件入口，改走剪贴板兜底。")
+                    if not up.get("ok"):
+                        app_log.warn("1688图搜上传", up.get("error") or "upload_files 未成功", local[:120])
+                    post("warn", "文件注入未成功，改走剪贴板兜底。")
                 else:
                     post("warn", "1688 图搜页上传控件未就绪，改走剪贴板兜底。")
             else:
                 post("warn", f"内置浏览器没起来：{r.get('error')}，改用系统浏览器")
         except Exception as exc:
+            app_log.error("1688图搜上传", exc)
             post("warn", f"上传 1688 图搜失败：{exc}")
 
         # 兜底：系统浏览器开图搜页 + 把图片放进剪贴板，手动 Ctrl+V 也能搜
         try:
             import webbrowser
             webbrowser.open("https://s.1688.com/youyuan/index.htm")
-            self._copy_image_to_clipboard(local)
-            post("ok", "已打开 1688 图搜页，主图已复制到剪贴板（页面里 Ctrl+V 即可）。")
+            copied = self._copy_image_to_clipboard(local)
+            if copied:
+                post("ok", "已打开 1688 图搜页，主图已复制到剪贴板（页面里 Ctrl+V 即可）。")
+            else:
+                post("warn", "已打开 1688 图搜页，但剪贴板复制失败；可手动在页面上传主图。")
         except Exception as exc:
+            app_log.error("1688图搜兜底", exc)
             post("warn", f"以图搜款打开失败：{exc}")
 
     def _localize_image(self, img: str) -> str:
@@ -3841,17 +3847,21 @@ class Workbench(tk.Toplevel):
             app_log.warn("主图落盘", exc, img[:120])
             return ""
 
-    def _copy_image_to_clipboard(self, path: str) -> None:
-        """把本地图片放到系统剪贴板（失败静默，不影响主流程）。"""
+    def _copy_image_to_clipboard(self, path: str) -> bool:
+        """把本地图片放到系统剪贴板；成功返回 True，失败返回 False（不影响主流程）。"""
         try:
+            if not path or not os.path.exists(path):
+                return False
             ps = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
                   "$i=[System.Drawing.Image]::FromFile('" + path.replace("'", "''") + "');"
                   "[System.Windows.Forms.Clipboard]::SetImage($i)")
-            subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
-                           capture_output=True, timeout=20,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except Exception:
-            pass
+            r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
+                               capture_output=True, timeout=20,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return r.returncode == 0
+        except Exception as exc:
+            app_log.warn("剪贴板复制主图", exc, str(path)[:120])
+            return False
 
     def _open_product_link(self, event=None) -> None:
         try:
@@ -5150,7 +5160,7 @@ class Workbench(tk.Toplevel):
                         w = csv.DictWriter(f, fieldnames=keys)
                         w.writeheader()
                         for r in snapshot:
-                            w.writerow({k: r.get(k, "") for k in keys})
+                            w.writerow({k: selection_data.csv_cell(r.get(k, "")) for k in keys})
                     def done() -> None:
                         if win.winfo_exists():
                             messagebox.showinfo("已导出", str(path), parent=win)
@@ -7243,7 +7253,7 @@ class Workbench(tk.Toplevel):
                     w = csv.DictWriter(f, fieldnames=keys)
                     w.writeheader()
                     for row in snapshot:
-                        w.writerow({k: row.get(k, "") for k in keys})
+                        w.writerow({k: selection_data.csv_cell(row.get(k, "")) for k in keys})
 
                 def done() -> None:
                     self._batch_busy = False
@@ -7606,6 +7616,12 @@ class Workbench(tk.Toplevel):
         if not url:
             messagebox.showinfo("没有链接", "这条商品没有可打开的链接。", parent=self)
             return
+        # 只放行 http/https/本地文件；拦截 javascript:/data: 等非导航协议，避免脏数据误开。
+        low = url.lower()
+        if not (low.startswith("http://") or low.startswith("https://")
+                or low.startswith("file://") or os.path.isfile(url)):
+            self.log(f"链接协议不可打开，已拦截：{url[:60]}", "warn")
+            return
 
         def work():
             err = None
@@ -7699,7 +7715,6 @@ class Workbench(tk.Toplevel):
             self._veil.lift()
         except Exception:
             pass
-        return
         # 回来时重建首页，KPI 和 FastMoss 状态都按最新数据刷新；
         # 新首页先在旧页下面画好再翻上来，中间不会露出残缺画面。
         # 画布还在就直接复用：整块 Canvas 重建是回主页那一下卡顿的主要开销。

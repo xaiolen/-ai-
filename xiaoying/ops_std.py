@@ -670,7 +670,7 @@ def run_browser_products(ctx: Ctx, p: Dict[str, Any]) -> Result:
             break
     if not products:
         return Result(False, "没有提取到商品，可能页面未加载完或关键词无结果", {"rows": len(rows)})
-    products.sort(key=lambda x: x.get("近7天佣金池估算", 0), reverse=True)
+    products.sort(key=lambda x: _num(x.get("近7天佣金池估算")), reverse=True)
     ctx.vars[save_to] = products
     out_path = ""
     if csv_path:

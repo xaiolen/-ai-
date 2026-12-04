@@ -562,28 +562,32 @@ class OCR:
             return []
 
     def _read_tesseract(self, img: Image.Image, scale: float = 2.0) -> List[OcrWord]:
-        import pytesseract
-        from pytesseract import Output
-        big = img if scale == 1.0 else img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
-        psm = int(self.cfg.get("psm", 11))
-        data = pytesseract.image_to_data(big, lang=self.cfg.get("lang", "chi_sim+eng"),
-                                         output_type=Output.DICT, config=f"--psm {psm}")
-        words: List[OcrWord] = []
-        for i in range(len(data.get("text", []))):
-            t = (data["text"][i] or "").strip()
-            if not t:
-                continue
-            try:
-                conf = float(data["conf"][i])
-            except Exception:
-                conf = 0.0
-            if conf and conf < 30:
-                continue
-            words.append(OcrWord(text=t, left=int(data["left"][i] / scale),
-                                 top=int(data["top"][i] / scale),
-                                 width=int(data["width"][i] / scale),
-                                 height=int(data["height"][i] / scale), conf=conf))
-        return words
+        try:
+            import pytesseract
+            from pytesseract import Output
+            big = img if scale == 1.0 else img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
+            psm = int(self.cfg.get("psm", 11))
+            data = pytesseract.image_to_data(big, lang=self.cfg.get("lang", "chi_sim+eng"),
+                                             output_type=Output.DICT, config=f"--psm {psm}")
+            words: List[OcrWord] = []
+            for i in range(len(data.get("text", []))):
+                t = (data["text"][i] or "").strip()
+                if not t:
+                    continue
+                try:
+                    conf = float(data["conf"][i])
+                except Exception:
+                    conf = 0.0
+                if conf and conf < 30:
+                    continue
+                words.append(OcrWord(text=t, left=int(data["left"][i] / scale),
+                                     top=int(data["top"][i] / scale),
+                                     width=int(data["width"][i] / scale),
+                                     height=int(data["height"][i] / scale), conf=conf))
+            return words
+        except Exception as e:
+            self._err = str(e)
+            return []
 
     def read_text(self, img: Image.Image) -> str:
         return "\n".join(w.text for w in self.read(img))
