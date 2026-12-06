@@ -573,10 +573,8 @@ def _safe_eval(b: Any, js: str, default: Any = None) -> Any:
     try:
         return _result(b.eval(js), default)
     except Exception as e:
-        try:
-            swallow.note("selection_pipeline._safe_eval", e)
-        except Exception:
-            pass
+        # note() 自己内部已全兜住，这里不再套一层 try，免得账本记自己
+        swallow.note("selection_pipeline._safe_eval", e)
         return default
 
 
@@ -698,7 +696,8 @@ class SelectionPipeline:
             base.update(extra)
         try:
             return normalize_profit_cfg(base)
-        except Exception:
+        except Exception as e:
+            swallow.note("_resolve_profit_cfg:701", e)
             return base
 
     def _resolve_min_margin(self) -> float:
@@ -801,8 +800,8 @@ class SelectionPipeline:
         total = self._total_hint()
         try:
             swallow.reset()
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("run:804", e)
         self.log(f"流水线启动：{self.meta.get('name')} / {self.rank_type} / {self.country} / {self.category}")
         self._log_pref_sources()
         if self.page_mode:
@@ -840,8 +839,8 @@ class SelectionPipeline:
                         self.log(f"异常账本已写入 {path}", "info")
                     self.emit({"type": "swallowed", "count": len(swallow.items()),
                                "items": swallow.items()[:20]})
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("run:843", e)
             self.emit({"type": "done", "rows": self.rows, "count": len(self.rows),
                        "new": self.new_count, "updated": self.update_count})
 
@@ -1143,8 +1142,8 @@ class SelectionPipeline:
             row_sel = ("table tbody tr, li a[href], [class*='card'] a[href], [class*='item'] a[href]"
                        if self.platform == "feigua" else "table tbody tr")
             b.wait_for(selector=row_sel, timeout=20)
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("_run_browser:1146", e)
         time.sleep(1.2)
         self._inspect_page()
         if win.get("guest") and self.platform == "fastmoss":
@@ -1251,14 +1250,16 @@ class SelectionPipeline:
     def _zhenghe_needs_login(self) -> bool:
         try:
             text = (browser().text(limit=4000).get("text") or "")
-        except Exception:
+        except Exception as e:
+            swallow.note("_zhenghe_needs_login:1254", e)
             return False
         return "注册 / 登录" in text or "注册/登录" in text
 
     def _feigua_needs_login(self) -> bool:
         try:
             text = (browser().text(limit=4000).get("text") or "")
-        except Exception:
+        except Exception as e:
+            swallow.note("_feigua_needs_login:1261", e)
             return False
         return ("注册 / 登录" in text or "注册/登录" in text or "请先登录" in text
                 or "开通会员" in text)
@@ -1355,8 +1356,8 @@ class SelectionPipeline:
                 p = rt / name
                 if p.exists():
                     p.unlink()
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("_discard_temp_shot:1358", e)
 
     def _apply_generic(self, title: str, value: str) -> bool:
         """结构无关的通用筛选：枚举全页可见可点元素，按文本语义匹配；
@@ -1429,7 +1430,8 @@ class SelectionPipeline:
             return False
         try:
             href = str(_result(browser().eval("location.href")) or "")
-        except Exception:
+        except Exception as e:
+            swallow.note("_url_region_matches:1432", e)
             return False
         return f"region={code}" in href
 
@@ -1504,7 +1506,8 @@ class SelectionPipeline:
                         res = _safe_eval(b, _js(_JS_FILTER, title=title, value=value), {})
                         if isinstance(res, dict) and res.get("ok"):
                             break
-                    except Exception:
+                    except Exception as e:
+                        swallow.note("_apply_filter:1507", e)
                         continue
         if isinstance(res, dict) and res.get("ok"):
             time.sleep(1.2)
@@ -1771,16 +1774,16 @@ class SelectionPipeline:
         try:
             try:
                 b.wait_for(text="总GMV", timeout=14)
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("_fastmoss_detail:1774", e)
             try:
                 b.wait_for(text="佣金率", timeout=8)
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("_fastmoss_detail:1778", e)
             try:
                 b.wait_for(selector="img[src*='tt_product']", timeout=6)
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("_fastmoss_detail:1782", e)
             time.sleep(0.6)
             text = b.text(limit=22000).get("text") or ""
             if len(text) < 200 or not any(k in text for k in (
@@ -1816,8 +1819,8 @@ class SelectionPipeline:
         finally:
             try:
                 b.close_tab()
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("_fastmoss_detail:1819", e)
 
     def _feigua_detail(self, url: str, rank: int, title: str) -> Optional[Dict[str, Any]]:
         b = browser()
@@ -1829,12 +1832,12 @@ class SelectionPipeline:
         try:
             try:
                 b.wait_for(text="佣金", timeout=12)
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("_feigua_detail:1832", e)
             try:
                 b.wait_for(selector="img", timeout=6)
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("_feigua_detail:1836", e)
             time.sleep(0.6)
             text = b.text(limit=22000).get("text") or ""
             if len(text) < 200 or not any(k in text for k in
@@ -1854,8 +1857,8 @@ class SelectionPipeline:
         finally:
             try:
                 b.close_tab()
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("_feigua_detail:1857", e)
 
     def _zhenghe_detail(self, idx: int, rank: int, title: str) -> Optional[Dict[str, Any]]:
         b = browser()
@@ -1900,14 +1903,14 @@ class SelectionPipeline:
             if opened_new:
                 try:
                     b.close_tab()
-                except Exception:
-                    pass
+                except Exception as e:
+                    swallow.note("_zhenghe_detail:1903", e)
             elif navigated:
                 try:
                     b.back()
                     time.sleep(1.5)
-                except Exception:
-                    pass
+                except Exception as e:
+                    swallow.note("_zhenghe_detail:1909", e)
 
     def _download_image(self, rank: int, product_id: str, url: str) -> str:
         try:
@@ -1919,15 +1922,16 @@ class SelectionPipeline:
             if imagefetch.save(url, path, timeout=15, referer=referer):
                 return str(path)
             return ""
-        except Exception:
+        except Exception as e:
+            swallow.note("_download_image:1922", e)
             return ""
 
     def close_store(self) -> None:
         if self.store:
             try:
                 self.store.close()
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("close_store:1929", e)
             self.store = None
 
     def _add_row(self, row: Dict[str, Any]) -> None:

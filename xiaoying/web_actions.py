@@ -20,6 +20,7 @@ import threading
 from typing import Any, Callable, Dict, Optional
 
 from . import app_log
+from . import swallow
 
 
 # ------------------------------------------------------------- 宿主 / 回灌
@@ -30,7 +31,8 @@ def _host(ui: Any) -> Optional[Any]:
         from . import cockpit_web
         st = cockpit_web._state(ui)
         return (st or {}).get("host")
-    except Exception:
+    except Exception as e:
+        swallow.note("web_actions:_host:33", e)
         return None
 
 
@@ -134,8 +136,8 @@ def _lib_delete(ui: Any, payload: Dict[str, Any]) -> None:
                 # 删库后重建内存商品库并回灌当前静态稿（内部后台取数→主线程灌表）
                 try:
                     ui._refresh_products()
-                except Exception:
-                    pass
+                except Exception as e:
+                    swallow.note("web_actions:done:137", e)
         except Exception as exc:
             app_log.error("web-lib-delete", exc)
 
@@ -321,8 +323,8 @@ def _apply_filters(ui: Any, payload: Dict[str, Any]) -> None:
             continue
         try:
             var.set(val)
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("web_actions:_apply_filters:324", e)
 
 
 def _pick_start(ui: Any, payload: Dict[str, Any]) -> None:
@@ -398,7 +400,8 @@ def _image_at(rows: list, idx: Any) -> str:
     try:
         i = int(idx)
         row = rows[i]
-    except Exception:
+    except Exception as e:
+        swallow.note("web_actions:_image_at:401", e)
         return ""
     return str((row or {}).get("主图") or "").strip()
 

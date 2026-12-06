@@ -8,6 +8,7 @@
 - 旧字段不会被空值或 0 误覆盖（例如详情页没采到 7 天数据时，保留榜单行数据）。
 """
 from __future__ import annotations
+from . import swallow
 
 import csv
 import hashlib
@@ -85,8 +86,8 @@ def _connect() -> sqlite3.Connection:
         # 坏库（截断/非 db）在打开、设 WAL 或探页头时就报错：先归档坏文件再建新库。
         try:
             _rebuild_corrupt_db(None)
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("selection_store:_connect:88", e)
         conn = sqlite3.connect(str(DB_PATH), timeout=20)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=8000")
@@ -157,8 +158,8 @@ def _rebuild_corrupt_db(conn: Optional[sqlite3.Connection] = None) -> None:
     if conn is not None:
         try:
             conn.close()
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("selection_store:_rebuild_corrupt_db:160", e)
     # Windows 上 close 后句柄释放有延迟，稍候再移动，避免坏文件被占用残留。
     time.sleep(0.25)
     bak_dir = OUTPUT_DIR / "corrupt"
@@ -183,13 +184,13 @@ def _rebuild_corrupt_db(conn: Optional[sqlite3.Connection] = None) -> None:
         try:
             f.unlink()
             continue
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("selection_store:_rebuild_corrupt_db:186", e)
         try:
             with open(f, "wb"):
                 pass
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("selection_store:_rebuild_corrupt_db:191", e)
 
 
 _SCHEMA_SQL = """
@@ -336,8 +337,8 @@ def init_db() -> None:
         # 由下方 _connect() 在干净状态下重新归档并建新库。
         try:
             conn.close()
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("selection_store:init_db:339", e)
         _rebuild_corrupt_db(None)
         try:
             _DB_INIT_DONE = None
@@ -347,14 +348,14 @@ def init_db() -> None:
         except Exception:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("selection_store:init_db:350", e)
             return
     finally:
         try:
             conn.close()
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("selection_store:init_db:356", e)
     _DB_INIT_DONE = str(DB_PATH)
 
 
@@ -530,8 +531,8 @@ def list_watch(platform: str = "", limit: int = 200) -> List[Dict[str, Any]]:
             item = dict(r)
             try:
                 item.update(json.loads(item.get("snapshot_json") or "{}"))
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("selection_store:list_watch:533", e)
             item["product_key"] = r["product_key"]
             out.append(item)
         return out
@@ -554,8 +555,8 @@ def trend(platform: str, key: str, limit: int = 40) -> List[Dict[str, Any]]:
             item = dict(r)
             try:
                 item.update(json.loads(item.get("payload_json") or "{}"))
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("selection_store:trend:557", e)
             item["observed_at"] = r["observed_at"]
             out.append(item)
         return out
@@ -906,13 +907,13 @@ def library_counts(today_key: str = "") -> Dict[str, int]:
                 "SELECT COUNT(*) AS n FROM products WHERE first_seen LIKE ?",
                 (f"%{today_key}%",)).fetchone()
             out["today"] = int(r["n"] or 0)
-    except Exception:
-        pass
+    except Exception as e:
+        swallow.note("selection_store:library_counts:909", e)
     finally:
         try:
             conn.close()
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("selection_store:library_counts:914", e)
     return out
 
 
@@ -1102,8 +1103,8 @@ def restore_database(backup_path: str) -> None:
     # 恢复前先把当前库留一份自动备份，覆盖出错还能回滚。
     try:
         backup_database(time.strftime("%Y%m%d_%H%M%S_before_restore"))
-    except Exception:
-        pass
+    except Exception as e:
+        swallow.note("selection_store:restore_database:1105", e)
     # 关闭可能存在的 WAL 附属，避免旧 WAL 覆盖恢复进来的数据。
     conn = _connect()
     try:

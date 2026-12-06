@@ -25,6 +25,7 @@ from typing import Any, Dict, Optional
 
 from .config import ROOT
 from . import secret_vault
+from . import swallow
 
 RUNTIME = ROOT / "runtime"
 INFO_PATH = RUNTIME / "browser_host.json"
@@ -72,7 +73,8 @@ def proxy_arg(proxy: str) -> Optional[str]:
 def _to_timeout(raw: Any, default: float) -> float:
     try:
         v = float(str(raw).strip())
-    except Exception:
+    except Exception as e:
+        swallow.note("browser:_to_timeout:75", e)
         return default
     return max(5.0, min(v, 120.0))
 
@@ -106,7 +108,8 @@ def evergreen_runtime() -> str:
             for ver in sorted(Path(base).glob("*"), key=lambda p: p.name, reverse=True):
                 if _VERSION_DIR.match(ver.name) and (ver / "msedgewebview2.exe").exists():
                     return str(ver)
-        except Exception:
+        except Exception as e:
+            swallow.note("browser:evergreen_runtime:109", e)
             continue
     return ""
 
@@ -127,7 +130,8 @@ def fixed_runtime_path(folder: Path) -> str:
             try:
                 if _VERSION_DIR.match(ver.name) and (ver / "msedgewebview2.exe").exists():
                     return str(folder)
-            except Exception:
+            except Exception as e:
+                swallow.note("browser:fixed_runtime_path:130", e)
                 continue
         if not (folder / "msedgewebview2.exe").exists():
             return ""
@@ -154,12 +158,13 @@ def fixed_runtime_path(folder: Path) -> str:
             try:
                 os.replace(str(item), str(target / item.name))
                 moved += 1
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("browser:fixed_runtime_path:157", e)
         if (target / "msedgewebview2.exe").exists() and moved:
             return str(folder)
         return ""
-    except Exception:
+    except Exception as e:
+        swallow.note("browser:fixed_runtime_path:162", e)
         return ""
 
 
@@ -173,7 +178,8 @@ def pick_webview2_runtime(root: Path) -> str:
         if evergreen_runtime():
             return ""
         return fixed_runtime_path(Path(root) / "runtime" / "webview2_fixed")
-    except Exception:
+    except Exception as e:
+        swallow.note("browser:pick_webview2_runtime:176", e)
         return ""
 
 
@@ -205,8 +211,8 @@ def _write_json(path: Path, data: Dict[str, Any]) -> None:
     try:
         if tmp.exists():
             tmp.unlink()
-    except Exception:
-        pass
+    except Exception as e:
+        swallow.note("browser:_write_json:208", e)
     last_err: Optional[Exception] = None
     for attempt in range(3):
         try:
@@ -219,8 +225,8 @@ def _write_json(path: Path, data: Dict[str, Any]) -> None:
             try:
                 if tmp.exists():
                     tmp.unlink()
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("browser:_write_json:222", e)
     raise BrowserError(f"写入 {path.name} 被占用或拒绝访问：{last_err}")
 
 
@@ -232,7 +238,8 @@ def _cmd_sig(token: str, cid: int, cmd: str, args: Dict[str, Any]) -> str:
 def _read_json(path: Path) -> Optional[Dict[str, Any]]:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as e:
+        swallow.note("browser:_read_json:235", e)
         return None
 
 
@@ -250,7 +257,8 @@ def _pid_alive(pid: int) -> bool:
         k32.GetExitCodeProcess(h, ctypes.byref(code))
         k32.CloseHandle(h)
         return code.value == 259
-    except Exception:
+    except Exception as e:
+        swallow.note("browser:_pid_alive:253", e)
         return False
 
 
@@ -263,8 +271,8 @@ def _cross_process_lock(path: Path, timeout: float = 30.0):
         try:
             fh.write(b"0")
             fh.flush()
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("browser:_cross_process_lock:266", e)
         end = time.time() + max(1.0, float(timeout))
         if os.name == "nt":
             import msvcrt
@@ -283,8 +291,8 @@ def _cross_process_lock(path: Path, timeout: float = 30.0):
                 try:
                     fh.seek(0)
                     msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                except Exception:
-                    pass
+                except Exception as e:
+                    swallow.note("browser:_cross_process_lock:286", e)
         else:
             yield
     finally:
@@ -350,15 +358,15 @@ class BrowserService:
                 subprocess.run(["taskkill", "/PID", str(old_pid), "/F"],
                                capture_output=True, timeout=8,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("browser:start:353", e)
         for p in (CMD_PATH, RESP_PATH, INFO_PATH, LOCK_PATH, CANCEL_PATH,
                   CMD_PATH.with_suffix(".json.tmp"), RESP_PATH.with_suffix(".json.tmp"),
                   INFO_PATH.with_suffix(".json.tmp")):
             try:
                 p.unlink()
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("browser:start:360", e)
         py = ROOT / "py" / "pythonw.exe"
         if not py.exists():
             py = ROOT / "py" / "python.exe"
@@ -412,20 +420,20 @@ class BrowserService:
             return {"ok": True, "running": False}
         try:
             self.call("close", {}, timeout=8, auto_start=False)
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("browser:close:415", e)
         pid = int(self.info().get("pid") or 0)
         if pid and _pid_alive(pid):
             try:
                 subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=8)
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("browser:close:421", e)
         # 收尾清掉命令/响应/取消残留，避免下次冷启动读到上一轮的脏响应。
         for p in (CMD_PATH, RESP_PATH, CANCEL_PATH):
             try:
                 p.unlink()
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("browser:close:427", e)
         return {"ok": True, "running": False}
 
     def show(self) -> Dict[str, Any]:
@@ -438,7 +446,8 @@ class BrowserService:
             from . import config as _cfgmod
             b = (_cfgmod.load_config().get("browser") or {})
             return _to_timeout(b.get("call_timeout"), 20.0)
-        except Exception:
+        except Exception as e:
+            swallow.note("browser:_default_timeout:441", e)
             return 20.0
 
     def call(self, cmd: str, args: Optional[Dict[str, Any]] = None,
@@ -466,8 +475,8 @@ class BrowserService:
         cid = self._last_id
         try:
             CANCEL_PATH.unlink()
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("browser:_call_locked:469", e)
         _write_json(CMD_PATH, {"id": cid, "cmd": cmd, "args": args or {},
                                "ts": time.time(), "sig": _cmd_sig(token, cid, cmd, args or {})})
         deadline = time.time() + timeout
@@ -479,16 +488,16 @@ class BrowserService:
                 # 响应是损坏/半截 JSON：清掉残留，避免每个轮次反复读同一个坏文件。
                 try:
                     RESP_PATH.unlink()
-                except Exception:
-                    pass
+                except Exception as e:
+                    swallow.note("browser:_call_locked:482", e)
             if not self.running():
                 return {"ok": False, "error": "内置浏览器进程已退出"}
             time.sleep(0.12)
         # 只取消“还没开始执行”的命令；已经在执行的命令由宿主自己收尾。
         try:
             _write_json(CANCEL_PATH, {"id": cid, "ts": time.time()})
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("browser:_call_locked:490", e)
         return {"ok": False, "error": f"内置浏览器指令超时：{cmd}", "id": cid}
 
     # ------------------------------------------------------------ 页面操作
@@ -511,8 +520,8 @@ class BrowserService:
             if w.get("ready") == "complete" and (w.get("textLength") or 0) > 50:
                 try:
                     self.call("inject", {}, timeout=8)
-                except Exception:
-                    pass
+                except Exception as e:
+                    swallow.note("browser:open:514", e)
                 return {"ok": True, "url": w.get("url"), "title": w.get("title"), **last}
         return {"ok": False, "error": "页面加载超时", "state": last}
 
@@ -604,8 +613,8 @@ class BrowserService:
             return st
         try:
             self.show()
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("browser:pick_element:607", e)
         r = self.call("pick_start", {}, timeout=12)
         if not r.get("ok"):
             return r
