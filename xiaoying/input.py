@@ -110,6 +110,15 @@ def paste_text(text: str, delay: float = 0.4, restore: bool = True) -> bool:
     return True
 
 
+def hover(x: int, y: int, delay: float = 0.12) -> None:
+    """只移动指针不点击：跑品时先悬停确认落点，再按下去。"""
+    try:
+        pg().moveTo(int(x), int(y), duration=0.12)
+        time.sleep(max(0.0, delay))
+    except Exception:
+        pass
+
+
 def click(x: int, y: int, button: str = "left", clicks: int = 1, delay: float = 0.4) -> None:
     py = pg()
     py.moveTo(int(x), int(y), duration=min(0.35, max(0.12, delay * 0.4)))

@@ -1056,18 +1056,17 @@ class Workbench(tk.Toplevel):
         return "其他地区"
 
     def _dash_data(self, plat: str) -> Dict[str, Any]:
-        """按平台取大屏数据；库里没有真实数据时给一套示例值并打“示例”水印。"""
+        """按平台取大屏数据；数据全部来自本机商品库，取不到就如实留零。"""
         out: Dict[str, Any] = {
             "plat": plat, "label": plat, "sub": "",
             "has": False, "total": 0, "today": 0, "sales7": 0.0, "gmv7": 0.0,
             "comm": 0.0, "top": [], "cats": [], "trend": [0] * 7,
-            "radar": [0.0] * 5, "health": 0.0, "runs": 0, "sample": False,
+            "radar": [0.0] * 5, "health": 0.0, "runs": 0,
             "regions": [], "cat_money": [], "currency": "RM", "updated": "",
         }
         if plat not in DASH_PLATFORMS:
             out["label"] = "选择平台"
             out["sub"] = "左上角选 TK 或抖音，整屏数据跟着切"
-            out["sample"] = True
             out["trend"] = [0] * 7
             return out
 
@@ -1166,38 +1165,11 @@ class Workbench(tk.Toplevel):
         out["health"] = health
 
         if not rows:
-            # 没有真实数据：给一套“示例”撑起图表，明确标注，采到数据后自动替换
-            out["sample"] = True
-            out["trend"] = [12, 18, 9, 26, 31, 22, 38]
-            out["radar"] = [0.74, 0.62, 0.55, 0.78, 0.66]
-            out["health"] = 0.66
-            out["sales7"] = 0.0
-            out["gmv7"] = 0.0
-            out["comm"] = 0.0
-            out["cats"] = [("示例·美妆", 4), ("示例·3C", 3), ("示例·家居", 2)]
-            out["cat_money"] = [("示例·美妆", 26000.0), ("示例·3C", 18000.0),
-                                ("示例·家居", 9000.0)]
-            sample_regions = (
-                [("马来西亚", 42000.0), ("印尼", 21000.0), ("越南", 12000.0),
-                 ("美国", 8000.0), ("日本", 5000.0)]
-                if plat == "TK" else
-                [("成都", 32000.0), ("广州", 18000.0), ("杭州", 12000.0),
-                 ("上海", 9000.0), ("武汉", 5000.0)]
-            )
-            s_total = sum(m for _n, m in sample_regions) or 1.0
-            out["regions"] = [
-                {"name": n, "money": m, "share": m / s_total}
-                for n, m in sample_regions
-            ]
+            # 没有真实数据就如实留空：不编样例商品、样例地区、样例趋势。
+            # 图表处在 dash2 侧显示空态提示，用户跑一轮采集后自动变成真实值。
             out["currency"] = "RM" if plat == "TK" else "¥"
-            out["updated"] = time.strftime("%m-%d %H:%M")
-            out["top"] = [
-                {"title": "示例商品 A（采到数据后自动替换）", "shop": "", "cat": "", "sales": 3200, "gmv": 0, "pct": 0.0},
-                {"title": "示例商品 B", "shop": "", "cat": "", "sales": 2450, "gmv": 0, "pct": 0.0},
-                {"title": "示例商品 C", "shop": "", "cat": "", "sales": 1880, "gmv": 0, "pct": 0.0},
-                {"title": "示例商品 D", "shop": "", "cat": "", "sales": 1200, "gmv": 0, "pct": 0.0},
-                {"title": "示例商品 E", "shop": "", "cat": "", "sales": 860, "gmv": 0, "pct": 0.0},
-            ]
+            out["updated"] = ""
+            out["top"] = []
         return out
 
     def _dash_card(self, x1: float, y1: float, x2: float, y2: float, title: str,
@@ -1736,7 +1708,7 @@ class Workbench(tk.Toplevel):
                        fill=acc, font=_font(17, "bold"), tags="dashclock")
         self._txt(clock_x, 45, time.strftime("%Y.%m.%d", now) + " · 星期"
                   + "一二三四五六日"[now.tm_wday]
-                  + "　· 数据源 " + ("示例预览" if d["sample"] else "本机商品库"),
+                  + "　· 数据源 本机商品库",
                   8, DASH["sub"], anchor="e")
 
         # ---- KPI 四卡（数字大、标题带单位、副标讲算法）
@@ -1839,7 +1811,7 @@ class Workbench(tk.Toplevel):
         if d["has"]:
             foot += f"共 {d['total']} 条 · 今日新增 {d['today']} 条 · 已采 {d['runs']} 轮"
         else:
-            foot += "图表为示例预览，采完数据自动替换"
+            foot += "本机商品库暂无采集数据 · 跑一轮选品后显示真实统计"
         self._txt(gx0, h - 20, foot, 8, DASH["dim"])
 
         self._dash_live = True

@@ -1,9 +1,9 @@
-"""驾驶舱 WebView2 宿主：在独立 STA 线程里建 WinForm，把控件窗口 SetParent 进 Tk 画布。
+"""业务页 WebView2 宿主：在独立 STA 线程里建 WinForm，把控件窗口 SetParent 进 Tk 画布。
 
 - Tk 主线程照旧跑，完全不碰 WinForms（避 STA/MTA 冲突）
 - 控件创建后用 SetParent 嵌进 Tk 的 HWND，SetWindowPos 跟随 Tk 画布位置/尺寸
 - 通信：host 线程从队列取命令（导航/JS/尺寸/隐藏），结果经 ready_cb 转回 Tk 线程
-- 加载 https://xiaoying.cockpit/cockpit.html（虚拟域名映射本地目录，零外网依赖）
+- 加载 https://xiaoying.cockpit/pages/*.html（虚拟域名映射本地 docs 目录，零外网依赖）
 """
 import ctypes
 from ctypes import wintypes

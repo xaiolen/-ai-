@@ -261,13 +261,15 @@ def build_static(w, h, d, plat, navs, clock_text, date_text):
 
     # ---- 顶排 1：近 7 天走势小卡
     _card(dr, (inner_x1, top_y, inner_x1 + w_spark, top_y + top_h), fill=CARD)
-    _txt(dr, (inner_x1 + 12, top_y + 10), "近 7 天走势", 8, SUB)
+    _txt(dr, (inner_x1 + 12, top_y + 10), "在库商品", 8, SUB)
     _num(dr, (inner_x1 + 12, top_y + 30), d.get("total", 0), 20, TXT)
-    _txt(dr, (inner_x1 + 12, top_y + 54), "在库商品 · 条", 7, DIM)
-    _spark(dr, (inner_x1 + 12, top_y + top_h - 40, inner_x1 + w_spark - 12, top_y + top_h - 12),
-           d.get("trend") or [0], CYAN)
+    _txt(dr, (inner_x1 + 12, top_y + 54), "条 · 来源本机商品库", 7, DIM)
+    if any(d.get("trend") or []):
+        # 全 0 时不下笔：一条 0 直线看着像“真走势”，空库就该空着
+        _spark(dr, (inner_x1 + 12, top_y + top_h - 40, inner_x1 + w_spark - 12, top_y + top_h - 12),
+               d.get("trend") or [0], CYAN)
     _txt(dr, (inner_x1 + 12, top_y + top_h - 10),
-         "样本 " + ("示例" if d.get("sample") else "实时"), 7, DIM)
+         "来源 · 本机商品库", 7, DIM)
 
     # ---- 顶排 2~4：三个 KPI
     kx = inner_x1 + w_spark + gap
@@ -277,13 +279,14 @@ def build_static(w, h, d, plat, navs, clock_text, date_text):
     for i, (label, val, unit, col) in enumerate(kpis):
         box = (kx, top_y, kx + kpi_w, top_y + top_h)
         _card(dr, box, fill=CARD)
-        _txt(dr, (kx + 12, top_y + 10), label, 8, SUB)
+        _txt(dr, (kx + 12, top_y + 8), label, 8, SUB)
         big = _fmt(val) if not isinstance(val, str) else val
-        _num(dr, (kx + 12, top_y + 28), big, 26, TXT)
-        ux = kx + 14 + _num_font(26).getlength(big)
-        _txt(dr, (ux, top_y + 36), unit, 8, SUB)
-        _txt(dr, (kx + 12, top_y + top_h - 16), "近 7 天 · 按平台口径", 7, DIM)
-        _spark(dr, (kx + 12, top_y + top_h - 12, kx + kpi_w - 12, top_y + top_h - 6),
+        # 数字用 24 号并整体下移到标题之下：26 号 + lm 锚点会把标题顶掉
+        _num(dr, (kx + 12, top_y + 40), big, 24, TXT)
+        ux = kx + 14 + _num_font(24).getlength(big)
+        _txt(dr, (ux, top_y + 44), unit, 8, SUB)
+        _txt(dr, (kx + 12, top_y + top_h - 26), "近 7 天 · 按平台口径", 7, DIM)
+        _spark(dr, (kx + 12, top_y + top_h - 16, kx + kpi_w - 12, top_y + top_h - 8),
                d.get("trend") or [0], _mix(col, (8, 19, 26), 0.15), width=1)
         kx += kpi_w + gap
 
@@ -299,7 +302,12 @@ def build_static(w, h, d, plat, navs, clock_text, date_text):
     _txt(dr, (inner_x1 + 12, mid_y + 10), "榜单热度", 8, SUB)
     rows_t = d.get("top") or []
     ry = mid_y + 30
-    for i in range(3):
+    if not rows_t:
+        # 空库不摆三行“—”，直接说清楚为什么空
+        _txt(dr, (inner_x1 + 12, ry + 8), "暂无榜单", 8, SUB)
+        _txt(dr, (inner_x1 + 12, ry + 26), "跑一轮选品", 7, DIM)
+        _txt(dr, (inner_x1 + 12, ry + 40), "按销量生成", 7, DIM)
+    for i in range(min(3, len(rows_t))):
         col = (CYAN, AMBER, (140, 200, 250))[i % 3]
         if i < len(rows_t):
             nm = str(rows_t[i].get("title") or "—")[:9]
@@ -319,16 +327,24 @@ def build_static(w, h, d, plat, navs, clock_text, date_text):
     _txt(dr, (wx1 + 14, mid_y + 10), "区域销量 · 流动分布", 9, TXT, True)
     _txt(dr, (wx2 - 14, mid_y + 11), "实时", 7, SUB, anchor="ra")
     steps = 9
-    labels = [str((it or {}).get("name") or "—")[:4] for it in (d.get("regions") or [])][:6]
-    while len(labels) < steps + 1:
-        labels.append("")
-    for i in range(steps + 1):
-        x = wx1 + 54 + (wx2 - wx1 - 76) * i / steps
-        _txt(dr, (x, mid_y + mid_h - 22), labels[i], 6, DIM, anchor="ma")
-    for i in range(4):
-        y = mid_y + 40 + (mid_h - 80) * i / 3
-        _txt(dr, (wx1 + 14, y - 6), str(int(200 - i * 50)), 7, DIM)
-    _txt(dr, (wx1 + 14, mid_y + 32), "%", 7, DIM)
+    regs = d.get("regions") or []
+    if regs:
+        # 刻度按真实最高值取，不再写死 200/150/100/50 这种假量纲
+        vmax = max([float(it.get("money") or 0) for it in regs] + [1.0])
+        labels = [str((it or {}).get("name") or "—")[:4] for it in regs][:6]
+        while len(labels) < steps + 1:
+            labels.append("")
+        for i in range(steps + 1):
+            x = wx1 + 54 + (wx2 - wx1 - 76) * i / steps
+            _txt(dr, (x, mid_y + mid_h - 22), labels[i], 6, DIM, anchor="ma")
+        for i, frac in enumerate((1.0, 0.75, 0.5, 0.25)):
+            y = mid_y + 40 + (mid_h - 80) * i / 3
+            _txt(dr, (wx1 + 14, y - 6), _fmt(vmax * frac), 7, DIM)
+        _txt(dr, (wx1 + 14, mid_y + 32), d.get("currency", "RM"), 7, DIM)
+    else:
+        _txt(dr, ((wx1 + wx2) // 2, mid_y + mid_h // 2 - 6), "暂无区域数据", 10, SUB, anchor="ma")
+        _txt(dr, ((wx1 + wx2) // 2, mid_y + mid_h // 2 + 12),
+             "跑一轮选品后按真实销量填充", 7, DIM, anchor="ma")
 
     # ---- 中排 3：右侧榜单 + 环形指标
     rx1 = inner_x2 - int(usable_w * 0.245)
@@ -336,6 +352,9 @@ def build_static(w, h, d, plat, navs, clock_text, date_text):
     _txt(dr, (rx1 + 12, mid_y + 10), "区域 / 类目", 8, SUB)
     items = (d.get("regions") or [])[:4]
     iy = mid_y + 32
+    if not items:
+        _txt(dr, (rx1 + 12, iy + 6), "暂无类目数据", 8, SUB)
+        _txt(dr, (rx1 + 12, iy + 24), "跑一轮选品后自动填充", 7, DIM)
     for i, it in enumerate(items):
         nm = str(it.get("name") or "—")
         vl = _fmt(it.get("money"))
@@ -349,7 +368,7 @@ def build_static(w, h, d, plat, navs, clock_text, date_text):
                              radius=1, fill=_mix(CYAN, (23, 49, 60), i * 0.15))
         iy += 32
     gcx, gcy = rx1 + (inner_x2 - rx1) // 2, mid_y + mid_h - 46
-    _gauge(dr, gcx, gcy, 20, float(d.get("health", 0) or 0.62))
+    _gauge(dr, gcx, gcy, 20, float(d.get("health") or 0.0))
     _txt(dr, (gcx, gcy - 6), "档案", 7, TXT, anchor="ma")
     _txt(dr, (gcx, gcy + 4), "完整度", 6, DIM, anchor="ma")
 
@@ -380,10 +399,13 @@ def build_static(w, h, d, plat, navs, clock_text, date_text):
         _icon(dr, (int(nx), int((by1 + by2) / 2)), icon, CYAN)
         _txt(dr, (nx + 16, (by1 + by2) / 2 - 5), label, 8, SUB)
 
-    _spark(dr, (inner_x2 - 200, by1 + 10, inner_x2 - 16, by2 - 10), d.get("trend") or [0], CYAN)
-
-    if d.get("sample"):
-        _txt(dr, (inner_x2 - 16, by2 - 10), "示例数据 · 采一轮后自动替换", 7, DIM, anchor="ra")
+    if d.get("has") is False:
+        # 空态：没有走势可画，直接给一句人话，别让字压在波形上
+        _txt(dr, (inner_x2 - 16, (by1 + by2) / 2 - 4),
+             "本机商品库为空 · 跑一轮选品后这里出真实数据", 7, DIM, anchor="ra")
+    else:
+        _spark(dr, (inner_x2 - 200, by1 + 10, inner_x2 - 16, by2 - 10),
+               d.get("trend") or [0], CYAN)
     return img
 
 
@@ -397,13 +419,8 @@ def draw(app, w, h):
         plat = "选择平台"
     app._dash_platform = plat
     d = app._dash_data(plat)
-    if d.get("sample"):
-        # 空库时不留一排"0"：给一套样例值撑住版面，右上角标注"示例数据"，采到真数据自动替换
-        d = dict(d)
-        d["sales7"] = d.get("sales7") or 44500.0
-        d["gmv7"] = d.get("gmv7") or 125000.0
-        d["comm"] = d.get("comm") or 12700.0
-        d["total"] = d.get("total") or 1280
+    # 数据只来自本机商品库：库里没有就显示 0 与空态，不拿样例值撑版面。
+    empty = not d.get("has")
     now = time.localtime()
     clock_text = time.strftime("%H:%M:%S", now)
     date_text = time.strftime("%Y-%m-%d", now) + " · 星期" + "一二三四五六日"[now.tm_wday]
@@ -411,7 +428,7 @@ def draw(app, w, h):
     navs = [("sel", "半自动选品", "home"), ("prod", "商品库", "grid"),
             ("profit", "利润测算", "chart"), ("set", "设置", "gear")]
 
-    key = (w, h, plat, d.get("updated"), d.get("sample"), d.get("total"), d.get("today"),
+    key = (w, h, plat, d.get("updated"), empty, d.get("total"), d.get("today"),
            round(float(d.get("sales7") or 0), 1), round(float(d.get("gmv7") or 0), 1),
            round(float(d.get("comm") or 0), 2), tuple(x.get("name") for x in (d.get("top") or [])[:3]))
 

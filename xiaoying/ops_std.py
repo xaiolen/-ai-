@@ -91,6 +91,22 @@ def run_click_text(ctx: Ctx, p: Dict[str, Any]) -> Result:
     text = str(p.get("text") or "")
     if not text:
         return Result(False, "目标文字为空")
+    # 眼睛 + 鼠标：定位 → 悬停 → 点击 → 复核是否真的点动了；
+    # 位置和上次差太多会记一笔「疑似改版」，点不动会重定位再点一次。
+    try:
+        from . import eyes_hand
+        r = eyes_hand.click(ctx, text, hint="可点击的文字/按钮")
+        if r.get("ok"):
+            extra = ""
+            if r.get("drift"):
+                extra = "（位置比上次偏了 %dpx，已重新定位）" % r["drift"]["px"]
+            elif r.get("retried"):
+                extra = "（第一次没反应，已重试）"
+            return Result(True, r.get("msg", "") + extra)
+        return Result(False, r.get("msg") or ("没找到「%s」" % text))
+    except Exception as e:
+        # 新链路自身出错就退回老写法，绝不让跑品卡死
+        ctx.log("眼睛/鼠标链路异常，回退旧点击：%s" % e, "warn")
     shot = ctx.shot()
     box = ctx.locate(shot, text, "可点击的文字/按钮")
     if not box:

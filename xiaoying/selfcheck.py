@@ -63,7 +63,10 @@ REQUIRED_FILES = [
     "xiaoying/cockpit_host.py",
     "xiaoying/diag_pack.py",
     "xiaoying/cockpit_web.py",
-    "docs/cockpit/cockpit.html",
+    "docs/pages/pick.html",
+    "docs/pages/lib.html",
+    "docs/pages/profit.html",
+    "docs/js/echarts.min.js",
 ]
 
 
