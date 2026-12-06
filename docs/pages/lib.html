@@ -174,9 +174,10 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .lib-empty-s{font-size:12.5px;color:var(--ink3,#86868b);line-height:1.7;max-width:420px}
 .lib-empty-a{display:flex;gap:10px;margin-top:8px}
 </style>
-<link rel="stylesheet" href="../css/apple.css">
+<link rel="stylesheet" href="../css/dash.css">
+<script src="../js/xy-table.js"></script>
 </head>
-<body>
+<body class="xy">
 <!--
   小莹 · 商品库 · 银白单页版
   侧栏 + 4 指标带（极浅竖线分隔）+ 卡片头部工具栏 + 14 列商品表（发丝行线 / 数字等宽右对齐）+ 底部分页
@@ -207,10 +208,10 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       </div>
     </div>
     <div class="band" style="grid-template-columns:repeat(4,1fr)">
-      <div><div class="lb">在库商品</div><div class="v">0<s>件</s></div><div class="d">接入店铺后实时拉取</div></div>
-      <div><div class="lb">近 7 天动销</div><div class="v">0<s>件</s></div><div class="d">占比 <b>0.0%</b></div></div>
-      <div><div class="lb">平均 AI 分</div><div class="v">0.0<s>/100</s></div><div class="d">接入店铺后实时拉取</div></div>
-      <div><div class="lb">素材完整度</div><div class="v">0<s>%</s></div><div class="d">接入店铺后实时拉取</div></div>
+      <div><div class="lb">在库商品</div><div class="v" id="lib-kpi-total">0<s>件</s></div><div class="d">按当前商品库实际行数</div></div>
+      <div><div class="lb">近 7 天动销</div><div class="v" id="lib-kpi-active">0<s>件</s></div><div class="d">占比 <b id="lib-kpi-active-pct">0.0%</b></div></div>
+      <div><div class="lb">平均 AI 分</div><div class="v" id="lib-kpi-ai">0.0<s>/100</s></div><div class="d">按已入库商品的实际分数</div></div>
+      <div><div class="lb">素材完整度</div><div class="v" id="lib-kpi-cover">0<s>%</s></div><div class="d">有主图的商品占比</div></div>
     </div>
     <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
       <div class="ch">
@@ -224,8 +225,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       </div>
       <div class="tw" style="flex:1;min-height:0" id="lib-table"></div>
       <div style="padding:11px 18px;display:flex;align-items:center;gap:14px;border-top:1px solid var(--line2)">
-        <span class="hint">共 <b style="color:var(--ink);font-weight:500">0</b> 条 · 每页 50</span>
-        <div class="sp" style="margin-left:auto;display:flex;gap:6px"><button class="btn sm gh">上一页</button><span class="tag nu">1 / 1</span><button class="btn sm gh">下一页</button></div>
+        <span class="hint">共 <b id="lib-total" style="color:var(--ink);font-weight:500">0</b> 条 · 全部载入，滚动即看</span>
       </div>
     </div>
   </section>
@@ -236,48 +236,75 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 /* ═════════ 渲染与交互 ═════════ */
 function el(id){ return document.getElementById(id); }
 
-/* 表格 */
-function table(host, head, rows){
-  var h = '<table><thead><tr>' + head.map(function(x){ return '<th>' + x + '</th>'; }).join('') + '</tr></thead><tbody>';
-  rows.forEach(function(r){ h += '<tr>' + r.map(function(c){ return '<td>' + c + '</td>'; }).join('') + '</tr>'; });
-  el(host).innerHTML = h + '</tbody></table>';
+/* 表格：只渲染可视区（xy-table.js），上万行也不卡 */
+window.__LIB_SEL = window.__LIB_SEL || {};
+function libKey(r, i){
+  if(!r) return 'idx:' + i;
+  if(r.key || r.title) return (r.platform || '') + '|' + (r.key || r.title);
+  return 'idx:' + i;
 }
 function renderTables(){
   var LIB_ROWS = Array.isArray(window.__LIB_ROWS) ? window.__LIB_ROWS : [];
   window.__LIB_ROWS = LIB_ROWS;
   var libHead = ['','主图','站点','排名','商品标题','类目','售价','运费','佣金','总销量','近 7 天','人气','达人','物流','AI 分','首次采集','搜同款'];
-  var libBody;
-  if(!LIB_ROWS.length){
-    libBody = '<tr><td colspan="17" style="padding:0;border:0">'
-      + '<div class="lib-empty">'
-      + '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="rgba(255,255,255,.28)" stroke-width="1.2"><path d="M3 7.5 12 3l9 4.5v9L12 21 3 16.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg>'
-      + '<div class="lib-empty-t">商品库还是空的</div>'
-      + '<div class="lib-empty-s">去「半自动选品」跑一轮采集，结果会逐条自动入库；也可以先导入已有商品表</div>'
-      + '<div class="lib-empty-a">'
-      + '<button class="btn pri" data-goto="selection">去半自动选品</button>'
-      + '<button class="btn gh" data-act="lib_backup">备份数据库</button>'
-      + '</div></div></td></tr>';
-  } else {
-    libBody = LIB_ROWS.map(function(r, i){
-      var img = r.img || '';
-      var imgCell = img
-        ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="">'
-        : '<span class="prod-img ph"></span>';
-      var cells = ['<input type="checkbox" class="lib-chk" data-i="' + i + '">',
-        imgCell,
-        '<span class="n">' + (r.site||'') + '</span>','<span class="n">' + (r.rank||'') + '</span>',
-        '<span class="clamp">' + (r.title||'') + '</span>',
-        '<span class="n">' + (r.cat||'') + '</span>','<span class="n">' + (r.price||'') + '</span>',
-        '<span class="n">' + (r.ship||'') + '</span>','<span class="n">' + (r.com||'') + '</span>',
-        '<span class="n">' + (r.sale||'') + '</span>','<span class="n">' + (r.s7||'') + '</span>',
-        '<span class="n">' + (r.pop||'') + '</span>','<span class="n">' + (r.daren||'') + '</span>',
-        '<span class="n">' + (r.mode||'') + '</span>',
-        '<span class="n" style="font-weight:500">' + (r.ai||'') + '</span>','<span class="n">' + (r.first||'') + '</span>',
-        '<a class="lnk" href="javascript:void(0)" data-act="lib_img_search" data-i="' + i + '">搜同款</a>'];
-      return '<tr>' + cells.map(function(c){ return '<td>' + c + '</td>'; }).join('') + '</tr>';
-    }).join('');
+  function build(i){
+    var r = LIB_ROWS[i] || {}, k = libKey(r, i), on = !!window.__LIB_SEL[k];
+    var img = r.img || '';
+    var imgCell = img
+      ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="">'
+      : '<span class="prod-img ph"></span>';
+    return ['<input type="checkbox" class="lib-chk" data-i="' + i + '" data-k="' + k + '"' + (on ? ' checked' : '') + '>',
+      imgCell,
+      '<span class="n">' + (r.site||'') + '</span>','<span class="n">' + (r.rank||'') + '</span>',
+      '<span class="clamp">' + (r.title||'') + '</span>',
+      '<span class="n">' + (r.cat||'') + '</span>','<span class="n">' + (r.price||'') + '</span>',
+      '<span class="n">' + (r.ship||'') + '</span>','<span class="n">' + (r.com||'') + '</span>',
+      '<span class="n">' + (r.sale||'') + '</span>','<span class="n">' + (r.s7||'') + '</span>',
+      '<span class="n">' + (r.pop||'') + '</span>','<span class="n">' + (r.daren||'') + '</span>',
+      '<span class="n">' + (r.mode||'') + '</span>',
+      '<span class="n" style="font-weight:500">' + (r.ai||'') + '</span>','<span class="n">' + (r.first||'') + '</span>',
+      '<a class="lnk" href="javascript:void(0)" data-act="lib_img_search" data-i="' + i + '">搜同款</a>'];
   }
-  el('lib-table').innerHTML = '<table><thead><tr>' + libHead.map(function(x){ return '<th>' + x + '</th>'; }).join('') + '</tr></thead><tbody>' + libBody + '</tbody></table>';
+  var emptyHTML = ''
+    + '<div class="lib-empty">'
+    + '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="rgba(214,236,240,.28)" stroke-width="1.2"><path d="M3 7.5 12 3l9 4.5v9L12 21 3 16.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg>'
+    + '<div class="lib-empty-t">商品库还是空的</div>'
+    + '<div class="lib-empty-s">去「半自动选品」跑一轮采集，结果会逐条自动入库；也可以先导入已有商品表</div>'
+    + '<div class="lib-empty-a">'
+    + '<button class="btn pri" data-goto="selection">去半自动选品</button>'
+    + '<button class="btn gh" data-act="lib_backup">备份数据库</button>'
+    + '</div></div>';
+  if(window.__libVT && window.__libVT.tbody && LIB_ROWS.length){
+    window.__libVT.refresh(LIB_ROWS.length, build);
+  } else {
+    window.__libVT = xyTable('lib-table', libHead, build, LIB_ROWS.length, { emptyHTML: emptyHTML });
+  }
+
+  /* 顶部四个指标按真实行算，不再写死 0 */
+  function num(v){
+    var f = parseFloat(String(v == null ? '' : v).replace(/[^0-9.\-]/g, ''));
+    return isFinite(f) ? f : 0;
+  }
+  function setV(id, txt){
+    var e = document.getElementById(id);
+    if(!e) return;
+    if(e.firstChild) e.firstChild.nodeValue = String(txt); else e.textContent = String(txt);
+  }
+  var n = LIB_ROWS.length, active = 0, aiSum = 0, aiN = 0, cover = 0;
+  LIB_ROWS.forEach(function(r){
+    if(num(r.s7) > 0) active++;
+    var a = num(r.ai);
+    if(a > 0){ aiSum += a; aiN++; }
+    if(r.img) cover++;
+  });
+  setV('lib-kpi-total', n);
+  setV('lib-kpi-active', active);
+  setV('lib-kpi-ai', (aiN ? (aiSum / aiN) : 0).toFixed(1));
+  setV('lib-kpi-cover', (n ? Math.round(cover / n * 100) : 0));
+  var pct = document.getElementById('lib-kpi-active-pct');
+  if(pct) pct.textContent = (n ? (active / n * 100) : 0).toFixed(1) + '%';
+  var tot = document.getElementById('lib-total');
+  if(tot) tot.textContent = n;
 }
 /* 后端真实行回灌：Python 导航完成后注入 __LIB_ROWS 并重渲染商品库表 */
 window.__hydrateLib = function(rows){
@@ -324,9 +351,30 @@ document.addEventListener('click', function(e){
 /* 商品库：全选联动 / 主图灯箱放大 / 删除选中回传 */
 (function(){
   var all = document.getElementById('lib-check-all');
+  var host = document.getElementById('lib-table');
+  function selCount(){ return Object.keys(window.__LIB_SEL || {}).length; }
+  function syncAll(){
+    if(!all) return;
+    var n = (window.__LIB_ROWS || []).length;
+    all.checked = n > 0 && selCount() >= n;
+  }
+  /* 虚拟表只挂可视行，勾选状态记在 __LIB_SEL 里（按商品 key），滚出屏幕再滚回来也不丢 */
+  if(host){
+    host.addEventListener('change', function(e){
+      var c = e.target && e.target.closest ? e.target.closest('.lib-chk') : null;
+      if(!c) return;
+      var k = c.getAttribute('data-k');
+      if(c.checked) window.__LIB_SEL[k] = 1; else delete window.__LIB_SEL[k];
+      syncAll();
+    });
+  }
   if(all){
     all.addEventListener('change', function(){
-      document.querySelectorAll('.lib-chk').forEach(function(c){ c.checked = all.checked; });
+      window.__LIB_SEL = {};
+      if(all.checked){
+        (window.__LIB_ROWS || []).forEach(function(r, i){ window.__LIB_SEL[libKey(r, i)] = 1; });
+      }
+      renderTables();
     });
   }
   var lb = document.createElement('div'); lb.id = 'lib-lightbox';
@@ -341,19 +389,19 @@ document.addEventListener('click', function(e){
   var del = document.getElementById('lib-del-btn');
   if(del){
     del.addEventListener('click', function(){
-      var idx = [], picked = [];
-      document.querySelectorAll('.lib-chk').forEach(function(c){
-        if(!c.checked) return;
-        var i = Number(c.getAttribute('data-i'));
-        var r = window.__LIB_ROWS[i];
-        idx.push(i);
-        if(r && r.key) picked.push({ platform: r.platform, key: r.key });
+      var sel = window.__LIB_SEL || {};
+      var picked = [], rows = [], removed = 0;
+      (window.__LIB_ROWS || []).forEach(function(r, i){
+        if(sel[libKey(r, i)]){
+          removed++;
+          if(r && r.key) picked.push({ platform: r.platform, key: r.key });
+        } else {
+          rows.push(r);
+        }
       });
-      if(!idx.length){ window.__xyToast('还没有勾选要删除的商品。', 'warn'); return; }
-      // 本地先移除勾选行并重绘；带 key 的真实行再回传后端持久化删除
-      var rows = (window.__LIB_ROWS || []).slice();
-      idx.sort(function(a,b){ return b-a; }).forEach(function(i){ rows.splice(i,1); });
+      if(!removed){ window.__xyToast('还没有勾选要删除的商品。', 'warn'); return; }
       window.__LIB_ROWS = rows;
+      window.__LIB_SEL = {};
       if(picked.length && window.chrome && window.chrome.webview){
         window.chrome.webview.postMessage('act:lib_delete:' + JSON.stringify({ items: picked }));
       }

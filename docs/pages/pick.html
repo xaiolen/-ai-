@@ -167,9 +167,10 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .xy-toast.error .bar{background:var(--bad)}
 @keyframes xytoast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 </style>
-<link rel="stylesheet" href="../css/apple.css">
+<link rel="stylesheet" href="../css/dash.css">
+<script src="../js/xy-table.js"></script>
 </head>
-<body>
+<body class="xy">
 <!--
   小莹 · 半自动选品 · 银白单页版
   侧栏 + FastMoss 筛选（左标签 96px / 右内容两列栅格，行仅 1px 分隔线）+ 运行控制与 4px 进度条 + 13 列选品结果表 + 今日概览 + 等宽运行日志
@@ -296,35 +297,32 @@ function renderFilters(){
     if (!on) c.classList.add('on');
   });
 }
-/* 表格 */
-function table(host, head, rows){
-  var h = '<table><thead><tr>' + head.map(function(x){ return '<th>' + x + '</th>'; }).join('') + '</tr></thead><tbody>';
-  rows.forEach(function(r){ h += '<tr>' + r.map(function(c){ return '<td>' + c + '</td>'; }).join('') + '</tr>'; });
-  el(host).innerHTML = h + '</tbody></table>';
-}
+/* 表格：只渲染可视区（xy-table.js），行数上千也不卡 */
 function renderTables(){
   var PICK_ROWS = Array.isArray(window.__PICK_ROWS) ? window.__PICK_ROWS : [];
   window.__PICK_ROWS = PICK_ROWS;
   var pickHead = ['商品','排名','总 GMV','总销量','达人','售价','运费','佣金','7 天','AI 分','建议','状态','操作'];
-  if(!PICK_ROWS.length){
-    el('pick-table').innerHTML = '<table><thead><tr>' + pickHead.map(function(x){ return '<th>' + x + '</th>'; }).join('') +
-      '</tr></thead><tbody><tr><td colspan="13" style="padding:56px 0;text-align:center;color:var(--ink3,#98a1b0);font-size:13px">暂无选品结果，先跑一轮选品。</td></tr></tbody></table>';
+  function build(i){
+    var p = PICK_ROWS[i] || {};
+    var tag = p.ai >= 75 ? 'ok' : (p.ai >= 65 ? 'nu' : (p.ai >= 60 ? 'wa' : 'nu'));
+    var img = p.img || '';
+    var imgCell = img
+      ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="">'
+      : '<span class="prod-img ph"></span>';
+    return ['<div class="th">' + imgCell + '<span class="clamp">' + (p.t||'') + '</span></div>',
+      '<span class="n">' + p.r + '</span>', '<span class="n">' + p.gmv + '</span>', '<span class="n">' + p.sale + '</span>',
+      '<span class="n">' + p.daren + '</span>', '<span class="n">' + p.price + '</span>', '<span class="n">' + p.ship + '</span>',
+      '<span class="n">' + p.com + '</span>', '<span class="n up">' + p.s7 + '</span>',
+      '<span class="n" style="font-weight:500">' + p.ai + '</span>',
+      '<span class="tag ' + tag + '">' + p.adv + '</span>', '<span class="tag nu">已入池</span>',
+      '<a class="lnk" href="javascript:void(0)" data-act="pick_img_search" data-i="' + i + '">搜同款</a>'];
+  }
+  if(window.__pickVT && window.__pickVT.tbody && PICK_ROWS.length){
+    window.__pickVT.refresh(PICK_ROWS.length, build);
   } else {
-    table('pick-table', pickHead,
-      PICK_ROWS.map(function(p, i){
-        var tag = p.ai >= 75 ? 'ok' : (p.ai >= 65 ? 'nu' : (p.ai >= 60 ? 'wa' : 'nu'));
-        var img = p.img || '';
-        var imgCell = img
-          ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="">'
-          : '<span class="prod-img ph"></span>';
-        return ['<div class="th">' + imgCell + '<span class="clamp">' + (p.t||'') + '</span></div>',
-          '<span class="n">' + p.r + '</span>', '<span class="n">' + p.gmv + '</span>', '<span class="n">' + p.sale + '</span>',
-          '<span class="n">' + p.daren + '</span>', '<span class="n">' + p.price + '</span>', '<span class="n">' + p.ship + '</span>',
-          '<span class="n">' + p.com + '</span>', '<span class="n up">' + p.s7 + '</span>',
-          '<span class="n" style="font-weight:500">' + p.ai + '</span>',
-          '<span class="tag ' + tag + '">' + p.adv + '</span>', '<span class="tag nu">已入池</span>',
-          '<a class="lnk" href="javascript:void(0)" data-act="pick_img_search" data-i="' + i + '">搜同款</a>'];
-      }));
+    window.__pickVT = xyTable('pick-table', pickHead, build, PICK_ROWS.length, {
+      emptyText: '暂无选品结果，先跑一轮选品。'
+    });
   }
 }
 /* 后端真实行回灌：Python 导航完成后注入 __PICK_ROWS 并重渲染选品表 */

@@ -6,19 +6,19 @@
 <title>小莹 · 单件利润测算 · 银白单页版</title>
 <script src="../js/echarts.min.js"></script>
 <script>
-/* 苹果图表现代主题：只补默认字体/网格/图例，不改各图表自己的业务配色 */
+/* 图表主题：与工作台驾驶舱同一套色板（青主 / 琥珀次），只补默认字体、网格、图例 */
 (function(){
   if(!window.echarts || window.__apEcharts) return; window.__apEcharts = true;
   echarts.registerTheme('apple', {
-    color:['#0a84ff','#ff9f0a','#30d158','#ff453a','#a1a1a6','#64d2ff','#bf5af2'],
-    textStyle:{fontFamily:'-apple-system,"SF Pro Text","PingFang SC","Microsoft YaHei UI",sans-serif'},
-    legend:{textStyle:{color:'#a1a1a6',fontSize:11},itemWidth:9,itemHeight:9},
-    categoryAxis:{axisLine:{lineStyle:{color:'rgba(255,255,255,.12)'}},axisTick:{show:false},
-      axisLabel:{color:'#86868b',fontSize:11},splitLine:{lineStyle:{color:'rgba(255,255,255,.06)'}}},
+    color:['#2fe6d4','#ffb25a','#3ee08a','#ff6b6b','#8b7cf6','#22d3ee','#6b7f8a'],
+    textStyle:{fontFamily:'"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif'},
+    legend:{textStyle:{color:'rgba(214,236,240,.66)',fontSize:11},itemWidth:9,itemHeight:9},
+    categoryAxis:{axisLine:{lineStyle:{color:'rgba(150,224,238,.16)'}},axisTick:{show:false},
+      axisLabel:{color:'rgba(214,236,240,.42)',fontSize:11},splitLine:{lineStyle:{color:'rgba(150,224,238,.06)'}}},
     valueAxis:{axisLine:{show:false},axisTick:{show:false},
-      axisLabel:{color:'#86868b',fontSize:11},splitLine:{lineStyle:{color:'rgba(255,255,255,.06)'}}},
-    tooltip:{backgroundColor:'#1d1d1f',borderColor:'rgba(255,255,255,.12)',borderWidth:1,
-      textStyle:{color:'#f5f5f7',fontSize:12},extraCssText:'border-radius:10px;box-shadow:0 12px 30px -16px rgba(0,0,0,.9)'}
+      axisLabel:{color:'rgba(214,236,240,.42)',fontSize:11},splitLine:{lineStyle:{color:'rgba(150,224,238,.06)'}}},
+    tooltip:{backgroundColor:'rgba(8,18,26,.96)',borderColor:'rgba(150,224,238,.18)',borderWidth:1,
+      textStyle:{color:'#e8f4f6',fontSize:12},extraCssText:'border-radius:10px;box-shadow:0 16px 36px -20px rgba(0,0,0,.95)'}
   });
   var _init = echarts.init;
   echarts.init = function(el, t, o){ return _init.call(echarts, el, t || 'apple', o); };
@@ -199,9 +199,9 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .pbrk-row .bar b{display:block;height:100%;border-radius:2px;transition:width .25s cubic-bezier(.32,.72,0,1)}
 .pbrk-empty{font-size:12px;color:var(--ink3);text-align:center;padding:16px 6px;line-height:1.6}
 </style>
-<link rel="stylesheet" href="../css/apple.css">
+<link rel="stylesheet" href="../css/dash.css">
 </head>
-<body>
+<body class="xy">
 <!--
   小莹 · 单件利润测算 · 银白单页版
   侧栏 + 净利率大数字与环形仪表 + 毛利/保本/扣项/履约四宫格 + 每 1 元售价结构堆叠条 + 全平台参数表（选平台自动带出币种汇率费率，选国家自动切站点口径）

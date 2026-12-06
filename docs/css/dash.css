@@ -1,0 +1,209 @@
+/* ============================================================================
+   小莹 · 数据大屏主题（对齐「工作台」驾驶舱）
+   只覆盖配色与表面质感：色板、卡片玻璃、细线、发光点、按钮/胶囊的高亮色。
+   不改字号阶梯、不改栅格、不改任何文案——避免文字挤在一起。
+   作用域：body.xy（选品 / 商品库 / 利润测算三页），驾驶舱用自己的样式。
+   ========================================================================== */
+
+body.xy{
+  /* 表面 */
+  --bg:#070d13; --paper:#0b161d; --paper2:#08121a;
+  --glass:linear-gradient(160deg,rgba(255,255,255,.065),rgba(255,255,255,.018) 55%,rgba(255,255,255,.038));
+  /* 文字 */
+  --ink:#e8f4f6; --ink2:rgba(214,236,240,.66); --ink3:rgba(214,236,240,.40);
+  /* 线 */
+  --line:rgba(150,224,238,.11); --line2:rgba(150,224,238,.065); --line3:rgba(150,224,238,.19);
+  /* 主色：青（主）/ 琥珀（次）/ 语义色 */
+  --sel:#2fe6d4; --accent:#2fe6d4;
+  --am:#ffb25a;
+  --ok:#3ee08a; --warn:#ffb25a; --bad:#ff6b6b;
+  --sh:0 1px 0 rgba(255,255,255,.05) inset, 0 18px 42px -26px rgba(0,0,0,.95);
+  --sh2:inset 0 1px 0 rgba(255,255,255,.06);
+  background:#04080b;
+}
+
+/* ── 背景：深色线性底 + 两团冷光 + 一团暖光 + 细网格 + 噪点 ───────────── */
+body.xy #stage{
+  background:
+    radial-gradient(1080px 560px at 82% -8%, rgba(255,150,60,.20), transparent 62%),
+    radial-gradient(920px 620px at 40% 46%, rgba(34,211,238,.15), transparent 66%),
+    radial-gradient(760px 520px at 2% 102%, rgba(47,230,212,.13), transparent 68%),
+    linear-gradient(165deg,#0d1821 0%,#070e13 46%,#04080b 100%);
+}
+body.xy #stage::before{
+  content:""; position:absolute; inset:0; pointer-events:none; opacity:.5; z-index:0;
+  background-image:
+    linear-gradient(rgba(255,255,255,.026) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.026) 1px, transparent 1px);
+  background-size:64px 64px;
+  -webkit-mask-image:radial-gradient(1200px 800px at 50% 38%, #000 18%, transparent 86%);
+  mask-image:radial-gradient(1200px 800px at 50% 38%, #000 18%, transparent 86%);
+}
+body.xy #stage::after{
+  content:""; position:absolute; inset:0; pointer-events:none; opacity:.05; mix-blend-mode:overlay; z-index:0;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3'/></filter><rect width='160' height='160' filter='url(%23n)'/></svg>");
+}
+body.xy .side, body.xy .main{ position:relative; z-index:1 }
+
+/* ── 侧栏 ────────────────────────────────────────────────────────────── */
+body.xy .side{
+  background:linear-gradient(180deg, rgba(11,22,29,.92), rgba(5,10,14,.97));
+  border-right:1px solid var(--line);
+}
+body.xy .mark{
+  background:linear-gradient(150deg, rgba(47,230,212,.92), rgba(24,150,168,.55));
+  box-shadow:0 0 26px rgba(47,230,212,.42), inset 0 1px 0 rgba(255,255,255,.55);
+}
+body.xy .mark::after{ border-color:rgba(255,255,255,.55) }
+body.xy .mark i{ color:#04191c; font-weight:700 }
+body.xy .navlab{ letter-spacing:1.6px; color:var(--ink3) }
+body.xy .nav button.on{
+  background:rgba(47,230,212,.075);
+  border:1px solid rgba(47,230,212,.32);
+  box-shadow:0 0 20px -10px rgba(47,230,212,.6), inset 0 1px 0 rgba(255,255,255,.06);
+  color:#eafeff;
+}
+body.xy .nav button.on::before{ background:var(--sel); box-shadow:0 0 10px var(--sel) }
+body.xy .stat i{ background:var(--sol,var(--ok)); box-shadow:0 0 0 3px rgba(62,224,138,.12), 0 0 10px rgba(62,224,138,.5) }
+
+/* ── 页头 / 胶囊 / 按钮 / 分段 ───────────────────────────────────────── */
+body.xy h1{ letter-spacing:.2px; color:#f2fbfd }
+body.xy h1 s{ color:var(--ink3) }
+body.xy .crumb{ letter-spacing:.6px }
+body.xy .pill{
+  background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.10);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06); color:var(--ink2);
+}
+body.xy .pill i{ background:var(--ok); box-shadow:0 0 8px rgba(62,224,138,.85) }
+body.xy .pill.am i{ background:var(--warn); box-shadow:0 0 8px rgba(255,178,90,.85) }
+body.xy .btn{
+  background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.13); color:var(--ink);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06); transition:transform .16s cubic-bezier(.22,1,.36,1), border-color .16s, background .16s;
+}
+body.xy .btn:hover{ border-color:rgba(47,230,212,.42); background:rgba(47,230,212,.07); transform:translateY(-1px) }
+body.xy .btn:active{ transform:translateY(0) }
+body.xy .btn.pri{
+  background:linear-gradient(180deg,#63f2e4,#14b6ad);
+  border:1px solid rgba(120,255,240,.55); color:#03191c; font-weight:600;
+  box-shadow:0 0 22px rgba(47,230,212,.35), inset 0 1px 0 rgba(255,255,255,.6);
+}
+body.xy .btn.pri:hover{ background:linear-gradient(180deg,#7bf7ea,#18c8be); box-shadow:0 0 28px rgba(47,230,212,.5), inset 0 1px 0 rgba(255,255,255,.65) }
+body.xy .btn.gh{ background:transparent; border-color:transparent; box-shadow:none; color:var(--ink2) }
+body.xy .btn.gh:hover{ color:#eafeff; background:rgba(47,230,212,.08) }
+body.xy .seg{ background:rgba(255,255,255,.035); border:1px solid var(--line2) }
+body.xy .seg button.on{ background:rgba(47,230,212,.10); color:#bffaf3; border:1px solid rgba(47,230,212,.28) }
+
+/* ── 卡片：玻璃面 + 顶部一线高光 ─────────────────────────────────────── */
+body.xy .card{
+  background:var(--glass);
+  border:1px solid rgba(255,255,255,.10);
+  border-radius:16px;
+  -webkit-backdrop-filter:blur(16px) saturate(125%);
+  backdrop-filter:blur(16px) saturate(125%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10), 0 20px 46px -30px rgba(0,0,0,.95);
+}
+body.xy .card::after{
+  left:0; right:0; top:0; height:1px;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.40),transparent); opacity:.65;
+}
+body.xy .ch h2{
+  display:flex; align-items:center; gap:8px; color:#eefafd; letter-spacing:.4px;
+}
+body.xy .ch h2::before{
+  content:""; width:6px; height:6px; border-radius:50%; flex:none;
+  background:var(--sel); box-shadow:0 0 10px var(--sel);
+}
+body.xy .ch .sub{ color:var(--ink3); letter-spacing:.3px }
+body.xy .hr{ background:var(--line2) }
+
+/* ── 筛选 chips ──────────────────────────────────────────────────────── */
+body.xy .frow .k{ color:var(--ink3); letter-spacing:.5px }
+body.xy .chip{
+  background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.10); color:var(--ink2);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05);
+  transition:color .14s, border-color .14s, background .14s;
+}
+body.xy .chip:hover{ color:#eafeff; border-color:rgba(47,230,212,.34) }
+body.xy .chip.on{
+  background:rgba(47,230,212,.13); border-color:rgba(47,230,212,.48); color:#c8fbf5;
+  box-shadow:0 0 16px -6px rgba(47,230,212,.7), inset 0 1px 0 rgba(255,255,255,.10);
+}
+body.xy .chip.more{ background:transparent; border-style:dashed }
+
+/* ── 表单 ────────────────────────────────────────────────────────────── */
+body.xy .inp{
+  background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.12); color:#eafeff;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05);
+}
+body.xy .inp:focus{ border-color:rgba(47,230,212,.55); box-shadow:0 0 0 3px rgba(47,230,212,.14) }
+body.xy .chk i, body.xy .chk input{ border-color:rgba(255,255,255,.16) }
+body.xy .prog{ background:rgba(255,255,255,.07) }
+body.xy .prog i{ background:linear-gradient(90deg,#0f8f97,#5ff0e0); box-shadow:0 0 12px rgba(47,230,212,.55) }
+
+/* ── 表格（含虚拟表） ─────────────────────────────────────────────────── */
+/* 列多（选品 13 列 / 商品库 17 列）时不许挤压：宁可横向滚动，也不能让文字压到隔壁列 */
+body.xy .xy-t{ width:100%; min-width:max-content; border-collapse:separate; border-spacing:0; font-size:12.5px }
+body.xy .xy-t th{ position:sticky; top:0; z-index:2 }
+body.xy .xy-t thead th{
+  background:rgba(8,16,22,.96); color:rgba(214,236,240,.46);
+  border-bottom:1px solid rgba(150,224,238,.14); backdrop-filter:blur(8px);
+}
+body.xy .xy-t td{
+  border-bottom:1px solid rgba(150,224,238,.06); color:var(--ink2);
+  padding:0 12px;
+}
+body.xy .xy-t .prod-img{ width:34px; height:34px; border-radius:8px }
+body.xy .xy-t .clamp{ max-width:330px }
+/* 行高必须一致：虚拟表按行高算滚动位置，有图/无图、单行/两行都得是同一个高度 */
+body.xy .xy-t tr.xy-row{ height:52px }
+body.xy .xy-t tr.xy-row td{ height:52px; max-height:52px }
+body.xy .xy-t .prod-img{ display:block }
+body.xy .xy-t input[type="checkbox"]{
+  -webkit-appearance:none; appearance:none; width:14px; height:14px; margin:0; cursor:pointer;
+  border-radius:4px; border:1px solid rgba(150,224,238,.34); background:rgba(255,255,255,.04);
+  position:relative; transition:background .14s, border-color .14s;
+}
+body.xy .xy-t input[type="checkbox"]:hover{ border-color:rgba(47,230,212,.6) }
+body.xy .xy-t input[type="checkbox"]:checked{
+  background:linear-gradient(180deg,#5ff0e0,#14b6ad); border-color:rgba(120,255,240,.7);
+  box-shadow:0 0 10px rgba(47,230,212,.45);
+}
+body.xy .xy-t input[type="checkbox"]:checked::after{
+  content:""; position:absolute; left:3px; top:1px; width:4px; height:7px;
+  border:2px solid #04191c; border-top:0; border-left:0; transform:rotate(45deg);
+}
+body.xy .xy-t tr.xy-row:hover td{ background:rgba(47,230,212,.055) }
+body.xy .xy-t tr.xy-sp td{ padding:0!important; border:0!important; background:transparent }
+body.xy .xy-t td.xy-empty{
+  padding:56px 0; text-align:center; color:var(--ink3); font-size:13px; border:0;
+}
+body.xy .xy-t td.n, body.xy .xy-t td .n{ color:#e6f6f8 }
+body.xy .prod-img{ background:linear-gradient(145deg,#0c1a22,#142833); border:1px solid var(--line) }
+body.xy .tag.ok{ color:#6ff0b4; background:rgba(62,224,138,.12) }
+body.xy .tag.wa{ color:#ffc785; background:rgba(255,178,90,.13) }
+body.xy .tag.bd{ color:#ff9b95; background:rgba(255,107,107,.12) }
+body.xy .tag.nu{ color:var(--ink2); background:rgba(255,255,255,.055) }
+body.xy .tag.ac{ color:#9ff6ec; background:rgba(47,230,212,.12) }
+body.xy .lnk{ color:#5cefe0 }
+body.xy .lnk:hover{ color:#8bfff2 }
+
+/* ── KPI 带 ──────────────────────────────────────────────────────────── */
+body.xy .band{ background:var(--glass); border:1px solid rgba(255,255,255,.10); border-radius:16px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10), 0 20px 46px -30px rgba(0,0,0,.95) }
+body.xy .band > div{ border-right:1px solid rgba(150,224,238,.08) }
+body.xy .band .lb{ color:var(--ink3); letter-spacing:.8px }
+body.xy .band .v{ color:#f2fbfd; letter-spacing:-.6px }
+body.xy .band .d b{ color:var(--ink) }
+body.xy .up{ color:var(--ok) } body.xy .dn{ color:var(--bad) }
+
+/* ── 日志 ────────────────────────────────────────────────────────────── */
+body.xy .log em{ color:rgba(214,236,240,.34) }
+body.xy .dot.ok{ background:var(--ok); box-shadow:0 0 8px rgba(62,224,138,.7) }
+body.xy .dot.wa{ background:var(--warn) } body.xy .dot.bd{ background:var(--bad) }
+
+/* ── 滚动条 ──────────────────────────────────────────────────────────── */
+body.xy ::-webkit-scrollbar-thumb{ background:rgba(150,224,238,.20); border:2px solid transparent; background-clip:padding-box }
+body.xy ::-webkit-scrollbar-thumb:hover{ background:rgba(150,224,238,.34); background-clip:padding-box }
+
+/* ── 灯箱 ────────────────────────────────────────────────────────────── */
+body.xy #pick-lightbox, body.xy #lib-lightbox{ background:rgba(4,10,14,.82); backdrop-filter:blur(6px) }
