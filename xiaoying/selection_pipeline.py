@@ -21,6 +21,7 @@ from urllib.parse import urljoin
 
 from . import fastmoss_api, selection_store
 from . import imagefetch
+from . import swallow
 from .browser import browser
 from .config import ROOT
 from .selection_adaptive import get_rules
@@ -564,10 +565,18 @@ def _result(resp: Dict[str, Any], default: Any = None) -> Any:
 
 
 def _safe_eval(b: Any, js: str, default: Any = None) -> Any:
-    """浏览器 eval 掉线/抛错时回落默认值，不让翻页/读表因异常冒泡中断整轮。"""
+    """浏览器 eval 掉线/抛错时回落默认值，不让翻页/读表因异常冒泡中断整轮。
+
+    兜底仍兜底，但要记账：读表 JS 挂了就是「跑完了没数据」的典型现场，
+    以前这里一声不响，现在会进异常账本，跑完一轮在日志里点名。
+    """
     try:
         return _result(b.eval(js), default)
-    except Exception:
+    except Exception as e:
+        try:
+            swallow.note("selection_pipeline._safe_eval", e)
+        except Exception:
+            pass
         return default
 
 
@@ -790,6 +799,10 @@ class SelectionPipeline:
     # ---------- 主流程 ----------
     def run(self) -> None:
         total = self._total_hint()
+        try:
+            swallow.reset()
+        except Exception:
+            pass
         self.log(f"流水线启动：{self.meta.get('name')} / {self.rank_type} / {self.country} / {self.category}")
         self._log_pref_sources()
         if self.page_mode:
@@ -816,6 +829,19 @@ class SelectionPipeline:
         finally:
             self.close_store()
             self._discard_temp_shot()
+            # 跑完结算：哪些异常被忽略了，直接影响数据完整性，必须在日志里点名
+            try:
+                lines = swallow.summary()
+                for line in lines:
+                    self.log(line, "warn")
+                if lines:
+                    path = swallow.dump("selection:%s" % self.platform)
+                    if path:
+                        self.log(f"异常账本已写入 {path}", "info")
+                    self.emit({"type": "swallowed", "count": len(swallow.items()),
+                               "items": swallow.items()[:20]})
+            except Exception:
+                pass
             self.emit({"type": "done", "rows": self.rows, "count": len(self.rows),
                        "new": self.new_count, "updated": self.update_count})
 
