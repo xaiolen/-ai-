@@ -35,6 +35,8 @@ _PRODUCT_COLUMNS = (
     "image", "url", "source", "first_seen", "last_seen", "update_count",
     "prev_rank", "prev_total_sales", "prev_total_gmv", "prev_sales7",
     "prev_gmv7", "payload_json",
+    # v4：金额权威列（整数分）与佣金基点，缺值为 NULL
+    "total_gmv_cents", "gmv7_cents", "price_min_cents", "price_max_cents", "commission_bp",
 )
 
 HISTORY_FIELDS = [
@@ -47,6 +49,45 @@ HISTORY_FIELDS = [
 
 def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _now_tz() -> str:
+    """带时区偏移的采集时间（v4）：跨时区比对、换电脑后排序都不会错位。"""
+    t = time.localtime()
+    off = time.strftime("%z", t) or "+0800"
+    return time.strftime("%Y-%m-%d %H:%M:%S", t) + "%s:%s" % (off[:3], off[3:])
+
+
+def _num_or_none(value: Any) -> Optional[float]:
+    """取数：缺值/占位/解析失败一律 None，绝不补 0。
+
+    0 只允许来自平台真的给了 0（文本里有数字 0）。这样「没读到」和
+    「真的是 0」在库里可区分，排序、均值、涨幅都不会被假 0 污染。
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).replace(",", "").replace("\u00a0", "").strip()
+    if not text or text in ("--", "-", "—", "暂无", "无"):
+        return None
+    v = num(text)
+    if v == 0.0 and not any(ch.isdigit() for ch in text):
+        return None
+    return v
+
+
+def _i(value: Any) -> Optional[int]:
+    v = _num_or_none(value)
+    return None if v is None else int(v)
+
+
+def _cents(value: Any) -> Optional[int]:
+    """金额 → 整数分；缺值保持 None。"""
+    v = _num_or_none(value)
+    return None if v is None else int(round(v * 100))
 
 
 def _blank(value: Any) -> bool:
@@ -62,13 +103,13 @@ def product_key(platform: str, row: Dict[str, Any]) -> str:
         str(row.get("国家/地区") or ""),
         str(row.get("榜单") or ""),
     ])
-    scope_hash = hashlib.sha1(scope.encode("utf-8")).hexdigest()[:8]
+    scope_hash = hashlib.sha1(scope.encode("utf-8")).hexdigest()[:12]
     if pid:
         return f"id:{pid}|{scope_hash}"
     basis = "%s|%s|%s|%s|%s" % (
         platform, row.get("标题") or "", row.get("店铺") or "",
         row.get("商品链接") or row.get("TikTok链接") or "", scope)
-    return "hash:" + hashlib.sha1(basis.encode("utf-8")).hexdigest()[:20]
+    return "hash:" + hashlib.sha1(basis.encode("utf-8")).hexdigest()[:24]
 
 
 def _connect() -> sqlite3.Connection:
@@ -78,6 +119,8 @@ def _connect() -> sqlite3.Connection:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=8000")
+        # 库页数超过阈值时按页自动 checkpoint，避免 WAL 长期不落盘越滚越大（v3）
+        conn.execute("PRAGMA wal_autocheckpoint=400")
         # 打开后探一次页头；坏库（截断/非 db）可能在连接阶段不报错，
         # 到首条查询才抛 DatabaseError，这里提前识别并归档重建。
         conn.execute("PRAGMA user_version").fetchone()
@@ -224,6 +267,12 @@ _SCHEMA_SQL = """
                 prev_total_gmv REAL DEFAULT 0,
                 prev_sales7 INTEGER DEFAULT 0,
                 prev_gmv7 REAL DEFAULT 0,
+                -- 金额权威列：整数「分」，避免浮点累加尾差（v4）。上面的 REAL 列保留兼容。
+                total_gmv_cents INTEGER,
+                gmv7_cents INTEGER,
+                price_min_cents INTEGER,
+                price_max_cents INTEGER,
+                commission_bp INTEGER,
                 payload_json TEXT DEFAULT '{}',
                 PRIMARY KEY (platform, product_key)
             );
@@ -258,6 +307,17 @@ _SCHEMA_SQL = """
                 ON observations(platform, product_key, observed_at);
             CREATE INDEX IF NOT EXISTS idx_obs_run
                 ON observations(run_id);
+            -- 商品版本快照：每次字段真的有变化才写一行，供「三天前这个商品什么价」复盘（v4）
+            CREATE TABLE IF NOT EXISTS product_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                platform TEXT DEFAULT '',
+                product_key TEXT DEFAULT '',
+                seen_at TEXT DEFAULT '',
+                run_id TEXT DEFAULT '',
+                payload_json TEXT DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS idx_ph_key
+                ON product_history(platform, product_key, seen_at);
             CREATE TABLE IF NOT EXISTS runs (
                 run_id TEXT PRIMARY KEY,
                 platform TEXT DEFAULT '',
@@ -270,7 +330,11 @@ _SCHEMA_SQL = """
                 done INTEGER DEFAULT 0,
                 new_count INTEGER DEFAULT 0,
                 update_count INTEGER DEFAULT 0,
-                message TEXT DEFAULT ''
+                message TEXT DEFAULT '',
+                country TEXT DEFAULT '',
+                rank_type TEXT DEFAULT '',
+                category TEXT DEFAULT '',
+                pages TEXT DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_runs_platform
                 ON runs(platform, started_at);
@@ -313,6 +377,115 @@ _SCHEMA_SQL = """
             """
 
 
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """v3：观测去重唯一索引 + 采集口径从 JSON 提到独立列。
+
+    背景：observations 只增不删且无约束，同一轮重复插入不会报错，趋势图会翻倍；
+    runs.params_json 里其实记了国家/榜单/类目/页数，但埋在 JSON 里没法按列统计。
+    """
+    # 1) 同一 run + 平台 + 商品 只留最早一条（重复行多为重试导致）
+    try:
+        conn.execute(
+            "DELETE FROM observations WHERE rowid NOT IN ("
+            "  SELECT MIN(rowid) FROM observations WHERE run_id<>'' AND product_key<>''"
+            "  GROUP BY run_id, platform, product_key)"
+            " AND run_id<>'' AND product_key<>''"
+        )
+    except sqlite3.Error as e:
+        swallow.note("selection_store:_migrate_v3:dedupe", e)
+    # 2) 部分唯一索引：只管有 run_id 的正式采集行，历史手工/空 run 行不受影响
+    try:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_obs_run_product "
+            "ON observations(run_id, platform, product_key) WHERE run_id<>''"
+        )
+    except sqlite3.Error as e:
+        swallow.note("selection_store:_migrate_v3:index", e)
+    # 3) 口径列（老库 ADD COLUMN，新库由 _SCHEMA_SQL 建）
+    for col, ddl in (("country", "TEXT DEFAULT ''"), ("rank_type", "TEXT DEFAULT ''"),
+                     ("category", "TEXT DEFAULT ''"), ("pages", "TEXT DEFAULT ''")):
+        try:
+            conn.execute("ALTER TABLE runs ADD COLUMN %s %s" % (col, ddl))
+        except sqlite3.Error:
+            pass  # 已存在
+    conn.execute("PRAGMA user_version=3")
+
+
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    """v4：金额改整数分 + 商品版本快照表。
+
+    - 新增 *_cents / commission_bp 列，并从旧 REAL 值一次性换算（四舍五入到分）。
+    - 建 product_history：每次字段真变化才追加一行，替掉「只保留上一版」的限制。
+    - 数值列的「缺值」从此写 NULL，不再写 0（0 只代表平台确实给了 0）。
+    """
+    cents_cols = (("total_gmv_cents", "total_gmv"), ("gmv7_cents", "gmv7"),
+                  ("price_min_cents", "price_min"), ("price_max_cents", "price_max"))
+    for col, _src in cents_cols:
+        try:
+            conn.execute("ALTER TABLE products ADD COLUMN %s INTEGER" % col)
+        except sqlite3.Error:
+            pass
+    try:
+        conn.execute("ALTER TABLE products ADD COLUMN commission_bp INTEGER")
+    except sqlite3.Error:
+        pass
+    # 旧数据换算：一次性把 REAL 金额落到分
+    for col, src in cents_cols:
+        try:
+            conn.execute(
+                "UPDATE products SET %s = CAST(ROUND(%s * 100) AS INTEGER) "
+                "WHERE %s IS NULL AND %s IS NOT NULL" % (col, src, col, src))
+        except sqlite3.Error as e:
+            swallow.note("selection_store:_migrate_v4:%s" % col, e)
+    try:
+        conn.execute(
+            "UPDATE products SET commission_bp = CAST(ROUND(commission * 100) AS INTEGER) "
+            "WHERE commission_bp IS NULL AND commission IS NOT NULL")
+    except sqlite3.Error as e:
+        swallow.note("selection_store:_migrate_v4:commission_bp", e)
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS product_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            platform TEXT DEFAULT '',
+            product_key TEXT DEFAULT '',
+            seen_at TEXT DEFAULT '',
+            run_id TEXT DEFAULT '',
+            payload_json TEXT DEFAULT '{}'
+        );
+        CREATE INDEX IF NOT EXISTS idx_ph_key
+            ON product_history(platform, product_key, seen_at);
+    """)
+    conn.execute("PRAGMA user_version=4")
+
+
+def health_check(limit_errors: int = 1) -> Dict[str, Any]:
+    """库自检：完整性 + 三张主表行数 + 最近一次采集时间 + 文件大小。
+
+    只读、不抛异常；返回给启动流程和设置页展示，避免「库悄悄坏了但界面照常」。
+    """
+    out: Dict[str, Any] = {"ok": False, "quick_check": "", "products": 0,
+                           "observations": 0, "last_run": "", "size_mb": 0.0, "error": ""}
+    try:
+        if DB_PATH.exists():
+            out["size_mb"] = round(DB_PATH.stat().st_size / 1048576.0, 2)
+        init_db()
+        conn = _connect()
+        try:
+            row = conn.execute("PRAGMA quick_check(%d)" % max(1, int(limit_errors))).fetchone()
+            out["quick_check"] = str(row[0]) if row else ""
+            out["ok"] = out["quick_check"].strip().lower() == "ok"
+            out["products"] = int(conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] or 0)
+            out["observations"] = int(conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0] or 0)
+            r = conn.execute("SELECT started_at FROM runs ORDER BY started_at DESC LIMIT 1").fetchone()
+            out["last_run"] = str(r[0] or "") if r else ""
+        finally:
+            conn.close()
+    except Exception as e:
+        out["error"] = "%s: %s" % (type(e).__name__, e)
+        swallow.note("selection_store:health_check", e)
+    return out
+
+
 def init_db() -> None:
     global _DB_INIT_DONE
     if _DB_INIT_DONE == str(DB_PATH):
@@ -327,6 +500,10 @@ def init_db() -> None:
                 conn.execute("PRAGMA user_version=1")
             if version < 2:
                 conn.execute("PRAGMA user_version=2")
+            if version < 3:
+                _migrate_v3(conn)
+            if version < 4:
+                _migrate_v4(conn)
         except Exception:
             # 迁移失败不能挡住正常采集；下次启动再试。
             pass
@@ -367,11 +544,14 @@ def record_run_start(run_id: str, platform: str, params: Dict[str, Any],
     try:
         conn.execute(
             "INSERT OR REPLACE INTO runs(run_id,platform,started_at,finished_at,status,mode,"
-            "params_json,total,done,new_count,update_count,message) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "params_json,total,done,new_count,update_count,message,country,rank_type,category,pages) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (str(run_id), str(platform), _now(), "", "running",
              str(params.get("mode") or ""), json.dumps(params, ensure_ascii=False),
-             int(total or 0), 0, 0, 0, ""),
+             int(total or 0), 0, 0, 0, "",
+             # 口径落到列上，方便按国家/榜单统计历史批次（v3）
+             str(params.get("country") or ""), str(params.get("rank_type") or ""),
+             str(params.get("category") or ""), str(params.get("pages") or "")),
         )
         conn.commit()
     finally:
@@ -467,6 +647,31 @@ def prune_old(keep_days: int) -> Dict[str, int]:
     finally:
         conn.close()
     return out
+
+
+_PRUNE_STAMP: Optional[str] = None
+
+
+def auto_prune(keep_days: int = 180) -> Dict[str, int]:
+    """启动时自动清一次过期过程数据（观测/运行历史），每进程每天最多一次。
+
+    商品库、跟品清单、回填结果不动；keep_days 由调用方从配置传入。
+    """
+    global _PRUNE_STAMP
+    today = time.strftime("%Y-%m-%d")
+    if _PRUNE_STAMP == today:
+        return {"observations": 0, "runs": 0}
+    try:
+        out = prune_old(keep_days)
+        _PRUNE_STAMP = today
+        if out.get("observations") or out.get("runs"):
+            swallow.note("selection_store:auto_prune:keep_days=%s" % keep_days,
+                         RuntimeError("清理观测 %s 行 / 运行 %s 行"
+                                      % (out.get("observations"), out.get("runs"))))
+        return out
+    except Exception as e:
+        swallow.note("selection_store:auto_prune", e)
+        return {"observations": 0, "runs": 0}
 
 
 def add_watch(platform: str, row: Dict[str, Any], note: str = "") -> None:
@@ -805,35 +1010,44 @@ class SelectionStore:
         merged["采集次数"] = int(old["update_count"] or 0) + 1 if old else 1
         merged["更新状态"] = "更新" if old else "新增"
 
-        old_rank = int(old["rank"] or 0) if old else 0
-        old_total = int(old["total_sales"] or 0) if old else 0
-        old_gmv = float(old["total_gmv"] or 0) if old else 0.0
-        old_sales7 = int(old["sales7"] or 0) if old else 0
-        old_gmv7 = float(old["gmv7"] or 0) if old else 0.0
-        old_price_min = float(old["price_min"] or 0) if old else 0.0
-        old_price_max = float(old["price_max"] or 0) if old else 0.0
-        rank = int(num(merged.get("排名")))
-        total_sales = int(num(merged.get("总销量")))
-        total_gmv = float(num(merged.get("总销售额")))
-        sales7 = int(num(merged.get("近7天销量")))
-        gmv7 = float(num(merged.get("近7天销售额")))
-        price_min = float(num(merged.get("售价下限")))
-        price_max = float(num(merged.get("售价上限")))
+        old_rank = _i(old["rank"]) if old else None
+        old_total = _i(old["total_sales"]) if old else None
+        old_gmv = _cents(old["total_gmv"]) if old else None      # 旧库是 REAL，换算成分
+        old_sales7 = _i(old["sales7"]) if old else None
+        old_gmv7 = _cents(old["gmv7"]) if old else None
+        old_price_min = _cents(old["price_min"]) if old else None
+        old_price_max = _cents(old["price_max"]) if old else None
+        rank = _i(merged.get("排名"))
+        total_sales = _i(merged.get("总销量"))
+        total_gmv = _cents(merged.get("总销售额"))
+        sales7 = _i(merged.get("近7天销量"))
+        gmv7 = _cents(merged.get("近7天销售额"))
+        price_min = _cents(merged.get("售价下限"))
+        price_max = _cents(merged.get("售价上限"))
+        commission_bp = _cents(merged.get("佣金比例"))
+        creators = _i(merged.get("关联达人"))
+        videos = _i(merged.get("视频数"))
 
-        merged["上次排名"] = old_rank if old else ""
-        merged["排名变化"] = (old_rank - rank) if (old and old_rank and rank) else ""
-        merged["上次总销量"] = old_total if old else ""
-        merged["总销量增量"] = (total_sales - old_total) if old else ""
-        merged["上次总销售额"] = old_gmv if old else ""
-        merged["总销售额增量"] = round(total_gmv - old_gmv, 2) if old else ""
-        merged["上次近7天销量"] = old_sales7 if old else ""
-        merged["近7天销量增量"] = (sales7 - old_sales7) if old else ""
-        merged["上次近7天销售额"] = old_gmv7 if old else ""
-        merged["近7天销售额增量"] = round(gmv7 - old_gmv7, 2) if old else ""
-        merged["上次售价下限"] = old_price_min if old else ""
-        merged["上次售价上限"] = old_price_max if old else ""
-        if old and old_price_min and price_min:
-            merged["售价变化"] = round(price_min - old_price_min, 2)
+        def _delta(now_v, old_v):
+            """两边都有真值才算增量；任一缺值就留空，不拿 0 顶。"""
+            return (now_v - old_v) if (now_v is not None and old_v is not None) else ""
+
+        merged["上次排名"] = old_rank if old_rank is not None else ""
+        merged["排名变化"] = _delta(old_rank, rank) if (old and rank is not None) else ""
+        merged["上次总销量"] = old_total if old_total is not None else ""
+        merged["总销量增量"] = _delta(total_sales, old_total)
+        merged["上次总销售额"] = (old_gmv / 100.0) if old_gmv is not None else ""
+        merged["总销售额增量"] = (round((total_gmv - old_gmv) / 100.0, 2)
+                                 if (total_gmv is not None and old_gmv is not None) else "")
+        merged["上次近7天销量"] = old_sales7 if old_sales7 is not None else ""
+        merged["近7天销量增量"] = _delta(sales7, old_sales7)
+        merged["上次近7天销售额"] = (old_gmv7 / 100.0) if old_gmv7 is not None else ""
+        merged["近7天销售额增量"] = (round((gmv7 - old_gmv7) / 100.0, 2)
+                                    if (gmv7 is not None and old_gmv7 is not None) else "")
+        merged["上次售价下限"] = (old_price_min / 100.0) if old_price_min is not None else ""
+        merged["上次售价上限"] = (old_price_max / 100.0) if old_price_max is not None else ""
+        if old_price_min is not None and price_min is not None:
+            merged["售价变化"] = round((price_min - old_price_min) / 100.0, 2)
         else:
             merged["售价变化"] = ""
 
@@ -841,13 +1055,19 @@ class SelectionStore:
         values = (
             self.platform, key, merged.get("商品ID") or "", merged.get("标题") or "",
             merged.get("店铺") or "", merged.get("类目") or "", merged.get("国家/地区") or "",
-            merged.get("榜单") or "", rank, total_sales, total_gmv, sales7, gmv7,
-            float(num(merged.get("售价下限"))), float(num(merged.get("售价上限"))),
-            float(num(merged.get("佣金比例"))), int(num(merged.get("关联达人"))),
-            int(num(merged.get("视频数"))), merged.get("主图") or "",
+            merged.get("榜单") or "", rank, total_sales,
+            (total_gmv / 100.0) if total_gmv is not None else None, sales7,
+            (gmv7 / 100.0) if gmv7 is not None else None,
+            (price_min / 100.0) if price_min is not None else None,
+            (price_max / 100.0) if price_max is not None else None,
+            (commission_bp / 100.0) if commission_bp is not None else None,
+            creators, videos, merged.get("主图") or "",
             merged.get("商品链接") or "", merged.get("采集方式") or "",
             merged["首次采集时间"], now, int(merged["采集次数"]),
-            old_rank, old_total, old_gmv, old_sales7, old_gmv7, payload,
+            old_rank, old_total,
+            (old_gmv / 100.0) if old_gmv is not None else None, old_sales7,
+            (old_gmv7 / 100.0) if old_gmv7 is not None else None, payload,
+            total_gmv, gmv7, price_min, price_max, commission_bp,
         )
         sql = (
             "INSERT INTO products (%s) VALUES (%s) "
@@ -862,21 +1082,60 @@ class SelectionStore:
             "last_seen=excluded.last_seen, update_count=excluded.update_count, "
             "prev_rank=excluded.prev_rank, prev_total_sales=excluded.prev_total_sales, "
             "prev_total_gmv=excluded.prev_total_gmv, prev_sales7=excluded.prev_sales7, "
-            "prev_gmv7=excluded.prev_gmv7, payload_json=excluded.payload_json"
+            "prev_gmv7=excluded.prev_gmv7, payload_json=excluded.payload_json, "
+            "total_gmv_cents=excluded.total_gmv_cents, gmv7_cents=excluded.gmv7_cents, "
+            "price_min_cents=excluded.price_min_cents, price_max_cents=excluded.price_max_cents, "
+            "commission_bp=excluded.commission_bp"
         ) % (", ".join(_PRODUCT_COLUMNS), ", ".join("?" for _ in _PRODUCT_COLUMNS))
         self.conn.execute(sql, values)
+        # 版本快照：只有字段真的变了才追加，避免每轮都给同一个商品灌一行。
+        # 采集时间/次数这类元信息每次都会变，比对前先剔掉。
+        _volatile = ("采集时间", "最近采集时间", "采集次数", "更新状态", "售价变化", "排名变化")
+
+        def _sig(d):
+            """只比对采集到的原始字段；派生列（上次X/增量）随库状态变化，不算变动。"""
+            return {k: v for k, v in d.items()
+                    if k not in _volatile and not k.startswith("上次")
+                    and not k.endswith("增量")}
+
+        sig_new = _sig(merged)
+        sig_old = _sig(old_payload)
+        if old is None or json.dumps(sig_old, ensure_ascii=False, sort_keys=True) != \
+                json.dumps(sig_new, ensure_ascii=False, sort_keys=True):
+            self.conn.execute(
+                "INSERT INTO product_history(platform, product_key, seen_at, run_id, payload_json) "
+                "VALUES(?,?,?,?,?)",
+                (self.platform, key, _now_tz(), self.run_id, payload),
+            )
         self.conn.execute(
             """INSERT INTO observations
                (run_id, platform, product_key, product_id, observed_at, rank, rank_type,
                 country, category, total_sales, total_gmv, sales7, gmv7, price_min,
                 price_max, commission, creators, videos, source, payload_json)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (self.run_id, self.platform, key, merged.get("商品ID") or "", now, rank,
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(run_id, platform, product_key) WHERE run_id<>'' DO UPDATE SET
+                 product_id=excluded.product_id, observed_at=excluded.observed_at,
+                 rank=COALESCE(excluded.rank, observations.rank),
+                 rank_type=excluded.rank_type, country=excluded.country,
+                 category=excluded.category,
+                 total_sales=COALESCE(excluded.total_sales, observations.total_sales),
+                 total_gmv=COALESCE(excluded.total_gmv, observations.total_gmv),
+                 sales7=COALESCE(excluded.sales7, observations.sales7),
+                 gmv7=COALESCE(excluded.gmv7, observations.gmv7),
+                 price_min=COALESCE(excluded.price_min, observations.price_min),
+                 price_max=COALESCE(excluded.price_max, observations.price_max),
+                 commission=COALESCE(excluded.commission, observations.commission),
+                 creators=COALESCE(excluded.creators, observations.creators),
+                 videos=COALESCE(excluded.videos, observations.videos),
+                 source=excluded.source, payload_json=excluded.payload_json""",
+            (self.run_id, self.platform, key, merged.get("商品ID") or "", _now_tz(), rank,
              merged.get("榜单") or "", merged.get("国家/地区") or "", merged.get("类目") or "",
-             total_sales, total_gmv, sales7, gmv7, float(num(merged.get("售价下限"))),
-             float(num(merged.get("售价上限"))), float(num(merged.get("佣金比例"))),
-             int(num(merged.get("关联达人"))), int(num(merged.get("视频数"))),
-             merged.get("采集方式") or "", payload),
+             total_sales, (total_gmv / 100.0) if total_gmv is not None else None, sales7,
+             (gmv7 / 100.0) if gmv7 is not None else None,
+             (price_min / 100.0) if price_min is not None else None,
+             (price_max / 100.0) if price_max is not None else None,
+             (commission_bp / 100.0) if commission_bp is not None else None,
+             creators, videos, merged.get("采集方式") or "", payload),
         )
         self.conn.commit()
         for k in FIELDS:
@@ -1011,15 +1270,19 @@ def export_history(platform: str, stamp: str = "") -> str:
                     payload = json.loads(r["payload_json"] or "{}")
                 except Exception:
                     payload = {}
+                # 列上有值才覆盖：列是 NULL 说明这轮没采到，保留 payload 里的历史真值
+                mapping = (("排名", "rank"), ("总销量", "total_sales"), ("总销售额", "total_gmv"),
+                           ("近7天销量", "sales7"), ("近7天销售额", "gmv7"), ("佣金比例", "commission"),
+                           ("售价下限", "price_min"), ("售价上限", "price_max"),
+                           ("关联达人", "creators"), ("视频数", "videos"))
+                for label, col in mapping:
+                    if r[col] is not None:
+                        payload[label] = r[col]
                 payload.update({
                     "run_id": r["run_id"], "商品ID": r["product_id"] or payload.get("商品ID", ""),
-                    "排名": r["rank"], "榜单": r["rank_type"], "国家/地区": r["country"],
-                    "类目": r["category"], "总销量": r["total_sales"],
-                    "总销售额": r["total_gmv"], "近7天销量": r["sales7"],
-                    "近7天销售额": r["gmv7"], "佣金比例": r["commission"],
-                    "售价下限": r["price_min"], "售价上限": r["price_max"],
-                    "关联达人": r["creators"], "视频数": r["videos"],
-                    "采集方式": r["source"], "采集时间": r["observed_at"],
+                    "榜单": r["rank_type"], "国家/地区": r["country"],
+                    "类目": r["category"], "采集方式": r["source"],
+                    "采集时间": r["observed_at"],
                 })
                 writer.writerow({k: csv_cell(payload.get(k, "")) for k in HISTORY_FIELDS})
     finally:

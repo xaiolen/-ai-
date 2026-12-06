@@ -1610,7 +1610,11 @@ class Workbench(tk.Toplevel):
     # 口径：数字都能一句话读懂（标题带单位，副标说明怎么来的）；
     # 销售额与实时订单先留空，等店铺数据接入后再实时填。
     def _draw_ecom_dash(self, w: int, h: int) -> bool:
-        cv = self.home
+        """首页 = 驾驶舱网页（docs/cockpit/cockpit.html）。
+
+        v4 起首页只保留这一套版式：Tk 自绘的「电商数据大屏」已按用户要求删除。
+        两套首页并存时，一换版本就像软件被改坏了。
+        """
         job = getattr(self, "_dash_anim_job", None)
         if job:
             try:
@@ -1618,242 +1622,26 @@ class Workbench(tk.Toplevel):
             except Exception:
                 pass
         self._dash_anim_job = None
-
-        # v4 驾驶舱：内嵌网页引擎（本地 ECharts，零外网依赖），优先接管首页
         try:
             from . import cockpit_web
             if cockpit_web.draw(self, w, h):
-                return True
-        except Exception as exc:
-            try:
-                app_log.warn("网页驾驶舱", exc)
-            except Exception:
-                pass
-
-        # v2 版式：整屏烘成一张位图，只有中央波面逐帧动（参考图 1:1 重排）
-        try:
-            from . import dash2
-            if dash2.draw(self, w, h):
                 self._home_size = (w, h)
                 self._home_dirty = False
                 return True
         except Exception as exc:
             try:
-                app_log.warn("大屏v2", exc)
+                app_log.warn("驾驶舱网页", exc)
             except Exception:
                 pass
-
-        plat = getattr(self, "_dash_platform", None) or self._dash_plat_load()
-        self._dash_platform = plat
-        if plat not in DASH_PLATFORMS:
-            plat = "选择平台"
-        d = self._dash_data(plat)
-        acc = DASH["gold"] if plat == "抖音" else DASH["cyan"]
-        now = time.localtime()
-        # 内容网格：超宽屏限宽居中，标题栏也跟着网格走，整页才是一套版
-        max_w = 1900.0
-        gx0 = 22.0 if w <= max_w + 44 else (w - max_w) / 2.0
-        gw = min(w - 44.0, max_w)
-
-        # ---- 底：近黑 navy 竖向渐变 + 两团青绿极淡辉光 + 1px 网格
-        self._vgrad(0, 0, w, h, "#03060B", "#091722")
-        for nx, ny, nr, col in ((0.16, -0.05, 0.72, "#0A2A33"),
-                                (0.92, 0.92, 0.62, "#08202C")):
-            cv.create_oval(w * nx - w * nr, h * ny - h * nr * 0.9,
-                           w * nx + w * nr, h * ny + h * nr * 0.9,
-                           fill=col, outline="", stipple="gray12")
-        for gx in range(0, int(w), 64):
-            cv.create_line(gx, 0, gx, h, fill="#0C1A24")
-        for gy in range(0, int(h), 64):
-            cv.create_line(0, gy, w, gy, fill="#0C1A24")
-
-        # ---- 顶部：左平台选择 + 大标题 + 导航胶囊 + 时钟/设置
-        px1, py1, px2, py2 = gx0, 14, gx0 + 184, 54
-        _round_rect(cv, px1, py1, px2, py2, 12, fill=DASH["panel2"],
-                    outline=acc, width=1)
-        self._txt(px1 + 14, py1 + 20, "◧", 11, acc)
-        self._txt(px1 + 34, py1 + 20, d["label"], 11, DASH["text"], "bold")
-        self._txt(px2 - 14, py1 + 20, "▾", 11, acc, anchor="e")
-        self._home_hits.append((px1, py1, px2, py2, self._dash_open_menu))
-
-        self._txt(gx0 + 204, 22, "电商数据大屏", 17, DASH["text"], "bold")
-        self._txt(gx0 + 204, 44, ("TikTok Shop 跨境 · 当地币口径" if plat == "TK"
-                            else "抖音电商 · 人民币口径" if plat == "抖音"
-                            else "先选平台，数字才有口径"), 8, DASH["sub"])
-
-        # 顶部导航：大屏没有侧栏，别的页面入口就放这里
-        nx = gx0 + 448
-        for label, fn in (("半自动选品", self.show_selection),
-                          ("商品库", self.show_products),
-                          ("利润测算", self.show_profit),
-                          ("内置浏览器", self._open_browser)):
-            nw = max(84.0, 14.0 * len(label) + 26)
-            if nx + nw > gx0 + gw - 280:
-                break
-            _round_rect(cv, nx, 12, nx + nw, 46, 10, fill="#0D1C26",
-                        outline="#193443", width=1)
-            self._txt(nx + nw / 2.0, 29, label, 9, "#9FB6C2", anchor="center")
-            self._home_hits.append((nx, 12, nx + nw, 46, fn))
-            nx += nw + 8
-
-        set_w = 74
-        sx2 = gx0 + gw
-        sx1 = sx2 - set_w
-        _round_rect(cv, sx1, 12, sx2, 46, 10, fill="#0D1C26",
-                    outline="#193443", width=1)
-        self._txt((sx1 + sx2) / 2.0, 29, "⚙ 设置", 9, "#9FB6C2", anchor="center")
-        self._home_hits.append((sx1, 12, sx2, 46, self.app.act_settings))
-        clock_x = sx1 - 20
-        cv.create_text(clock_x, 24, text=time.strftime("%H:%M:%S", now), anchor="e",
-                       fill=acc, font=_font(17, "bold"), tags="dashclock")
-        self._txt(clock_x, 45, time.strftime("%Y.%m.%d", now) + " · 星期"
-                  + "一二三四五六日"[now.tm_wday]
-                  + "　· 数据源 本机商品库",
-                  8, DASH["sub"], anchor="e")
-
-        # ---- KPI 四卡（数字大、标题带单位、副标讲算法）
-        gap = 14
-        kpi_y, kpi_h = 72, 104
-        self._dash_kpi_lines = []
-        self._dash_trend_line = None
-        kc = max(120.0, (gw - gap * 3) / 4.0)
-        shop = self._shop_metrics()
-        if plat == "选择平台":
-            kpis = [("近 7 天销量", "—", "先选平台", DASH["cyan"], "⇅"),
-                    ("近 7 天销售额", "—", "先选平台", DASH["gold"], "¥"),
-                    ("商品库总量", "—", "先选平台", DASH["blue"], "▤"),
-                    ("预估佣金", "—", "先选平台", DASH["ok"], "%")]
-        else:
-            has = bool(d["has"])
-            kpis = [
-                ("近 7 天销量", (f"{_dash_money(d['sales7'])} 件" if has else "—"),
-                 "入选商品 7 天件数之和" if has else "采一轮数据后自动填",
-                 DASH["cyan"], "⇅"),
-                ("近 7 天销售额",
-                 (f"{d['currency']} {_dash_money(shop['gmv'])}" if shop and shop.get("gmv")
-                  else "—"),
-                 ("店铺真实成交额" if shop and shop.get("gmv")
-                  else "接店铺数据后自动同步"),
-                 DASH["gold"], "¥"),
-                ("商品库总量", f"{d['total']:,} 条" if has else "—",
-                 "已入库、可复用的商品数" if has else "先跑一轮选品",
-                 DASH["blue"], "▤"),
-                ("预估佣金", (f"{d['currency']} {_dash_money(d['comm'])}" if has else "—"),
-                 "按各商品佣金率估算" if has else "采一轮数据后自动算",
-                 DASH["ok"], "%"),
-            ]
-        for i, (t, v, n, c, ic) in enumerate(kpis):
-            kx = gx0 + i * (kc + gap)
-            self._dash_kpi(kx, kpi_y, kc, kpi_h, t, v, n, c, ic)
-            self._dash_kpi_lines.append((kx + 18, kpi_y + 14, kx + kc - 18, c))
-
-        # ---- 中段：选品健康度（雷达 + 分数条 + 结论） / 区域销售额横条榜
-        mid_y = kpi_y + kpi_h + 14
-        bot_h = max(176, int(h * 0.30))
-        bot_y = h - 42 - bot_h
-        mid_h = max(190, bot_y - 14 - mid_y)
-        usable = gw - gap
-        c1w = int(usable * 0.56)
-        c3w = usable - c1w
-
-        x1 = gx0
-        self._dash_card(x1, mid_y, x1 + c1w, mid_y + mid_h, "选品健康度 · 五维打分",
-                        "每项 0–100，越靠外越强", acc)
-        self._txt(x1 + 26, mid_y + 46,
-                  "回答「这批货好不好卖、值不值得跟」", 8, DASH["dim"])
-        cx = x1 + c1w * 0.25
-        cy = mid_y + mid_h * 0.55 + 8
-        r = max(46.0, min(c1w * 0.20, mid_h * 0.30))
-        labels = [a[0] for a in self.DASH_RADAR_AXES]
-        rvals = list(d["radar"]) if (d["has"] and plat != "选择平台") else None
-        ang = getattr(self, "_dash_angle", 210.0)
-        self._dash_geo = (cx, cy, r, rvals, labels, acc, DASH_BASELINE, ang)
-        self._dash_radar_static(cx, cy, r, rvals, labels, acc, baseline=DASH_BASELINE)
-        self._dash_radar_sweep(cx, cy, r, ang, acc)
-        if plat == "选择平台":
-            self._txt(cx, cy + 4, "先选平台再看分数", 9, DASH["dim"], anchor="center")
-        elif not d["has"]:
-            self._txt(cx, cy + 4, "采集一轮后出分", 9, DASH["dim"], anchor="center")
-        self._dash_radar_bars(x1 + c1w * 0.50, mid_y + 84,
-                              x1 + c1w - 22, mid_h - 150, rvals, acc)
-        self._dash_radar_note(x1 + 24, min(mid_y + mid_h - 58, cy + r + 46),
-                              c1w * 0.46, rvals, acc)
-
-        x3 = x1 + c1w + gap
-        note = ("更新 " + d["updated"]) if d.get("updated") else "近 7 天"
-        self._dash_card(x3, mid_y, x3 + c3w, mid_y + mid_h,
-                        "区域销售额 · 钱从哪来", note, acc)
-        self._dash_region_card(x3, mid_y, c3w, mid_h, d, acc, plat)
-
-        # ---- 底段：品类结构 / 实时订单（空态） / 采集趋势
-        low_usable = gw - gap * 2
-        b1w = int(low_usable * 0.30)
-        b2w = int(low_usable * 0.36)
-        b3w = low_usable - b1w - b2w
-
-        bx1 = gx0
-        self._dash_card(bx1, bot_y, bx1 + b1w, bot_y + bot_h, "品类销售额结构",
-                        "近 7 天金额占比", acc)
-        self._dash_donut_card(bx1, bot_y, b1w, bot_h, d, acc, plat)
-
-        bx2 = bx1 + b1w + gap
-        self._dash_card(bx2, bot_y, bx2 + b2w, bot_y + bot_h,
-                        "实时订单", "接店铺数据后逐笔进", acc)
-        self._dash_orders_empty(bx2, bot_y, b2w, bot_h, d, acc)
-
-        bx3 = bx2 + b2w + gap
-        self._dash_card(bx3, bot_y, bx3 + b3w, bot_y + bot_h, "近 7 天采集趋势",
-                        "每天入库多少条", acc)
-        self._dash_trend_chart(bx3, bot_y, b3w, bot_h, d, acc, plat)
-
-        # ---- 底部口径一行
-        foot = "口径：TK＝跨境·当地币 ｜ 抖音＝国内·CNY ｜ 销量只认榜单近 7 天 ｜ "
-        if d["has"]:
-            foot += f"共 {d['total']} 条 · 今日新增 {d['today']} 条 · 已采 {d['runs']} 轮"
-        else:
-            foot += "本机商品库暂无采集数据 · 跑一轮选品后显示真实统计"
-        self._txt(gx0, h - 20, foot, 8, DASH["dim"])
-
-        self._dash_live = True
-        self._dash_sig = self._dash_data_sig()
-        self._dash_angle = (getattr(self, "_dash_angle", 210.0) + 4) % 360
-        # 大屏动效跑满 60fps：一帧只是删/重画十来个图元，实测 0.75ms，
-        # 真正花不起的是"每帧重烘整屏"，那部分早就改成只在数据变化时触发。
-        self._dash_tick_gap = 11
-        self._dash_fan_pts = [
-            (cx, cy),
-            (x3 + c3w * 0.5, mid_y + mid_h * 0.42),
-            (bx1 + b1w / 2.0, bot_y + bot_h * 0.5),
-            (bx2 + b2w / 2.0, bot_y + bot_h * 0.55),
-            (bx3 + b3w / 2.0, bot_y + bot_h * 0.5),
-            (22 + kc * 0.5, kpi_y + kpi_h * 0.5),
-        ]
-        try:
-            self._dash_fx(w, h)
-        except Exception:
-            pass
-        if getattr(self, "_dash_wake", False):
-            self._dash_wake = False
-            self._cursor_fan(self._dash_fan_pts, purpose="刷新大屏")
-            self._cursor_idle_soon(4200)
-        self._dash_anim_job = self.after(self._dash_tick_gap, self._dash_tick)
-
-        # 下拉摊在画布最上层，热区就在行上，点了一定命中
-        if getattr(self, "_dash_menu_open", False):
-            mx1, my1, mx2 = 22, 58, 212
-            rows = (("TK · 跨境", "TK"), ("抖音 · 国内", "抖音"))
-            my2 = my1 + 8 + len(rows) * 38
-            _round_rect(cv, mx1, my1, mx2, my2, 10, fill="#0E1E29",
-                        outline=acc, width=1)
-            for idx, (label, key) in enumerate(rows):
-                ry = my1 + 5 + idx * 38
-                cv.create_rectangle(mx1 + 5, ry, mx2 - 5, ry + 34,
-                                    fill="#122732", outline="#1D4152")
-                self._txt(mx1 + 18, ry + 17, label, 10, DASH["text"])
-                self._home_hits.append((mx1 + 5, ry, mx2 - 5, ry + 34,
-                                        (lambda k=key: self._dash_pick(k))))
-
-        self._draw_kb_focus()
+        # 引擎没起来：只给一句人话，不再另画一套版式顶上
+        cv = self.home
+        cv.create_rectangle(0, 0, w, h, fill="#050A10", outline="")
+        self._txt(w / 2, h / 2 - 12, "驾驶舱正在启动", 20, "#E8F1F8",
+                  weight="bold", anchor="center")
+        self._txt(w / 2, h / 2 + 20,
+                  "网页引擎没起来时，到 设置 → 补取运行资源 重新安装 WebView2",
+                  11, "#7E8C99", anchor="center")
+        self._home_size = (w, h)
         return True
 
     def _shop_metrics(self) -> Dict[str, Any]:

@@ -13,7 +13,7 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from . import input as inp
 from . import excel_visual as xlv
@@ -612,23 +612,31 @@ def _num(s: Any) -> float:
         return 0.0
 
 
+def _cell_num(s: Any) -> Optional[float]:
+    """表格单元格取数：空/占位符返回 None，不返回 0（0 只代表平台真给了 0）。"""
+    t = str(s if s is not None else "").replace(",", "").strip()
+    if not t or t in ("--", "-", "—", "暂无", "无"):
+        return None
+    return _num(t)
+
+
 def _parse_product_row(cells: List[str]) -> Dict[str, Any]:
     import re
     first = str(cells[0] if cells else "")
-    price_lo = price_hi = 0.0
+    price_lo = price_hi = None
     m = re.search(r"售价[：:]\s*RM\s*([0-9.]+)(?:\s*-\s*([0-9.]+))?", first)
     title = first
     tail = first
     if m:
         title = first[:m.start()].strip()
         tail = first[m.end():]
-        price_lo = _num(m.group(1))
-        price_hi = _num(m.group(2)) if m.group(2) else price_lo
+        price_lo = _cell_num(m.group(1))
+        price_hi = _cell_num(m.group(2)) if m.group(2) else price_lo
     comm_m = re.search(r"佣金比例[：:]\s*([0-9.]+)\s*%", tail)
-    commission = _num(comm_m.group(1)) if comm_m else 0.0
+    commission = _cell_num(comm_m.group(1)) if comm_m else None
     before_comm = tail[:comm_m.start()] if comm_m else tail
     rating_m = re.search(r"([0-9]\.[0-9])\s*$", before_comm.strip())
-    rating = _num(rating_m.group(1)) if rating_m else 0.0
+    rating = _cell_num(rating_m.group(1)) if rating_m else None
     category = before_comm.strip()
     if rating_m:
         category = category[:rating_m.start()].strip()
@@ -636,23 +644,32 @@ def _parse_product_row(cells: List[str]) -> Dict[str, Any]:
     store = str(cells[1] if len(cells) > 1 else "")
     store_m = re.search(r"(.+?)\s*店铺销量[：:]\s*(.+)", store)
     store_name = store_m.group(1).strip() if store_m else store.strip()
-    store_sales = _num(store_m.group(2)) if store_m else 0.0
-    creator_rate = _num(cells[2]) if len(cells) > 2 else 0.0
-    sales_7d = _num(cells[3]) if len(cells) > 3 else 0.0
-    gmv_7d = _num(cells[4]) if len(cells) > 4 else 0.0
-    total_sales = _num(cells[5]) if len(cells) > 5 else 0.0
-    total_gmv = _num(cells[6]) if len(cells) > 6 else 0.0
-    creators = _num(cells[7]) if len(cells) > 7 else 0.0
-    unit_comm = round(price_lo * commission / 100.0, 2)
+    store_sales = _cell_num(store_m.group(2)) if store_m else None
+    creator_rate = _cell_num(cells[2]) if len(cells) > 2 else None
+    sales_7d = _cell_num(cells[3]) if len(cells) > 3 else None
+    gmv_7d = _cell_num(cells[4]) if len(cells) > 4 else None
+    total_sales = _cell_num(cells[5]) if len(cells) > 5 else None
+    total_gmv = _cell_num(cells[6]) if len(cells) > 6 else None
+    creators = _cell_num(cells[7]) if len(cells) > 7 else None
+    # 派生指标：参与计算的因子缺一个就不算，宁可空着也不给假数
+    unit_comm = (round(price_lo * commission / 100.0, 2)
+                 if (price_lo is not None and commission is not None) else None)
+    gmv_pool = (round(sales_7d * unit_comm, 2)
+                if (sales_7d is not None and unit_comm is not None) else None)
+    score = (round((sales_7d ** 0.5) * (commission / 100.0) * 100, 2)
+             if (sales_7d is not None and commission is not None) else None)
     return {
         "标题": title, "售价下限": price_lo, "售价上限": price_hi, "类目": category,
         "评分": rating, "佣金比例": commission, "单件佣金估算": unit_comm,
-        "店铺": store_name, "店铺销量": int(store_sales),
-        "达人出单率": creator_rate, "近7天销量": int(sales_7d),
-        "近7天销售额": round(gmv_7d, 2), "总销量": int(total_sales),
-        "总销售额": round(total_gmv, 2), "关联达人数": int(creators),
-        "近7天佣金池估算": round(sales_7d * unit_comm, 2),
-        "选品分": round((sales_7d ** 0.5) * (commission / 100.0) * 100, 2),
+        "店铺": store_name, "店铺销量": int(store_sales) if store_sales is not None else None,
+        "达人出单率": creator_rate,
+        "近7天销量": int(sales_7d) if sales_7d is not None else None,
+        "近7天销售额": round(gmv_7d, 2) if gmv_7d is not None else None,
+        "总销量": int(total_sales) if total_sales is not None else None,
+        "总销售额": round(total_gmv, 2) if total_gmv is not None else None,
+        "关联达人数": int(creators) if creators is not None else None,
+        "近7天佣金池估算": gmv_pool,
+        "选品分": score,
     }
 
 

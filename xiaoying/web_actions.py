@@ -17,6 +17,7 @@
 """
 import json
 import threading
+import time
 from typing import Any, Callable, Dict, Optional
 
 from . import app_log
@@ -149,6 +150,68 @@ def _lib_delete(ui: Any, payload: Dict[str, Any]) -> None:
     threading.Thread(target=work, daemon=True, name="web-lib-delete").start()
 
 
+# ------------------------------------------------------------- 店铺真实数据
+
+def _shop_payload() -> Dict[str, Any]:
+    """把库里的店铺真实数据整理成驾驶舱能直接用的结构。
+
+    只做搬运与分组，不做任何补值：库里没有的指标就不出现在 metrics 里，
+    前端据此显示「—」，而不是拿示例数顶上。
+    """
+    try:
+        from . import shop_ingest
+        st = shop_ingest.state()
+    except Exception as exc:
+        app_log.error("web-shop-payload", exc)
+        return {"ok": False, "buckets": [], "date": "", "lists": {}, "missing": []}
+    buckets = []
+    for _key, b in (st.get("data") or {}).items():
+        buckets.append({
+            "platform": b.get("platform") or "",
+            "shop": b.get("shop") or "",
+            "country": b.get("country") or "",
+            "scope": b.get("scope") or "unknown",
+            "metrics": b.get("metrics") or {},
+        })
+    return {"ok": bool(st.get("ok")), "date": st.get("date") or "", "buckets": buckets,
+            "lists": st.get("lists") or {}, "missing": st.get("missing") or [],
+            "recent": st.get("recent") or []}
+
+
+def _shop_pull(ui: Any, payload: Optional[Dict[str, Any]] = None) -> None:
+    """驾驶舱上的「立即抓取」：驱动内置浏览器抓一遍店铺，抓完把真实数据回灌首页。"""
+    def work() -> None:
+        try:
+            from . import browser
+            svc = browser.browser()
+            if not svc.ensure().get("ok"):
+                _after(ui, 0, lambda: toast(ui, "内置浏览器没起来，抓取没有开始", "error"))
+                return
+            before = ((svc.call("pull_log") or {}).get("log") or {}).get("at") or ""
+            svc.call("pull_shop")
+            log = {}
+            for _ in range(40):
+                time.sleep(1.5)
+                log = ((svc.call("pull_log") or {}).get("log") or {})
+                if log.get("at") and log.get("at") != before:
+                    break
+            got = int(log.get("got") or 0)
+            note = str(log.get("note") or "")
+            if got:
+                msg = "抓到 %d 条真实数据" % got
+                kind = "info"
+            else:
+                msg = note or "没有抓到数据，请确认已登录店铺后台并停在概览页"
+                kind = "warn"
+            _after(ui, 0, lambda: hydrate(ui, "home"))
+            _after(ui, 0, lambda: toast(ui, msg, kind))
+        except Exception as exc:
+            app_log.error("web-shop-pull", exc)
+            _after(ui, 0, lambda: toast(ui, "抓取失败：%s" % exc, "error"))
+
+    threading.Thread(target=work, daemon=True, name="web-shop-pull").start()
+
+
 # ------------------------------------------------------------- 行回灌
 
 def _s(v: Any) -> str:
@@ -207,7 +270,12 @@ def hydrate(ui: Any, key: str) -> None:
     if host is None:
         return
     try:
-        if key == "products":
+        if key == "home":
+            # 首页驾驶舱：回灌店铺真实数据（没有数据也回灌，让页面显示「未抓取」空态）
+            body = ("try{window.__hydrateShop&&window.__hydrateShop(%s);}catch(e){}"
+                    % json.dumps(_shop_payload(), ensure_ascii=False))
+            host.js_when_ready(body)
+        elif key == "products":
             rows = [_lib_row(r) for r in
                     getattr(ui, "_products_rows", {}).values()]
             if not rows:
@@ -471,6 +539,9 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     "img_search_latest": lambda ui, p: _img_search_latest(ui, p),
     # 登录
     "login": lambda ui, p: _open_login(ui),
+    # 店铺真实数据
+    "shop_pull": lambda ui, p: _shop_pull(ui, p),
+    "shop_refresh": lambda ui, p: hydrate(ui, "home"),
 }
 
 

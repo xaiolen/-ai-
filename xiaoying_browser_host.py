@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -635,6 +636,614 @@ return {
 };
 """
 
+# ---------------------------------------------------------------- 店铺数据旁听（内置采集）
+# 内置浏览器是 WebView2，微软不支持加载 Chrome 扩展，所以把采集能力直接做进浏览器：
+# 每个文档创建时注入 PROBE_JS，只旁听店铺后台自己发出的 JSON 响应，不点页面、不改返回。
+# 平台由域名判定（抖店 jinritemai.com / douyinec.com，TikTok tiktokglobalshop.com / tiktok.com），
+# 不看页面标题，避免两个平台的数据混到一个桶里。
+SELLER_HOSTS = (
+    ("jinritemai.com", "douyin"),
+    ("douyinec.com", "douyin"),
+    ("tiktokglobalshop.com", "tiktok"),
+    ("tiktok.com", "tiktok"),
+)
+PROBE_STATUS = RUNTIME / "shop_probe_status.json"
+PROBE_STATE = {"posted": 0, "got": 0, "skipped": 0, "last": "", "last_at": "", "error": ""}
+PROBE_SEEN = set()
+PROBE_LOCK = threading.Lock()
+
+PROBE_JS = r"""
+(function () {
+  try {
+    if (window.__xyShopProbe) return;
+    var host = location.hostname || '';
+    var seller = /(^|\.)(jinritemai\.com|douyinec\.com|tiktokglobalshop\.com|tiktok\.com)$/.test(host);
+    if (!seller) return;
+    window.__xyShopProbe = 1;
+    if (!window.chrome || !window.chrome.webview) return;
+
+    var SEEN = new Set();
+    var FIELDS = [
+      ['gmv', /^(gmv|gmv_amount|pay_amount|pay_amt|gmv_amt)$/i],
+      ['orders', /^(order_cnt|order_count|pay_order_cnt|sub_order_cnt|pay_order_num)$/i],
+      ['exposure', /^(exposure|expo|product_exposure|show_cnt|impression)$/i],
+      ['visitors', /^(visitor|visitors|uv|visit_uv|visitor_cnt)$/i],
+      ['units', /^(sale_cnt|unit_cnt|units|sold_cnt|sale_num)$/i],
+      ['cvr', /^(cvr|pay_cvr|conversion_rate|pay_rate)$/i],
+      ['aov', /^(aov|avg_price|avg_order_value)$/i],
+      ['click_rate', /^(ctr|click_rate)$/i],
+      ['stay', /^(avg_stay|stay_time|avg_stay_time)$/i],
+      ['fans', /^(new_fans|fans_cnt)$/i]
+    ];
+
+    function pick(obj, depth) {
+      var out = {};
+      if (!obj || typeof obj !== 'object' || depth > 4) return out;
+      for (var k in obj) {
+        if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+        var v = obj[k];
+        if (v && typeof v === 'object') {
+          var sub = pick(v, depth + 1);
+          for (var sk in sub) if (!(sk in out)) out[sk] = sub[sk];
+          continue;
+        }
+        if (typeof v !== 'number' && typeof v !== 'string') continue;
+        for (var i = 0; i < FIELDS.length; i++) {
+          if (FIELDS[i][1].test(String(k).trim())) {
+            if (!(FIELDS[i][0] in out)) out[FIELDS[i][0]] = v;
+            break;
+          }
+        }
+      }
+      return out;
+    }
+
+    function report(url, body) {
+      var metrics = pick(body, 0);
+      if (!Object.keys(metrics).length) return;
+      var key = url + '|' + JSON.stringify(metrics).slice(0, 200);
+      if (SEEN.has(key) || SEEN.size >= 300) return;
+      SEEN.add(key);
+      try {
+        window.chrome.webview.postMessage({
+          __xy_shop: {
+            api_url: String(url || ''),
+            metrics: metrics,
+            title: document.title || '',
+            page_url: location.href,
+            captured_at: new Date().toISOString()
+          }
+        });
+      } catch (e) {}
+    }
+
+    function tryJSON(text, url) {
+      if (typeof text !== 'string' || text.length < 2) return;
+      var t = text.trim();
+      if (t[0] !== '{' && t[0] !== '[') return;
+      try { report(url, JSON.parse(t)); } catch (e) {}
+    }
+
+    var rawFetch = window.fetch;
+    if (rawFetch) {
+      window.fetch = function () {
+        var p = rawFetch.apply(this, arguments);
+        var url = '';
+        try { url = (arguments[0] && arguments[0].url) || String(arguments[0] || ''); } catch (e) {}
+        return p.then(function (res) {
+          try {
+            var ct = (res.headers && res.headers.get('content-type')) || '';
+            if (ct.indexOf('json') >= 0) {
+              res.clone().text().then(function (t) { tryJSON(t, url); }).catch(function () {});
+            }
+          } catch (e) {}
+          return res;
+        });
+      };
+    }
+
+    var rawOpen = XMLHttpRequest.prototype.open;
+    var rawSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this.__xyUrl = url;
+      return rawOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function () {
+      var xhr = this;
+      xhr.addEventListener('load', function () {
+        try {
+          var ct = xhr.getResponseHeader('content-type') || '';
+          if (ct.indexOf('json') >= 0) tryJSON(xhr.responseText, xhr.__xyUrl || '');
+        } catch (e) {}
+      });
+      return rawSend.apply(this, arguments);
+    };
+  } catch (e) {}
+})();
+"""
+
+
+def _seller_platform(host: str):
+    """按域名判定平台；不是店铺后台返回 None（不靠页面标题猜）。"""
+    h = (host or "").lower().strip()
+    for suffix, pf in SELLER_HOSTS:
+        if h == suffix or h.endswith("." + suffix):
+            return pf
+    return None
+
+
+def _probe_status_write() -> None:
+    try:
+        data = dict(PROBE_STATE)
+        data["at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        _write_json(PROBE_STATUS, data)
+    except Exception:
+        pass
+
+
+def _on_shop_probe(payload: dict, source: str) -> None:
+    """页面旁听到的一条回传：判平台 → 落库。解析不了就跳过，绝不补 0。"""
+    try:
+        host = urlparse(source or payload.get("page_url") or "").hostname or ""
+        platform = _seller_platform(host)
+        if not platform:
+            return
+        metrics = payload.get("metrics") or {}
+        if not isinstance(metrics, dict) or not metrics:
+            return
+        with PROBE_LOCK:
+            key = (platform, json.dumps(metrics, ensure_ascii=False, sort_keys=True)[:400])
+            if key in PROBE_SEEN:
+                return
+            PROBE_SEEN.add(key)
+            if len(PROBE_SEEN) > 5000:
+                PROBE_SEEN.clear()
+        PROBE_STATE["posted"] += 1
+
+        def work():
+            try:
+                from xiaoying import shop_ingest
+                res = shop_ingest.record_page({
+                    "platform": platform,
+                    "metrics": metrics,
+                    "page_url": str(payload.get("page_url") or source or ""),
+                    "title": str(payload.get("title") or ""),
+                    "captured_at": str(payload.get("captured_at") or ""),
+                })
+                if res.get("ok"):
+                    PROBE_STATE["got"] += int(res.get("got") or 0)
+                    PROBE_STATE["skipped"] += int(res.get("skipped") or 0)
+                    PROBE_STATE["last"] = "%s 旁听入 %s 条" % (platform, res.get("got"))
+                    PROBE_STATE["last_at"] = time.strftime("%H:%M:%S")
+                else:
+                    PROBE_STATE["error"] = str(res.get("why") or "")
+            except Exception as e:
+                PROBE_STATE["error"] = repr(e)[:200]
+                _log(f"店铺数据落库失败 {e!r}")
+            finally:
+                _probe_status_write()
+
+        threading.Thread(target=work, daemon=True).start()
+    except Exception:
+        _log("处理店铺回传失败 " + traceback.format_exc()[-300:])
+
+
+# ---------------------------------------------------------------- 一键抓取店铺数据
+# 用户点一次按钮：把当前所有店铺标签页里的可见数字读一遍 + 旁听到的接口值一起落库。
+# 只读页面上真实显示的数字，读不到就留空，不用默认值补。
+PULL_PAGES = RUNTIME / "shop_pull_pages.json"
+PULL_LOG = RUNTIME / "shop_pull_log.json"
+PULL_LOCK = threading.Lock()
+PULL_BTN = None
+
+EXTRACT_JS = r"""
+const LABELS = [
+  ['gmv', ['成交金额', '支付金额', '销售额', 'GMV']],
+  ['orders', ['成交订单数', '支付订单数', '成交单量', '订单数']],
+  ['exposure', ['商品曝光', '曝光量', '曝光次数', '曝光']],
+  ['visitors', ['商品访客', '访客数', '访客', 'UV']],
+  ['units', ['成交件数', '支付件数', '销量']],
+  ['cvr', ['成交转化率', '支付转化率', '转化率']],
+  ['aov', ['客单价', '笔单价']],
+  ['click_rate', ['商品点击率', '点击率']],
+  ['stay', ['平均停留时长', '人均停留时长', '停留时长']],
+  ['fans', ['新增粉丝数', '新增粉丝']]
+];
+const NUM = /^([¥$]?\s?\d[\d,]*(?:\.\d+)?\s*(?:%|万|亿)?)\s*(?:元|次|人|单|笔)?$/;
+const LABEL_MAX = 40;
+const BAD_WORDS = ['倍', '提升', '增长', '优惠', '券', '活动'];
+const body = document.body ? document.body.innerText : '';
+const lines = String(body || '').split('\n').map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+const out = {};
+for (let i = 0; i < LABELS.length; i++) {
+  const key = LABELS[i][0], names = LABELS[i][1];
+  for (let j = 0; j < lines.length; j++) {
+    let hit = '';
+    for (let n = 0; n < names.length; n++) {
+      if (lines[j].indexOf(names[n]) >= 0) { hit = names[n]; break; }
+    }
+    if (!hit) continue;
+    // 只认「短标签行」：整行超过 12 字的多半是文案（例如「品均GMV提升40倍」），直接跳过
+    if (lines[j].length > LABEL_MAX) continue;
+    let seg = lines[j].slice(lines[j].indexOf(hit) + hit.length).trim();
+    let m = seg.match(NUM), src = lines[j];
+    if (!m) {
+      const nxt = (lines[j + 1] || '').trim();
+      if (nxt && nxt.length <= 16) { m = nxt.match(NUM); src = lines[j] + ' | ' + nxt; }
+    }
+    if (!m) continue;
+    if (BAD_WORDS.some(w => src.indexOf(w) >= 0)) continue;
+    out[key] = m[1].trim();
+    out['__src_' + key] = src.slice(0, 90);
+    break;
+  }
+}
+return {ok: true, url: location.href, title: document.title, metrics: out};
+"""
+
+
+META_JS = r"""
+const q = new URLSearchParams(location.search);
+const pickTxt = (sels) => {
+  for (let i = 0; i < sels.length; i++) {
+    let e = null;
+    try { e = document.querySelector(sels[i]); } catch (err) { continue; }
+    if (!e) continue;
+    const t = (e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim();
+    if (t && t.length <= 40) return t;
+  }
+  return '';
+};
+const scopeTxt = () => {
+  const names = ['近30日', '近 30 日', '近30天', '近7日', '近 7 日', '近七天', '近7天', '昨日', '昨天', '今日', '今天'];
+  const cand = Array.from(document.querySelectorAll('[class*=active],[class*=selected],[aria-selected=true],[class*=current]'));
+  for (let i = 0; i < cand.length; i++) {
+    const e = cand[i];
+    const t = (e.innerText || '').replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 12) continue;
+    for (let j = 0; j < names.length; j++) {
+      if (t.indexOf(names[j]) >= 0) return t;
+    }
+  }
+  return '';
+};
+return {
+  ok: true,
+  url: location.href,
+  title: document.title,
+  shop: pickTxt(['[class*=shopName]', '[class*=shop-name]', '[class*=shop_name]',
+                 '[data-shop-name]', '[class*=shopTitle]', '.shop-name', 'header .name']),
+  country: pickTxt(['[class*=countryName]', '[class*=country-name]', '[class*=region-name]',
+                    '[class*=siteName]']) || (q.get('country') || q.get('region') || q.get('site') || ''),
+  scope: scopeTxt(),
+  updated_at: pickTxt(['[class*=update-time]', '[class*=updateTime]', '[class*=refresh-time]',
+                       '[class*=dataTime]', '[class*=data-time]']),
+  login: !!(document.querySelector('input[type=password]')) || /login|passport|signin/i.test(location.href),
+  has_body: !!(document.body && (document.body.innerText || '').length > 50)
+};
+"""
+
+# 商品级取值：只在页面上真有「商品」表头 + 至少一列数字时才认，读不到就是 0 行。
+PRODUCTS_JS = r"""
+const txt = (el) => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+const num = (s) => {
+  const t = String(s || '').replace(/,/g, '');
+  const m = t.match(/-?\d+(?:\.\d+)?/);
+  return m ? m[0] : '';
+};
+const out = [];
+const tables = document.querySelectorAll('table');
+for (let i = 0; i < tables.length && out.length < 60; i++) {
+  const rows = tables[i].rows;
+  if (!rows || rows.length < 2) continue;
+  let head = null, hi = -1;
+  for (let r = 0; r < Math.min(3, rows.length); r++) {
+    const cells = Array.prototype.map.call(rows[r].cells, txt);
+    if (cells.join('|').indexOf('商品') >= 0) { head = cells; hi = r; break; }
+  }
+  if (!head) continue;
+  const idx = {name: -1, exposure: -1, clicks: -1, orders: -1, gmv: -1, cvr: -1};
+  head.forEach((h, k) => {
+    if (idx.name < 0 && (h.indexOf('商品名') >= 0 || /商品(信息|标题)?$/.test(h))) idx.name = k;
+    else if (idx.exposure < 0 && h.indexOf('曝光') >= 0) idx.exposure = k;
+    else if (idx.clicks < 0 && /点击(率|量|次数)?/.test(h)) idx.clicks = k;
+    else if (idx.orders < 0 && /(成交|支付)件数|销量/.test(h)) idx.orders = k;
+    else if (idx.gmv < 0 && /(成交|支付)金额|GMV|销售额/i.test(h)) idx.gmv = k;
+    else if (idx.cvr < 0 && h.indexOf('转化率') >= 0) idx.cvr = k;
+  });
+  if (idx.name < 0) continue;
+  if (idx.exposure < 0 && idx.orders < 0 && idx.gmv < 0) continue;
+  for (let r2 = hi + 1; r2 < rows.length && out.length < 60; r2++) {
+    const cs = Array.prototype.map.call(rows[r2].cells, txt);
+    const name = (cs[idx.name] || '').trim();
+    if (!name || name.length > 120 || name === '商品' || name === '商品名称') continue;
+    const a = rows[r2].querySelector('a');
+    out.push({
+      name: name,
+      url: a ? a.href : '',
+      exposure: idx.exposure >= 0 ? num(cs[idx.exposure]) : '',
+      clicks: idx.clicks >= 0 ? num(cs[idx.clicks]) : '',
+      orders: idx.orders >= 0 ? num(cs[idx.orders]) : '',
+      gmv: idx.gmv >= 0 ? num(cs[idx.gmv]) : '',
+      cvr: idx.cvr >= 0 ? num(cs[idx.cvr]) : ''
+    });
+  }
+}
+return {ok: true, products: out, count: out.length};
+"""
+
+
+def _tab_js_json(tab, body: str):
+    """在指定标签页执行语句块，返回解析后的 JS 对象（不依赖当前激活标签）。
+
+    注意：CoreWebView2 只能在 UI 线程取，所以取 core、ExecuteScript 都放进 _ui 里跑，
+    否则后台抓取线程会拿到 InvalidOperationException 并静默返回空。
+    """
+    script = ("JSON.stringify((()=>{try{" + body +
+              "}catch(e){return {__error:String(e)};}})())")
+
+    def run():
+        core = _core_of(tab)
+        if core is None:
+            return None
+        task = core.ExecuteScriptAsync(script)
+        _await_task(task, 30.0)
+        return task.Result
+
+    try:
+        val = _ui(run, 40.0)
+    except Exception as e:
+        _log(f"标签页取值失败 {e!r}")
+        return None
+    if isinstance(val, str):
+        # ExecuteScriptAsync 返回的是「JSON 字符串再被 JSON 编码一次」，要连剥两层
+        for _ in range(3):
+            if not isinstance(val, str):
+                break
+            try:
+                val = json.loads(val)
+            except Exception:
+                return None
+    if not isinstance(val, dict):
+        _log(f"标签页取值返回异常类型 {type(val).__name__}")
+        return None
+    return val
+
+
+def _seller_tabs():
+    """当前开着且属于店铺后台的标签页（域名判定，不看标题）。"""
+    out = []
+    for t in list(TABS):
+        try:
+            host = urlparse(t.get("url") or "").hostname or ""
+        except Exception:
+            host = ""
+        if _seller_platform(host):
+            out.append(t)
+    return out
+
+
+def _pull_set_btn(text: str) -> None:
+    def run():
+        try:
+            if PULL_BTN is not None:
+                PULL_BTN.Text = text
+        except Exception:
+            pass
+    try:
+        _ui(run, 5.0)
+    except Exception:
+        pass
+
+
+def _pull_click():
+    """工具栏按钮：抓取当前所有店铺标签页的真实数据。"""
+    if getattr(_pull_click, "_busy", False):
+        return
+
+    def worker():
+        _pull_click._busy = True
+        _pull_set_btn("抓取中…")
+        try:
+            _pull_worker()
+        except Exception:
+            _log("抓取店铺数据失败 " + traceback.format_exc()[-600:])
+            _pull_set_btn("抓取失败")
+        finally:
+            _pull_click._busy = False
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def _is_overview(url: str) -> bool:
+    """概览页判定：只有概览页的数字才当作「当天口径」写进日表。
+
+    其它页面（交易分析、商品分析）多是近 7/30 天口径，写进日表会把当天数覆盖成
+    别的统计周期，所以那些页面只进 shop_page_metric 原值档，不碰日表。
+    """
+    try:
+        path = (urlparse(url).path or "/").strip("/").lower()
+    except Exception:
+        return False
+    if path in ("", "index", "home"):
+        return True
+    return any(w in path for w in ("overview", "dashboard"))
+
+
+def _pull_worker():
+    from xiaoying import shop_ingest
+
+    tabs = _seller_tabs()
+    report = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "pages": [],
+              "got": 0, "skipped": 0, "products": 0, "note": ""}
+
+    # 队首：当前开着的店铺标签页
+    queue = []
+    for t in tabs:
+        host = urlparse(t.get("url") or "").hostname or ""
+        queue.append({"tab": t, "platform": _seller_platform(host), "close": False})
+
+    # 队尾：可选巡回清单 runtime/shop_pull_pages.json
+    # 格式 {"douyin": ["https://compass.jinritemai.com/shop"], "tiktok": ["https://..."]}
+    # 只在对应平台已经登录（有该平台标签页）时才跑，避免未登录还去乱开页面
+    try:
+        cfg = _read_json(PULL_PAGES) or {}
+    except Exception:
+        cfg = {}
+    have = {q["platform"] for q in queue if q.get("platform")}
+    if isinstance(cfg, dict):
+        for pf in ("douyin", "tiktok"):
+            urls = cfg.get(pf)
+            if not isinstance(urls, list) or pf not in have:
+                continue
+            for u in urls[:8]:
+                u = str(u).strip()
+                if not u.startswith("http"):
+                    continue
+                if any((q["tab"].get("url") or "") == u for q in queue):
+                    continue
+                r = _create_tab(u, activate=False)
+                tid = (r or {}).get("tab_id") if isinstance(r, dict) else None
+                tab2 = next((t for t in TABS if t["id"] == tid), None) if tid else None
+                if tab2 is None:
+                    continue
+                for _ in range(30):
+                    st = _tab_js_json(tab2, "return {ok:true, ready: document.readyState};") or {}
+                    if str(st.get("ready")) == "complete":
+                        break
+                    time.sleep(0.5)
+                queue.append({"tab": tab2, "platform": pf, "close": True})
+
+    if not queue:
+        report["note"] = "当前没有店铺后台标签页"
+        _log("抓取跳过：" + report["note"])
+        _pull_set_btn("抓取店铺")
+        try:
+            _write_json(PULL_LOG, report)
+        except Exception:
+            pass
+        return
+
+    try:
+        _pull_harvest_queue(queue, report)
+    finally:
+        pass
+
+    try:
+        _write_json(PULL_LOG, report)
+    except Exception:
+        pass
+    _pull_set_btn("已抓 %d 条" % report["got"])
+    _log(f"抓取完成 got={report['got']} skipped={report['skipped']} {report.get('note') or ''}")
+
+
+def _pull_harvest_queue(queue, report):
+    """逐页取值：先认页面身份（店铺/国家/口径），再取数；读不到就记空，不补数。"""
+    from xiaoying import shop_ingest
+
+    try:
+        batch = shop_ingest._new_batch()
+    except Exception:
+        batch = ""
+    report["batch_id"] = batch
+
+    for item in queue:
+        tab = item.get("tab")
+        if tab is None:
+            continue
+        try:
+            platform = item.get("platform")
+            # 新开的临时页给一点渲染时间；页与页之间也错开，别把后台打得太急
+            time.sleep(1.0 if item.get("close") else random.uniform(0.5, 1.1))
+            meta = _tab_js_json(tab, META_JS) or {}
+            page_url = str(meta.get("url") or tab.get("url") or "")
+            if meta.get("login"):
+                report["note"] = report["note"] or "页面是登录页，请先登录店铺后台再抓"
+                report["pages"].append({"platform": platform, "url": page_url,
+                                        "skipped": "login", "shop": "", "scope": ""})
+                continue
+            data = _tab_js_json(tab, EXTRACT_JS) or {}
+            raw_metrics = data.get("metrics") or {}
+            metrics = {k: v for k, v in raw_metrics.items() if not str(k).startswith("__")}
+            srcs = {str(k)[6:]: v for k, v in raw_metrics.items() if str(k).startswith("__src_")}
+            shop = str(meta.get("shop") or "").strip()
+            country = str(meta.get("country") or "").strip()
+            scope_raw = str(meta.get("scope") or "").strip()
+            report["pages"].append({"platform": platform, "url": page_url,
+                                    "title": str(data.get("title") or meta.get("title") or ""),
+                                    "shop": shop, "country": country, "scope": scope_raw,
+                                    "updated_at": str(meta.get("updated_at") or ""),
+                                    "metrics": metrics, "src": srcs})
+            # 商品页：页面上真有商品表才收，收不到就是 0 行，不凭空造
+            try:
+                prod = _tab_js_json(tab, PRODUCTS_JS) or {}
+                prows = prod.get("products") or []
+                if prows:
+                    pr = shop_ingest.record_products({
+                        "platform": platform, "shop": shop, "country": country,
+                        "scope": scope_raw, "page_url": page_url,
+                        "captured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        "batch_id": batch, "products": prows})
+                    if pr.get("ok"):
+                        report["products"] += int(pr.get("got") or 0)
+                        report["pages"][-1]["products"] = int(pr.get("got") or 0)
+                    else:
+                        report["note"] = report["note"] or str(pr.get("why") or "")
+            except Exception as e:
+                _log(f"商品级落库失败 {e!r}")
+            if not metrics:
+                report["note"] = report["note"] or "页面没有读到可见数字（可能未登录或未到概览页）"
+                continue
+
+            common = {
+                "platform": platform,
+                "shop": shop,
+                "country": country,
+                "scope": scope_raw,
+                "page_url": page_url,
+                "title": str(data.get("title") or meta.get("title") or ""),
+                "batch_id": batch,
+                "captured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+
+            # 1) 每页原值进原值档（只追加；同页同指标同分钟去重）
+            try:
+                rec = shop_ingest.record_page(dict(common, metrics=metrics))
+                if rec.get("ok"):
+                    report["skipped"] += int(rec.get("skipped") or 0)
+                else:
+                    report["note"] = report["note"] or str(rec.get("why") or "")
+            except Exception as e:
+                _log(f"页面原值落档失败 {e!r}")
+
+            # 2) 概览页 + 口径能认（今日/昨日/近7日/近30日）才写日表，按口径分开存
+            if not _is_overview(page_url):
+                report["note"] = report["note"] or "非概览页，只入原值档不写日表"
+                continue
+            scope_norm = shop_ingest.normalize_scope(scope_raw)
+            if scope_norm not in ("today", "yesterday", "7d", "30d"):
+                report["note"] = report["note"] or "页面口径认不出来，只入原值档"
+                continue
+            try:
+                res = shop_ingest.ingest(dict(common, metrics=metrics, source="dom",
+                                               api_url="dom:" + page_url))
+                if res.get("ok"):
+                    report["got"] += int(res.get("got") or 0)
+                    report["skipped"] += int(res.get("skipped") or 0)
+                    report["shop"] = res.get("shop") or shop
+                    report["country"] = res.get("country") or country
+                    report["scope"] = res.get("scope") or scope_norm
+                else:
+                    report["note"] = str(res.get("why") or "")
+            except Exception as e:
+                _log(f"抓取落库失败 {e!r}")
+        finally:
+            if item.get("close"):
+                try:
+                    _close_tab_by_id(tab["id"])
+                except Exception:
+                    pass
+
 
 # ---------------------------------------------------------------- 本地站点配置
 def _sanitize_sites(items):
@@ -1064,6 +1673,13 @@ def _configure_core(tab):
     except Exception:
         _log("桥接脚本注入失败 " + traceback.format_exc()[-400:])
 
+    # 店铺数据旁听脚本：非店铺域名会在脚本内部直接 return，不产生任何副作用
+    try:
+        _await_task(core.AddScriptToExecuteOnDocumentCreatedAsync(PROBE_JS), 15.0)
+        _log(f"店铺旁听已挂载 tab={tab.get('id')}")
+    except Exception:
+        _log("店铺旁听脚本注入失败 " + traceback.format_exc()[-400:])
+
 
 def _on_script_dialog(e):
     """自动处理 alert/confirm 弹窗：记录消息并 Accept，不阻塞 RPA 流程。"""
@@ -1281,6 +1897,13 @@ def _on_web_message(core, args):
         raw = args.WebMessageAsJson
         data = json.loads(raw)
     except Exception:
+        return
+    # 店铺旁听回传走独立分支：来源必须是店铺后台域名，且不需要桥接令牌
+    shop = data.get("__xy_shop") if isinstance(data, dict) else None
+    if isinstance(shop, dict):
+        host = urlparse(source).hostname or ""
+        if _seller_platform(host):
+            _on_shop_probe(shop, source)
         return
     if not _trusted_source(source):
         return
@@ -1657,6 +2280,11 @@ def _dispatch(cmd: str, args: dict) -> dict:
         return {"ok": True, "result": _js_eval(DOCK_JS)}
     if cmd == "eval":
         return {"ok": True, "result": _js_eval(str(args.get("js") or "null"))}
+    if cmd == "pull_shop":
+        _pull_click()
+        return {"ok": True, "started": True}
+    if cmd == "pull_log":
+        return {"ok": True, "log": _read_json(PULL_LOG) or {}}
     if cmd == "pick_start":
         return _run_js(PICK_JS) or {"ok": False, "reason": "无返回"}
     if cmd == "pick_state":
@@ -1839,7 +2467,7 @@ def _proxy_server_arg(proxy: str) -> str:
 
 
 def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
-    global FORM, ENV, CONTENT, TABFLOW, ADDRESS, RELOAD_BTN, CUSTOM_UA
+    global FORM, ENV, CONTENT, TABFLOW, ADDRESS, RELOAD_BTN, CUSTOM_UA, PULL_BTN
     STATE["storage"] = storage
     CUSTOM_UA = str(ua or "")
 
@@ -2030,6 +2658,18 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
     api_b.TabStop = False
     api_b.Click += lambda s, e: _open_panel_tab()
 
+    pull_b = Button()
+    pull_b.Text = "抓取店铺数据"
+    pull_b.Font = Font("Microsoft YaHei UI", 9, FontStyle.Bold)
+    pull_b.FlatStyle = FlatStyle.Flat
+    pull_b.FlatAppearance.BorderSize = 1
+    pull_b.FlatAppearance.BorderColor = Color.FromArgb(44, 52, 60)
+    pull_b.BackColor = Color.FromArgb(220, 235, 226)
+    pull_b.ForeColor = Color.FromArgb(24, 64, 42)
+    pull_b.Cursor = Cursors.Hand
+    pull_b.TabStop = False
+    pull_b.Click += lambda s, e: _pull_click()
+
     cache_b = Button()
     cache_b.Text = "清理缓存"
     cache_b.Font = Font("Microsoft YaHei UI", 9)
@@ -2109,7 +2749,7 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
     addr_box.Controls.Add(address)
     ADDRESS = address
 
-    for c in (back, fwd, reload_b, home_b, addr_box, go, settings_b, cache_b, api_b):
+    for c in (back, fwd, reload_b, home_b, addr_box, go, pull_b, settings_b, cache_b, api_b):
         bar.Controls.Add(c)
 
     def layout_bar(_s=None, _e=None):
@@ -2121,19 +2761,37 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
             b.Bounds = _rect(x, y, 34, 34)
             x += 36
         settings_w = 40
-        api_w = 104
-        cache_w = 90
         go_w = 34
         addr_x = x + 2
-        addr_w = max(130, w - addr_x - settings_w - api_w - cache_w - go_w - 40)
+        # 窄窗口时按优先级依次收起次要按钮（清理缓存 → FastMoss），
+        # 保证地址框和「抓取店铺数据」永远有位置，不出现压字。
+        api_w = 104 if w >= 980 else 0
+        cache_w = 90 if w >= 880 else 0
+        pull_w = 112 if w >= 760 else 84
+        addr_w = max(120, w - addr_x - go_w - 8 - pull_w - 8 - cache_w - 8 - api_w - 8 - settings_w - 20)
         addr_box.Bounds = _rect(addr_x, y, addr_w, 34)
         go.Bounds = _rect(addr_x + addr_w + 8, y, go_w, 34)
         settings_b.Bounds = _rect(w - settings_w - 10, y, settings_w, 34)
-        api_b.Bounds = _rect(w - settings_w - 10 - api_w - 8, y, api_w, 34)
-        cache_b.Bounds = _rect(w - settings_w - 10 - api_w - 8 - cache_w - 8, y, cache_w, 34)
+        try:
+            api_b.Visible = bool(api_w)
+            cache_b.Visible = bool(cache_w)
+        except Exception:
+            pass
+        right = w - settings_w - 10
+        if api_w:
+            right -= api_w + 8
+            api_b.Bounds = _rect(right, y, api_w, 34)
+        if cache_w:
+            right -= cache_w + 8
+            cache_b.Bounds = _rect(right, y, cache_w, 34)
+        right -= pull_w + 8
+        pull_b.Bounds = _rect(right, y, pull_w, 34)
+        if not getattr(_pull_click, "_busy", False):
+            pull_b.Text = "抓取店铺数据" if pull_w >= 100 else "抓数据"
     bar.Resize += layout_bar
     layout_bar()
     RELOAD_BTN = reload_b
+    PULL_BTN = pull_b
 
     # 内容区
     content = Panel()

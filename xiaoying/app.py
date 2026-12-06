@@ -330,6 +330,12 @@ class App(tk.Tk):
         # 日志修剪：纯文件操作，放后台跑，不占启动时间
         threading.Thread(target=self._trim_logs_boot, name="log-trim",
                          daemon=True).start()
+        # 选品库过期观测清理：观测/运行历史按保留期自动裁剪，商品库与跟品/回填不动
+        threading.Thread(target=self._prune_store_boot, name="store-prune",
+                         daemon=True).start()
+        # 店铺数据桥：给浏览器扩展用的本机接收端（127.0.0.1:8787），只收真实回传
+        threading.Thread(target=self._start_shop_ingest, name="shop-ingest",
+                         daemon=True).start()
 
         # OCR 模型加载约 1.5 秒，等主窗口先显示并在后台加载，避免启动顿一下
         self.after(3500, self._start_ocr_probe)
@@ -394,8 +400,7 @@ class App(tk.Tk):
             import importlib
             for name in ("xiaoying.glass", "xiaoying.cosmic_ui",
                          "xiaoying.selection_data", "xiaoying.selection_store",
-                         "xiaoying.selection_pipeline", "xiaoying.dash2",
-                         "xiaoying.yingdao_exec", "xiaoying.ops_std"):
+                         "xiaoying.selection_pipeline", "xiaoying.yingdao_exec", "xiaoying.ops_std"):
                 try:
                     importlib.import_module(name)
                 except Exception:
@@ -673,6 +678,31 @@ class App(tk.Tk):
             self.log(f"自检已切档：{name} · {(self.cfg.get('llm') or {}).get('base_url')}", "ok")
         except Exception as e:
             self.log(f"自检切档后刷新失败：{e}", "warn")
+
+    def _start_shop_ingest(self):
+        """起店铺数据桥接收端；端口被占或失败都不该影响软件启动。"""
+        try:
+            from . import shop_ingest
+            ok = shop_ingest.start()
+            tk = shop_ingest.ensure_token()
+            if ok:
+                self.log("店铺数据桥已就绪 · 127.0.0.1:8787 · 扩展令牌 %s…" % tk[:6], "ok")
+            else:
+                self.log("店铺数据桥没起来（端口占用？），扩展回传会失败", "warn")
+        except Exception as e:
+            self.log("店铺数据桥启动失败：%s" % e, "warn")
+
+    def _prune_store_boot(self):
+        """按保留期清理选品库过程数据（观测/运行历史），只做一次，失败不影响启动。"""
+        try:
+            from . import selection_store as st
+            keep = int((self.cfg.get("storage") or {}).get("keep_days", 180) or 180)
+            out = st.auto_prune(keep_days=keep)
+            if out.get("observations") or out.get("runs"):
+                self.log("选品库清理：观测 %s 行 / 运行历史 %s 行（保留 %s 天）"
+                         % (out.get("observations", 0), out.get("runs", 0), keep), "ok")
+        except Exception as e:
+            self.log("选品库清理跳过：%s" % e, "warn")
 
     def _startup_selfcheck(self):
         """启动 3 秒后跑一遍：只做能即时修的项，不在启动时抢着下载大模型。"""
@@ -4597,6 +4627,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 

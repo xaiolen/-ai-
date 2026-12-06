@@ -664,6 +664,25 @@ class SelectionPipeline:
         self.profit_enabled = bool(self.profit_cfg.get("enabled"))
         self.min_margin = self._resolve_min_margin()
         self.rejected_by_threshold = 0
+        # 店铺真实画像：能取到就按真实客单价收窄价格带并给每行打「店铺适配」分；
+        # 取不到就明说不约束，绝不拿示例客单价推算。
+        self.shop_profile: Dict[str, Any] = {}
+        self.price_from_shop = False
+        self.shop_strict = bool(self.cfg.get("shop_strict"))
+        self.rejected_by_shop = 0
+        try:
+            from . import shop_baseline
+            code = self._country_code()
+            had_price = bool(str(self.cfg.get("price_min") or "").strip()
+                             or str(self.cfg.get("price_max") or "").strip())
+            self.shop_profile = shop_baseline.profile(
+                platform=("douyin" if code == "CN" else ("tiktok" if code else "")),
+                country=code)
+            self.cfg = shop_baseline.apply_to_cfg(self.shop_profile, self.cfg)
+            self.price_from_shop = (not had_price
+                                    and bool(str(self.cfg.get("price_min") or "").strip()))
+        except Exception as e:
+            swallow.note("selection:shop_profile", e)
         self.start_rank = max(1, int(self.cfg.get("start_rank") or 1))
         self.end_rank = min(500, max(self.start_rank, int(self.cfg.get("end_rank") or self.start_rank)))
         self.start_page = max(0, int(self.cfg.get("start_page") or 0))
@@ -847,6 +866,15 @@ class SelectionPipeline:
                      "售价缺失的商品回落佣金口径，不按净利率剔除）。", "info")
         elif not self.profit_enabled:
             self.log("估算净利率过滤未启用：批量筛选仍按佣金代理口径；可在 config.json 的 profit 段开启。", "info")
+        try:
+            from . import shop_baseline
+            self.log(shop_baseline.describe(self.shop_profile),
+                     "info" if self.shop_profile.get("ok") else "warn")
+            if self.shop_profile.get("ok") and self.price_from_shop:
+                self.log("价格带取自真实店铺客单价，可在选品页手动覆盖；严格模式（shop_strict）"
+                         "会把离客单价 0.3–3 倍以外的品直接跳过。", "info")
+        except Exception as e:
+            swallow.note("selection:shop_log", e)
 
     # ---------- 主流程 ----------
     def run(self) -> None:
@@ -1996,6 +2024,22 @@ class SelectionPipeline:
         # 用本次成本假设重算估算利润，覆盖 ai_judge 的默认假设结果。
         est = estimate_profit(row, self.profit_cfg)
         row.update(est)
+        # 店铺适配：按真实客单价给行打 0-100 分；严格模式把明显不对价格带的品跳过
+        if self.shop_profile.get("ok"):
+            try:
+                from . import shop_baseline
+                row.update(shop_baseline.fit(self.shop_profile, row))
+                if self.shop_strict:
+                    far = shop_baseline.out_of_band(self.shop_profile, row)
+                    if far is True:
+                        self.rejected_by_shop += 1
+                        price = (row.get("价格") or row.get("售价")
+                                 or row.get("售价下限") or "—")
+                        self.log(f"第 {row.get('排名', '?')} 名价格 {price} 明显偏离店铺客单价 "
+                                 f"{self.shop_profile.get('aov')}，严格模式下跳过。", "warn")
+                        return
+            except Exception as e:
+                swallow.note("selection:shop_fit", e)
         # 估算净利率过滤：仅对可估算（有售价）的行剔除；售价缺失回落佣金口径，不冒充。
         if self.profit_enabled and self.min_margin > 0:
             if est.get("可估算"):

@@ -592,6 +592,31 @@ class SelfCheck:
             self._add("fm_api", "FastMoss API", None, f"状态读取失败：{e}", "")
 
     # ------------------------------------------------------------------ 总流程
+    def check_db(self) -> None:
+        """选品库自检：页完整性 + 行数 + 最近采集时间。
+
+        以前库坏了只有到首条查询才暴露，界面上表现为「一片空白像没数据」。
+        """
+        try:
+            from . import selection_store as st
+            h = st.health_check()
+        except Exception as e:
+            self._add("db", "选品库", None, f"自检没跑起来：{e}", "")
+            return
+        if h.get("error"):
+            self._add("db", "选品库", False, f"读取失败：{h['error']}",
+                      "把 runtime 下的选品库改名备份后重启，软件会重建空库")
+            return
+        detail = (f"{h['size_mb']}MB · 商品 {h['products']} · 观测 {h['observations']} 行"
+                  f" · 最近采集 {h['last_run'] or '无'}")
+        if not h.get("ok"):
+            self._add("db", "选品库", False, detail + f" · 完整性 {h.get('quick_check') or '未知'}",
+                      "库可能损坏：先备份，再删除该库让软件重建，历史数据不可恢复")
+        elif not h["observations"]:
+            self._add("db", "选品库", None, detail, "还没有采集记录，跑一轮选品后再看这里")
+        else:
+            self._add("db", "选品库", True, detail)
+
     def run(self, log=None) -> Dict[str, Any]:
         if log:
             self.log = log
@@ -606,6 +631,7 @@ class SelfCheck:
         self.check_runtime()
         self.check_disk()
         self.check_storage()
+        self.check_db()
         self.check_browser()
         errors = [i for i in self.items if i["ok"] is False]
         warnings = [i for i in self.items if i["ok"] is None]

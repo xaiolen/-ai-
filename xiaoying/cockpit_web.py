@@ -1,11 +1,10 @@
-"""业务页 WebView2 集成：把 docs/pages 下的三页（选品 / 商品库 / 利润）嵌进首页画布。
+"""驾驶舱 WebView2 集成：把 cockpit.html（本地 ECharts）嵌进首页画布。
 
-- 首页不归网页层：首页由 Tk 大屏按本机商品库真实数据绘制（大屏整屏样例值的旧
-  cockpit 页已下线），所以 draw() 在“当前是首页”时直接返回 False。
-- navigate_page(ui, key)：key ∈ selection / products / profit 时切网页页；
-  key == "home" 时藏起网页窗口，交回 Tk 首页。
+- draw(ui, w, h) -> bool：接管首页返回 True；未就绪时先画深底返回 False，
+  就绪回调里置 dirty 触发重画，下一帧无缝切到网页版。
+- set_visible(ui, visible)：跳去选品/商品库等业务页时藏起网页窗口，回首页再亮出来。
 - 网页里点「业务入口」→ postMessage('open:xxx') → 这里转调 ui 的对应跳转方法。
-- 环境变量 XIAOYING_NO_WEB_COCKPIT=1 可整体退回 Tk 原生版。
+- 环境变量 XIAOYING_NO_WEB_COCKPIT=1 可退回旧 Tk 位图版。
 """
 import os
 from pathlib import Path
@@ -13,7 +12,8 @@ from pathlib import Path
 from .cockpit_host import CockpitHost
 
 _APP_DIR = Path(__file__).resolve().parent.parent
-# 宿主目录固定在 docs 根，三页静态稿在 pages/ 子目录。
+# 宿主目录上移到 docs 根：驾驶舱在 cockpit/ 子目录，三页静态稿在 pages/ 子目录，
+# 同一个 WebView2 实例据此 navigate 到两套页面（路线 A 复用宿主）。
 _DOCS = _APP_DIR / "docs"
 _RUNTIME = _APP_DIR / "runtime" / "webview2"
 _STORAGE = _RUNTIME / "cockpit_storage"
@@ -24,15 +24,13 @@ _OPEN_MAP = {
     "open:profit": "show_profit",
 }
 
-# 业务静态页 → 相对 docs 根的入口文件。
-# 驾驶舱大屏已下线：它整屏数值都是写死的样例，电商口径的数据不允许展示假值。
-# 现在只保留三页真实数据界面（选品 / 商品库 / 利润），首页由 Tk 大屏按本机商品库绘制。
+# 业务静态页 → 相对 docs 根的入口文件；home 回驾驶舱。
 _PAGE_URL = {
+    "home": "cockpit/cockpit.html",
     "selection": "pages/pick.html",
     "products": "pages/lib.html",
     "profit": "pages/profit.html",
 }
-_ENTRY_PAGE = "selection"
 # 网页内 nav 的 data-pg → 内部页 key
 _PG_TO_KEY = {"home": "home", "pick": "selection", "lib": "products", "profit": "profit"}
 
@@ -88,7 +86,7 @@ def disabled() -> bool:
 
 def _create(ui):
     docs = _DOCS
-    if not (docs / _PAGE_URL[_ENTRY_PAGE]).exists():
+    if not (docs / "cockpit" / "cockpit.html").exists():
         return None
     log_path = _APP_DIR / "runtime" / "logs" / "cockpit_web.log"
     try:
@@ -96,28 +94,27 @@ def _create(ui):
     except Exception:
         log_path = Path(os.environ.get("TEMP", ".")) / "cockpit_web.log"
 
-    st = {"host": None, "ready": False, "failed": False, "geo": None, "visible": False,
-          "page": "home", "log": str(log_path)}
+    st = {"host": None, "ready": False, "failed": False, "geo": None, "visible": True,
+          "log": str(log_path)}
     os.environ["XIAOYING_COCKPIT_LOG"] = st["log"]
 
     def on_ready(ok: bool, err: str) -> None:
         st["ready"] = ok
         if ok:
             st["failed"] = False
-            # 引擎起好了但页面还没被请求：保持隐藏，首页仍由 Tk 绘制。
-            if st.get("page") in _PAGE_URL:
-                try:
-                    ui._home_dirty = True
-                    ui.after(30, ui._draw_home_now)
-                except Exception:
-                    pass
+            # 就绪后立即接管：置 dirty 让 Tk 下一帧把画布让给网页
+            try:
+                ui._home_dirty = True
+                ui.after(30, ui._draw_home_now)
+            except Exception:
+                pass
         else:
             st["failed"] = True
             st["error"] = err
             # 引擎起不来（缺 WebView2 运行时 / 被安全软件拦）时给一句人话，
-            # 不然用户切到选品页只看到一片深底，完全不知道发生了什么。
+            # 不然用户看到的只是"首页一直黑着"，完全不知道发生了什么。
             try:
-                _notify(ui, "业务页面的网页引擎没能启动，已自动回退到原生列表。\n"
+                _notify(ui, "驾驶舱网页引擎没能启动，已自动回退到旧版绘制。\n"
                             "如长期如此，可在设置里点「补取运行资源」重新下载 WebView2。\n\n"
                             + (err or "").splitlines()[-1][:160])
             except Exception:
@@ -139,10 +136,10 @@ def _create(ui):
             except Exception:
                 pass
             return
-        # 页面内 nav 点击：三页之间切 URL；点「首页」交回 Tk 大屏
+        # 三页静态稿侧栏点击：在同一宿主内切换 URL，不走 Tk 原生业务页
         if text.startswith("page:"):
             key = text[len("page:"):].strip()
-            if key == "home" or key in _PAGE_URL:
+            if key in _PAGE_URL:
                 ui.after(0, lambda k=key: navigate_page(ui, k))
             return
         # 静态稿按钮动作：跑榜 / 导出 / 备份 / 存库 / 登录等桥接回 Python 流水线
@@ -166,7 +163,7 @@ def _create(ui):
             ui, docs, _STORAGE,
             webview2_runtime=_RUNTIME if (_RUNTIME / "msedgewebview2.exe").exists() else None,
             ready_cb=on_ready, on_message=on_message,
-            entry=_PAGE_URL[_ENTRY_PAGE])
+            entry="cockpit/cockpit.html")
         host.start()
         st["host"] = host
     except Exception:
@@ -199,17 +196,6 @@ def draw(ui, w: int, h: int) -> bool:
         return False
 
     host = st["host"]
-
-    # 首页归 Tk 大屏：网页层只承担三页业务页。当前在首页就直接交还绘制权，
-    # 同时把网页窗口藏起来，别挡着 Tk 画的真实数据大屏。
-    if st.get("page") not in _PAGE_URL:
-        if st.get("visible"):
-            st["visible"] = False
-            try:
-                host.hide()
-            except Exception:
-                pass
-        return False
 
     # 挂在顶层窗口 HWND（稳定，不随画布重建销毁）；画布销毁重建无需重挂
     try:
@@ -283,27 +269,10 @@ def navigate_page(ui, key: str) -> None:
     key: home / selection / products / profit。宿主未就绪或起不来时静默返回，
     调用方可回退到 Tk 原生页流程。
     """
-    st = _state(ui)
-    if not st:
-        return
-    # 首页不是网页页：藏起宿主，交回 Tk 大屏重画
-    if key == "home":
-        st["page"] = "home"
-        if st.get("visible"):
-            st["visible"] = False
-            try:
-                st["host"].hide()
-            except Exception:
-                pass
-        try:
-            ui._home_dirty = True
-            ui.after(30, ui._draw_home_now)
-        except Exception:
-            pass
-        return
     if key not in _PAGE_URL:
         return
-    if not st.get("host"):
+    st = _state(ui)
+    if not st or not st.get("host"):
         return
     host = st["host"]
     vhost = getattr(host, "vhost", "xiaoying.cockpit")
