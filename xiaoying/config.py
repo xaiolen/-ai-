@@ -467,7 +467,9 @@ def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
     # v3.10.3：旧配置里的 D 盘共享目录迁移到安装目录，换电脑不再依赖 D 盘。
     try:
         sand = (cfg.get("autopilot") or {}).get("sandbox") or {}
-        if str(sand.get("shared_folder") or "").lower().startswith("d:\\xiaoyingai"):
+        shared = str(sand.get("shared_folder") or "").lower()
+        # 老版本可能写成 D:\XiaoyingAI，也可能写成中文目录名，两种都迁到安装目录
+        if shared.startswith("d:\\xiaoyingai") or shared.startswith("d:\\小莹ai"):
             sand["shared_folder"] = "runtime/shared"
     except Exception:
         pass

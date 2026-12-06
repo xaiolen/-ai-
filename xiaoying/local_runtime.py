@@ -85,7 +85,9 @@ def find_ollama() -> Optional[str]:
 
 def default_models_dir() -> str:
     if sys.platform == "win32":
-        return r"D:\XiaoyingAI\models"
+        # 跟着安装目录走：原来写死 D:\XiaoyingAI\models，换盘或换目录就找不到模型
+        from .config import ROOT
+        return str(Path(ROOT) / "models")
     return str(Path.home() / ".xiaoying" / "models")
 
 
