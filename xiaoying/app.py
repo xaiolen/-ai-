@@ -205,6 +205,14 @@ class App(tk.Tk):
     # ------------------------------------------------------------ 初始化
     def __init__(self):
         super().__init__()
+        # 第一件事：把 Windows 定时器精度提到 1ms。默认定时器精度 15.6ms，
+        # 会让所有 after(11) 的动画被量化到 64 帧（实测平均间隔 15.59ms），
+        # 90 帧策略根本落不了地。必须在任何动画起跑之前调用。
+        try:
+            from . import pace
+            pace.ensure_timer_resolution()
+        except Exception:
+            pass
         # 先隐藏主窗口，等 RPA 界面与工作台都准备好再显示，避免启动时白屏
         self.withdraw()
         self.update_idletasks()

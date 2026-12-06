@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import os
 import time
 
 _LAST = 0.0
@@ -27,6 +28,36 @@ FRAME_MS = 1000.0 / FULL_FPS      # 11.1ms —— 90 帧节奏
 # 自适应：某帧绘制超过预算就临时降档，连续多帧轻松再升回 90。
 _DEGRADE_UNTIL = 0.0
 _SLOW_HITS = 0
+
+# 定时器精度只提一次，结果缓存（重复调用 timeBeginPeriod 会累加引用计数）
+_TIMER_RESOLVED = None
+
+
+def ensure_timer_resolution() -> bool:
+    """把 Windows 定时器精度提到 1ms——否则 90 帧根本跑不出来。
+
+    实测：Windows 默认定时器精度 15.6ms，Tk 的 after(11) 会被量化到下一个
+    15.6ms 边界，于是"90 帧"实际只有 64.1 帧（平均间隔 15.59ms）。提到 1ms
+    后同样 after(11)：88.9 帧、平均间隔 11.24ms、抖动 0.22ms。
+    这是帧率能不能稳定在 90±10 的前提，必须在建界面之前调用。
+    非 Windows 平台直接返回 False，不影响其他逻辑。
+    """
+    global _TIMER_RESOLVED
+    if _TIMER_RESOLVED is not None:
+        return _TIMER_RESOLVED
+    ok = False
+    if os.name == "nt":
+        try:
+            import ctypes
+            ok = ctypes.windll.winmm.timeBeginPeriod(1) == 0
+        except Exception:
+            ok = False
+    _TIMER_RESOLVED = ok
+    return ok
+
+
+def timer_resolution_ok() -> bool:
+    return bool(_TIMER_RESOLVED)
 
 
 def touch():
@@ -63,12 +94,19 @@ def report_frame(cost_ms: float) -> None:
 
 
 def interval_ms(base_ms: int | float = FRAME_MS) -> int:
-    """这一帧该隔多久再画。"""
+    """这一帧该隔多久再画（毫秒）。
+
+    这里是全局限速闸：人操作时不超过 90 帧、走开 3 秒后不超过 60 帧。
+    以前只是把调用方传进来的 base 原样返回，于是 dash2 传 7ms 就真的按 142 帧跑，
+    "操作 90"形同虚设。现在取 base 与目标帧率间隔的较大值：
+    更慢的动效维持自己的节奏（45ms 光带照样 45ms），更快的被压到 90/60。
+    """
     if time.monotonic() < _DEGRADE_UNTIL:
-        return 16                            # 临时 60 帧
-    if busy():
-        return max(1, int(base_ms))
-    return int(1000 / IDLE_FPS)
+        target = IDLE_FPS                   # 掉帧时先降到 60，稳两秒再试探回升
+    else:
+        target = FULL_FPS if busy() else IDLE_FPS
+    floor = int(1000.0 / target)          # 向上取整会让 60 帧变成 56 帧，这里取整数下界
+    return max(1, floor, int(round(float(base_ms))))
 
 
 def stats() -> dict:

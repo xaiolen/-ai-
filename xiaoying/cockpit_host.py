@@ -299,12 +299,16 @@ def _pump_task(task, timeout_ms: int, do_events, label: str = "") -> None:
 
 
 def _fps_cap() -> int:
-    """网页侧帧率上限：默认 120（本机 180Hz 面板实测能跑满），
-    可用 XIAOYING_WEB_FPS 临时改（实测对比用）。"""
+    """网页侧帧率上限：跟 Tk 侧统一到「操作 90 / 空闲 60」的策略。
+
+    以前默认 120（本机 180Hz 面板能跑满），但网页动效不受 Tk 节拍闸管辖，
+    两边不一致时拖窗口会有"网页比界面快一截"的错位感；90 也和 XIAOYING_WEB_FPS
+    的实测结论一致。需要临时对比可用 XIAOYING_WEB_FPS 覆盖。
+    """
     try:
-        n = int(str(os.environ.get("XIAOYING_WEB_FPS") or "").strip() or 120)
+        n = int(str(os.environ.get("XIAOYING_WEB_FPS") or "").strip() or 90)
     except Exception:
-        return 120
+        return 90
     return max(24, min(240, n))
 
 class CockpitHost:
