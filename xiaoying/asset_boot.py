@@ -199,6 +199,15 @@ class _Panel:
         try:
             from .config import load_config
             cfg = load_config()
+            # 首屏阶段的补资源不能用默认 12 路分块并发：12 个线程同时抢网络和
+            # 磁盘队列，界面一边画首屏一边等 IO，体感就是"刚装好一打开特别顿"。
+            # 这里压到 4 路，下载总时长差别很小，但界面稳得多。
+            try:
+                node = dict(cfg.get("remote_assets") or {})
+                node["workers"] = max(1, min(int(node.get("workers") or 4), 4))
+                cfg = dict(cfg, remote_assets=node)
+            except Exception:
+                pass
             res = remote_assets.ensure(cfg, only=list(_RESOURCE_IDS),
                                        progress=lambda ev: self.q.put(("ev", ev)))
             self.q.put(("done", res))

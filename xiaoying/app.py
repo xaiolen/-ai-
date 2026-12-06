@@ -223,7 +223,9 @@ class App(tk.Tk):
             self.destroy()
             raise SystemExit(0)
         self.cfg = load_config()
-        self._auto_sel = self._auto_select_profile()
+        # 硬件选档要跑 nvidia-smi + 读 CPU/内存（实测 ≈190ms），以前卡在建界面前面，
+        # 现在先留空，等主窗首帧画完再在后台算（见 _defer_autoselect）。
+        self._auto_sel = None
         self._pull_thread = None
         self._pull_model_name = ""
         self._pull_queue: List[str] = []
@@ -294,16 +296,11 @@ class App(tk.Tk):
         self._build()
 
         # ---- 本地 JSON 网关（SDK / 外部 RPA / Robot Framework） ----
-        gw_cfg = self.cfg.get("gateway") or {}
-        if gw_cfg.get("enabled", True) and gw_cfg.get("auto_start", True):
-            try:
-                from .gateway import GatewayServer
-                self.gateway = GatewayServer(self.cfg)
-                self.gateway_url = self.gateway.start()
-                self.log(f"本地网关已启动：{self.gateway_url}", "ok")
-            except Exception as e:
-                self.gateway = None
-                self.log(f"本地网关启动失败（不影响本机 UI）：{e}", "warn")
+        # 起 HTTP 服务（bind + 线程启动）挪到首帧之后：外部 SDK 调用不受影响，
+        # 但用户点开图标那一下能少等一截。
+        self.gateway = None
+        self.gateway_url = ""
+        self.after(240, self._start_gateway)
 
         from .ollama_manager import OllamaManager
         self.ollama = OllamaManager(self.cfg, self.log)
@@ -342,6 +339,74 @@ class App(tk.Tk):
         except Exception:
             pass
         self.after(120, self._poll)
+        # 首帧之后再干这三件慢事：硬件选档、驾驶舱模块预热、外部资源探测。
+        # 以前都挤在 __init__ 里，点开图标到看见界面要多等 0.6 秒以上。
+        self.after(900, self._defer_autoselect)
+        # 3.2 秒而不是 1.6 秒：机器忙的时候首屏排版本身就要 1.5 秒以上，
+        # 1.6 秒正好撞在排版中间抢 GIL，反而把首屏拖慢（实测差 0.5 秒）。
+        self.after(3200, self._prewarm_heavy)
+
+    def _defer_autoselect(self) -> None:
+        """首帧之后再做硬件选档（nvidia-smi ≈190ms，不该挡在建界面之前）。"""
+        def work():
+            try:
+                res = self._auto_select_profile()
+                self._auto_sel = res
+                if res and res.get("error"):
+                    self.log("自动选档失败，沿用当前档位：" + str(res["error"]), "warn")
+                elif res:
+                    ass = res.get("assess") or {}
+                    if res.get("changed"):
+                        self.log(f"已按本机硬件自动切换到「{PROFILE_TITLES.get(res['profile'], res['profile'])}」"
+                                 f"（{ass.get('mode', '')}）", "ok")
+                    else:
+                        self.log(f"当前档位「{PROFILE_TITLES.get(res['profile'], res['profile'])}」"
+                                 f"已适配本机硬件（{ass.get('mode', '')}）", "info")
+            except Exception as e:
+                self.log(f"自动选档异常（不影响使用）：{e}", "warn")
+
+        threading.Thread(target=work, name="autoselect", daemon=True).start()
+
+    def _prewarm_heavy(self) -> None:
+        """空闲时先把驾驶舱用到的大模块预热掉（实测依赖链 ≈400ms）。
+
+        只导不碰 Tk 的模块：selection_ui 在 import 期间会调 tkfont.families()，
+        在子线程里碰 Tk 不稳定，所以界面模块仍留给主线程按需加载。
+
+        线程优先级压到 BELOW_NORMAL：预热是"趁有空顺手做"，绝不能在首屏还在
+        排版时抢主线程的 GIL 和磁盘。慢一点无所谓，用户看不见。
+        """
+        def work():
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadPriority(
+                    ctypes.windll.kernel32.GetCurrentThread(), -1)   # THREAD_PRIORITY_BELOW_NORMAL
+            except Exception:
+                pass
+            import importlib
+            for name in ("xiaoying.glass", "xiaoying.cosmic_ui",
+                         "xiaoying.selection_data", "xiaoying.selection_store",
+                         "xiaoying.selection_pipeline", "xiaoying.dash2",
+                         "xiaoying.yingdao_exec", "xiaoying.ops_std"):
+                try:
+                    importlib.import_module(name)
+                except Exception:
+                    pass
+        threading.Thread(target=work, name="prewarm-ui", daemon=True).start()
+
+    def _start_gateway(self) -> None:
+        """本地 JSON 网关延后启动：给首帧让路，失败也只记一条日志。"""
+        gw_cfg = self.cfg.get("gateway") or {}
+        if not (gw_cfg.get("enabled", True) and gw_cfg.get("auto_start", True)):
+            return
+        try:
+            from .gateway import GatewayServer
+            self.gateway = GatewayServer(self.cfg)
+            self.gateway_url = self.gateway.start()
+            self.log(f"本地网关已启动：{self.gateway_url}", "ok")
+        except Exception as e:
+            self.gateway = None
+            self.log(f"本地网关启动失败（不影响本机 UI）：{e}", "warn")
 
     def _show_splash(self):
         """开屏动画已移除：启动不再播放引导动画，主窗直接进入工作台。"""

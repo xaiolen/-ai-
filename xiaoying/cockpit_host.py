@@ -389,6 +389,21 @@ class CockpitHost:
         self._q.put(("js_deferred", body))
 
     def resize(self, x: int, y: int, w: int, h: int) -> None:
+        """把网页窗口挪到新位置。
+
+        拖动窗口时 Configure 事件比 WebView2 线程处理 SetWindowPos 快得多，
+        以前是一条条往队列里塞：人已经松手了，网页还在追几百个旧尺寸，看起来
+        就是"网页窗口跟不上、拖出残影"。这里只保留最新一帧——尺寸变化本来
+        就是"只关心最终值"的语义。
+        """
+        try:
+            with self._q.mutex:
+                kept = [it for it in self._q.queue if it[0] != "move"]
+                if len(kept) != len(self._q.queue):
+                    self._q.queue.clear()
+                    self._q.queue.extend(kept)
+        except Exception:
+            pass
         self._q.put(("move", (int(x), int(y), int(w), int(h))))
 
     def hide(self) -> None:

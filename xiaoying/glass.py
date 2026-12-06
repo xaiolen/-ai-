@@ -86,10 +86,24 @@ def _vgrad(size, top, bottom):
     return col.resize((w, h), Image.BILINEAR)
 
 
+_FADE_CACHE: dict = {}
+
+
 def _fade_mask(size, angle=135):
-    """从左上到右下逐渐变透明的遮罩：亮边/暗边靠它只留半边。"""
+    """从左上到右下逐渐变透明的遮罩：亮边/暗边靠它只留半边。
+
+    结果是纯几何量、跟配色无关，按 (尺寸, 角度) 缓存——每块玻璃要算两次，
+    以前每块板都重做一遍旋转 + 缩放，小卡片一半的时间耗在这。
+    """
+    key = (int(size[0]), int(size[1]), int(angle))
+    hit = _FADE_CACHE.get(key)
+    if hit is not None:
+        return hit
     g = Image.linear_gradient("L").rotate(angle, resample=Image.BICUBIC)
     g = g.resize(size, Image.BILINEAR)
+    if len(_FADE_CACHE) > 64:
+        _FADE_CACHE.clear()
+    _FADE_CACHE[key] = g
     return g
 
 
@@ -132,9 +146,14 @@ from collections import OrderedDict
 import os
 
 _CACHE = OrderedDict()      # PIL 材质图，超过上限按最久未用淘汰
+# 缓存上限：原来 72/120 装不下一整页大屏（卡片 + 胶囊 + chip 尺寸各不相同），
+# 一超就整页重烘，切页/重绘直接卡几百毫秒。放宽到 240/420 后整页常驻，重绘基本全命中。
 _TK_CACHE = OrderedDict()   # PhotoImage（同时持有 PIL 对象，避免 id 复用到旧图）
-_CACHE_MAX = 72
-_TK_MAX = 120
+_CACHE_MAX = 240
+_TK_MAX = 420
+
+
+_HALF_RES_AREA = 180000   # 大一点的玻璃板（≈600×300 以上）降半分辨率，小件保持 1:1
 
 
 def _cache_put(key, value):
@@ -218,6 +237,20 @@ def panel(w, h, radius=18, base="#F6F7F9", alpha=0.94, shadow=18,
     OW, OH = w + pad * 2, h + pad * 2
     rgb = _hex(base)[:3]
 
+    # 大卡片降半分辨率烘材质：主体（渐变 / 柔光 / 叠白 / 折射 / 投影）全是低频内容，
+    # 像素量砍到 1/4、放大回来肉眼无差；只有 1~3px 的亮暗边会略软一点点。
+    # 小卡片（< 500×300）维持 1:1，胶囊、chip 这类小件完全不受影响。
+    scale = 0.5 if w * h >= _HALF_RES_AREA else 1.0
+    full_w, full_h, full_radius, full_pad, full_shadow = w, h, radius, pad, shadow
+    if scale != 1.0:
+        w = max(8, int(round(w * scale)))
+        h = max(8, int(round(h * scale)))
+        radius = max(2, int(round(radius * scale)))
+        pad = max(4, int(round(pad * scale)))
+        shadow = shadow * scale
+        thick = max(1, int(round(thick * scale))) if thick else 0
+        OW, OH = w + pad * 2, h + pad * 2
+
     # 1 模糊：把底色压成上亮下暗的柔和渐变，当作"被模糊后的背景光"
     inner = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
     inner.paste(_vgrad((w, h), _lighten(rgb, 0.42) + (255,),
@@ -235,8 +268,10 @@ def panel(w, h, radius=18, base="#F6F7F9", alpha=0.94, shadow=18,
     # 整体叠白 10%（视频配方第三步）
     inner = Image.alpha_composite(inner, Image.new("RGBA", (OW, OH), (255, 255, 255, 26)))
 
-    # 圆角遮罩：4x 画、降采样 → alpha 边缘抗锯齿（只处理一张小 L 图，成本可忽略）
-    mask1 = _mask((w, h), radius, ss=4).resize((w, h), Image.BOX)
+    # 圆角遮罩：2x 画、降采样 → alpha 边缘抗锯齿。以前用 4x，1240×700 的大卡片要
+    # 先开一张 4960×2800 的 8 位遮罩（约 1400 万像素）再缩回去，单这一步就吃掉上百毫秒；
+    # 2x + BOX 降采样的边缘在屏幕上看不出区别，成本只剩四分之一。
+    mask1 = _mask((w, h), radius, ss=2).resize((w, h), Image.BOX)
     mask_full = Image.new("L", (OW, OH), 0)
     mask_full.paste(mask1, (pad, pad))
     clipped = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
@@ -277,12 +312,18 @@ def panel(w, h, radius=18, base="#F6F7F9", alpha=0.94, shadow=18,
         band = _gblur(band, thick * ES * 0.9)
         edge = Image.alpha_composite(edge, band)
 
-    edge1 = edge.resize((w, h), Image.BOX)
-    em = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
-    em.paste(edge1, (pad, pad), edge1)
-    emc = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
-    emc.paste(em, (0, 0), mask_full)
-    clipped = Image.alpha_composite(clipped, emc)
+    edge1 = edge.resize((full_w, full_h), Image.BOX) if scale != 1.0 else edge.resize((w, h), Image.BOX)
+    if scale != 1.0:
+        # 半分辨率主体的坐标里 ES=2 刚好等于全分辨率 2px，比 1:1 版本粗一倍；
+        # 按面积把不透明度压回去，视觉厚度与原版一致，边缘又保留抗锯齿。
+        edge1.putalpha(edge1.getchannel("A").point(lambda v: int(v * 0.42)))
+    if scale == 1.0:
+        # 1:1 渲染：亮暗边跟着主体一起贴到画布上
+        em = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
+        em.paste(edge1, (pad, pad), edge1)
+        emc = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
+        emc.paste(em, (0, 0), mask_full)
+        clipped = Image.alpha_composite(clipped, emc)
 
     # 5 折射：一道斜向高光带，玻璃才有"透光"的立体感
     spec = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
@@ -298,6 +339,25 @@ def panel(w, h, radius=18, base="#F6F7F9", alpha=0.94, shadow=18,
     clipped = Image.alpha_composite(clipped, sm)
 
     # 外投影：银白玻璃靠"冷灰柔影"浮起来，硬黑边会显得廉价
+    if scale != 1.0:
+        # 投影单独按原始尺寸算：_gblur 自带降采样，全尺寸也只多几毫秒；
+        # 反过来把半分辨率投影放大，卡片四周会多出一圈发灰的光晕，一眼能看出来。
+        FS_W, FS_H = full_w + full_pad * 2, full_h + full_pad * 2
+        sh = Image.new("RGBA", (FS_W, FS_H), (0, 0, 0, 0))
+        ImageDraw.Draw(sh).rounded_rectangle(
+            (full_pad + 2, full_pad + full_shadow * 0.45,
+             full_pad + full_w - 3, full_pad + full_h + full_shadow * 0.55),
+            radius=full_radius, fill=(62, 74, 90, 92))
+        sh = _gblur(sh, full_shadow * 0.62)
+        body = clipped.resize((FS_W, FS_H), Image.BILINEAR)
+        out = Image.alpha_composite(sh, body)
+        # 亮边/暗边在全分辨率上单独贴一次：主体放大后是软的，轮廓线必须保持 1:1 锐利，
+        # 否则玻璃的"厚边"会糊掉，卡片看起来就廉价了。
+        out.paste(edge1, (full_pad, full_pad), edge1)
+        pad = full_pad
+        _cache_put(key, out)
+        return out, pad
+
     sh = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
     ImageDraw.Draw(sh).rounded_rectangle(
         (pad + 2, pad + shadow * 0.45, pad + w - 3, pad + h + shadow * 0.55),

@@ -8,12 +8,17 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 from typing import Any, Dict, List, Optional
 
 NVIDIA_PATHS = (
     r"C:\Windows\System32\nvidia-smi.exe",
     r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
 )
+
+_UNSET = object()
+_SMI_CACHE: Any = _UNSET      # nvidia-smi 路径（None 也缓存，表示确实没有）
+_DETECT_CACHE: Any = None     # (时间戳, 探测结果)
 
 
 def _run(cmd: List[str]) -> str:
@@ -29,17 +34,43 @@ def _run(cmd: List[str]) -> str:
 
 
 def nvidia_smi() -> Optional[str]:
-    exe = shutil.which("nvidia-smi")
-    if exe:
-        return exe
+    """定位 nvidia-smi。结果缓存在模块级别。
+
+    以前每次都走 shutil.which：它会把 PATH 里几百个目录挨个 stat 一遍（实测
+    800+ 次系统调用、40ms），而启动流程里 perf/gpu 探测会连着调好几次，
+    光找一个 exe 就吃掉 80ms 的首屏时间。先查两个固定安装位置（各一次
+    exists），都没有才退回 which，并且结果只算一次。
+    """
+    global _SMI_CACHE
+    if _SMI_CACHE != _UNSET:
+        return _SMI_CACHE
+    exe = None
     for p in NVIDIA_PATHS:
         if os.path.exists(p):
-            return p
-    return None
+            exe = p
+            break
+    if not exe:
+        exe = shutil.which("nvidia-smi")
+    _SMI_CACHE = exe
+    return exe
 
 
-def detect() -> Dict[str, Any]:
-    """返回第一块 NVIDIA 显卡信息；没有则 available=False。"""
+def detect(force: bool = False) -> Dict[str, Any]:
+    """返回第一块 NVIDIA 显卡信息；没有则 available=False。
+
+    显卡不会在运行中换，结果缓存 30 秒即可，避免启动阶段重复拉起
+    nvidia-smi 子进程（每次 30ms 起）。
+    """
+    global _DETECT_CACHE
+    now = time.time()
+    if not force and _DETECT_CACHE and now - _DETECT_CACHE[0] < 30.0:
+        return _DETECT_CACHE[1]
+    info = _detect_now()
+    _DETECT_CACHE = (now, info)
+    return info
+
+
+def _detect_now() -> Dict[str, Any]:
     exe = nvidia_smi()
     if not exe:
         return {"available": False, "reason": "未找到 nvidia-smi", "gpus": []}

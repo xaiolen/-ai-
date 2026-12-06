@@ -179,9 +179,21 @@ class GatewayServer:
             return ""
 
     def _harden_acl(self) -> None:
-        """把 token 文件 ACL 收紧到当前用户；失败不阻断启动。"""
+        """把 token 文件 ACL 收紧到当前用户；失败不阻断启动。
+
+        每次启动都跑 whoami + icacls 两个子进程要 60ms 左右，而 ACL 收紧过
+        的文件下次不需要再收紧。这里用一个 .acl 戳记把 token 文件的 mtime
+        记下来：戳记和当前 mtime 一致就跳过，省掉启动路径上一次同步阻塞。
+        """
         if os.name != "nt":
             return
+        stamp = self.token_file.with_suffix(".acl")
+        try:
+            mtime = str(int(self.token_file.stat().st_mtime))
+            if stamp.exists() and stamp.read_text(encoding="utf-8").strip() == mtime:
+                return
+        except Exception:
+            mtime = ""
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             user = subprocess.run(["whoami"], capture_output=True, text=True,
@@ -195,6 +207,11 @@ class GatewayServer:
                 ["icacls", str(self.token_file), "/inheritance:r", "/grant:r", f"{user}:F"],
                 capture_output=True, timeout=10, check=False, creationflags=flags,
             )
+            if mtime:
+                try:
+                    stamp.write_text(mtime, encoding="utf-8")
+                except Exception:
+                    pass
         except Exception:
             pass
 
