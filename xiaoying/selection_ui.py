@@ -579,6 +579,11 @@ class Workbench(tk.Toplevel):
         self._batch_busy = False
         self._thumb_generation = 0
         self._thumb_pool = None
+        # 大表滚动状态：0.2 秒内动过滚动就不再挂图，等手停了再补可视窗口
+        self._scroll_hot_at = 0.0
+        self._scroll_kind = ""
+        self._scroll_settle_job = None
+        self._thumb_req: Dict[str, int] = {}
         self._log_see_job = None
         self._log_buf: list = []
         self._log_flush_job = None
@@ -3204,14 +3209,17 @@ class Workbench(tk.Toplevel):
             wrap, text="", bg=C["panel"], fg=C["sub"], font=_font(10), justify="center")
         ys.grid(row=0, column=1, sticky="ns")
         xs.grid(row=1, column=0, sticky="ew")
+        self._bind_scroll_idle(ys, "products")
         self.products_tree.bind("<Button-1>", self._on_products_click)
         self.products_tree.bind("<Double-1>", self._open_product_link)
         self.products_tree.bind("<Delete>", lambda _e: self._delete_products_selected())
+        self._bind_scroll_idle(self.products_tree, "products")
         self._products_rows: Dict[str, Dict[str, Any]] = {}
         self._prod_thumbs: Dict[str, Any] = {}
         self._prod_thumb_failed: Dict[str, str] = {}
         self._prod_thumb_q: "queue.Queue" = queue.Queue()
         self._prod_thumb_gen = 0
+        self._prod_thumb_req: Dict[str, int] = {}
         self._prod_cache_fp = None
         self._prod_build_gen = 0
         self._prod_drain_job = None
@@ -3289,6 +3297,7 @@ class Workbench(tk.Toplevel):
             self._products_rows = {}
             self._prod_thumbs.clear()
             self._prod_thumb_failed.clear()
+            self._prod_thumb_req = {}
             self._prod_thumb_gen = getattr(self, "_prod_thumb_gen", 0) + 1
             if self.product_all_var.get():
                 self.product_all_var.set(False)
@@ -3330,7 +3339,6 @@ class Workbench(tk.Toplevel):
         if tree is None or gen != getattr(self, "_prod_build_gen", 0):
             return
         end = min(len(rows), start + batch)
-        thumb_gen = self._prod_thumb_gen
         for r in rows[start:end]:
             pkey = str(r.get("_platform_key") or "")
             pname = selection_data.PLATFORMS.get(pkey, {}).get("name", pkey)
@@ -3369,14 +3377,9 @@ class Workbench(tk.Toplevel):
             iid = tree.insert("", "end", values=values, tags=row_tag,
                               image=getattr(self, "_thumb_placeholder", None) or "")
             self._products_rows[iid] = r
-            url = str(r.get("主图") or "").strip()
-            if url.lower().startswith("http") or (url and os.path.isfile(url)):
-                pool = getattr(self, "_thumb_pool", None)
-                if pool is not None:
-                    pool.submit(self._load_prod_thumb, url, iid, thumb_gen)
-                else:
-                    threading.Thread(target=self._load_prod_thumb,
-                                     args=(url, iid, thumb_gen), daemon=True).start()
+            # 主图不在这里排队取：整表 1200 行都取的话要连挂 30 轮、每轮整屏重绘
+            # 一次（每次 60~100ms），打开一趟表就是一路顿。灌完按可视窗口取，见
+            # _request_prod_thumbs。thumb_gen 仍在，滚动回来时按新一代校验。
         if end < len(rows):
             # 用 after(0) 而不是 after(8)：实测这块表格一帧重绘就要 130~220ms
             # （20 列 × 16 行，Tk 每格文字约 0.37ms），after(8) 会强制"每批都刷一屏"，
@@ -3387,6 +3390,8 @@ class Workbench(tk.Toplevel):
             return
         self._prod_drain_job = None
         self.product_count_var.set(f"共 {len(rows)} 个商品")
+        # 灌完先给看得见的这一屏取图，别一次性把上千行都排进下载队列
+        self._request_prod_thumbs()
         # 商品库一刷完，光标就落到表格上：看图、抓图都是这一块的事
         if rows:
             self._cursor_fan_widgets(("products_tree",), purpose="刷新商品库")
@@ -3431,6 +3436,13 @@ class Workbench(tk.Toplevel):
             pass
 
     def _pump_prod_thumbs(self) -> None:
+        # 滚动中先不挂图：挂一次就是整屏重绘 60~100ms，会跟用户的滚动抢帧
+        if self._scroll_busy():
+            try:
+                self._prod_thumb_job = self.after(90, self._pump_prod_thumbs)
+            except Exception:
+                self._prod_thumb_job = None
+            return
         did = 0
         q = getattr(self, "_prod_thumb_q", None)
         if q is not None:
@@ -4649,8 +4661,10 @@ class Workbench(tk.Toplevel):
         self.tree.grid(row=0, column=0, sticky="nsew")
         yscroll.grid(row=0, column=1, sticky="ns")
         xscroll.grid(row=1, column=0, sticky="ew")
+        self._bind_scroll_idle(yscroll, "results")
         self.tree.bind("<Double-1>", self._open_row)
         self.tree.bind("<Button-3>", self._on_tree_menu)
+        self._bind_scroll_idle(self.tree, "results")
         self.empty_label = tk.Label(
             table, text="还没有数据", bg=C["panel"], fg=C["sub"],
             font=_font(10), justify="center")
@@ -5997,6 +6011,7 @@ class Workbench(tk.Toplevel):
         self.last_updated = 0
         self._row_data.clear()
         self._thumb_generation = getattr(self, "_thumb_generation", 0) + 1
+        self._thumb_req = {}
         self._sort_state = {"col": "", "desc": True}
         try:
             if getattr(self, "search_var", None) is not None:
@@ -6168,15 +6183,10 @@ class Workbench(tk.Toplevel):
             row_tag = f"{advice_tag}-even"
         iid = self.tree.insert("", "end", values=values, tags=(row_tag,))
         self._row_data[iid] = row
-        url = str(row.get("主图") or "").strip()
-        if url.lower().startswith("http") or (url and os.path.isfile(url)):
-            gen = getattr(self, "_thumb_generation", 0)
-            if getattr(self, "_thumb_pool", None) is not None:
-                self._thumb_pool.submit(self._load_thumb, url, iid, gen)
-            else:
-                threading.Thread(target=self._load_thumb, args=(url, iid, gen), daemon=True).start()
-        elif getattr(self, "_thumb_placeholder", None) is not None:
-            # 没采到主图也要占住这一格，免得整列空白以为是加载失败
+        # 主图不在灌行时排队：整表几百上千行全取要连挂几十轮、每轮整屏重绘一次，
+        # 正是滚动卡顿的来源。有主图的行交给 _request_tree_thumbs 只取可视窗口；
+        # 没采到主图的先占一格，免得整列空白以为是加载失败。
+        if not str(row.get("主图") or "").strip() and getattr(self, "_thumb_placeholder", None) is not None:
             try:
                 self.tree.item(iid, image=self._thumb_placeholder)
             except Exception:
@@ -6205,10 +6215,17 @@ class Workbench(tk.Toplevel):
         """主线程把队列里的缩略图挂到行上；单帧限量，避免几百行同时建图卡界面。
 
         每帧挂 40 张而不是 12 张：给表格挂一张图不额外花钱，贵的是这之后
-        整块表格重绘一屏（20 列 × 16 行约 130~220ms）。所以"每帧 12 张"等于
+        整块表格重绘一屏（9 列 × 13 行约 60~100ms）。所以"每帧 12 张"等于
         用 25 帧才挂完 300 张、白付 25 次重绘；提到 40 张只要 8 帧，实测总
         耗时从 3078ms 降到 990ms，单帧峰值反而没变。
         """
+        # 滚动中先不挂图：挂一次就是整屏重绘 60~100ms，会跟用户的滚动抢帧
+        if self._scroll_busy():
+            try:
+                self._thumb_job = self.after(90, self._pump_thumbs)
+            except Exception:
+                self._thumb_job = None
+            return
         q = getattr(self, "_thumb_q", None)
         did = 0
         if q is not None:
@@ -6248,6 +6265,132 @@ class Workbench(tk.Toplevel):
         except Exception:
             self._thumb_job = None
 
+    # ------------------------------------------------------------ 大表：滚动暂停 + 可视窗口取图
+    def _bind_scroll_idle(self, tree, kind: str) -> None:
+        """滚轮一动就记个时间戳，手停下来再补缩略图；不拦事件，默认滚动行为不变。
+
+        Tk 表格一次重绘 60~100ms（9 列 × 13 行、行高 52），滚动期间再往里挂图
+        就是跟用户抢帧：一次挂图 = 一次整屏重绘，滚动手感直接掉一档。
+        """
+        def touch(_e=None):
+            self._scroll_hot_at = time.monotonic()
+            self._scroll_kind = kind
+            if getattr(self, "_scroll_settle_job", None) is None:
+                try:
+                    self._scroll_settle_job = self.after(240, self._scroll_settled)
+                except Exception:
+                    self._scroll_settle_job = None
+
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>",
+                    "<ButtonPress-1>", "<B1-Motion>",
+                    "<Up>", "<Down>", "<Prior>", "<Next>", "<Home>", "<End>"):
+            try:
+                tree.bind(seq, touch, add="+")
+            except Exception:
+                pass
+
+    def _scroll_busy(self) -> bool:
+        """近 0.2 秒内动过滚动/拖动，就算"正在滚"。"""
+        return (time.monotonic() - getattr(self, "_scroll_hot_at", 0.0)) < 0.20
+
+    def _scroll_settled(self) -> None:
+        """手停了：给当前这一屏补图，再收掉自己的定时器。"""
+        self._scroll_settle_job = None
+        if self._scroll_busy():
+            try:
+                self._scroll_settle_job = self.after(120, self._scroll_settled)
+            except Exception:
+                self._scroll_settle_job = None
+            return
+        if getattr(self, "_scroll_kind", "") == "products":
+            self._request_prod_thumbs()
+        else:
+            self._request_tree_thumbs()
+
+    def _tree_window_iids(self, tree, pad: int = 6) -> List[str]:
+        """当前可视窗口内的行 id（上下各留 pad 行），只给看得见的行取图。"""
+        try:
+            kids = tree.get_children()
+        except Exception:
+            return []
+        n = len(kids)
+        if not n:
+            return []
+        try:
+            first, last = tree.yview()
+        except Exception:
+            first, last = 0.0, 1.0
+        if last - first >= 0.999:      # 行数比一屏还少，整表都看得见
+            return list(kids)
+        start = max(0, int(first * n) - pad)
+        end = min(n, int(round(last * n)) + pad + 1)
+        return list(kids[start:end])
+
+    def _request_prod_thumbs(self) -> None:
+        """商品库：只把可视窗口里还没取过的行排进下载队列。"""
+        tree = getattr(self, "products_tree", None)
+        if tree is None:
+            return
+        gen = getattr(self, "_prod_thumb_gen", 0)
+        seen = getattr(self, "_prod_thumb_req", None)
+        if seen is None:
+            seen = self._prod_thumb_req = {}
+        budget = 60
+        for iid in self._tree_window_iids(tree):
+            if budget <= 0:
+                break
+            if iid in seen or iid in getattr(self, "_prod_thumbs", {}):
+                continue
+            row = getattr(self, "_products_rows", {}).get(iid) or {}
+            url = str(row.get("主图") or "").strip()
+            if not (url.lower().startswith("http") or (url and os.path.isfile(url))):
+                continue
+            seen[iid] = 1
+            budget -= 1
+            pool = getattr(self, "_thumb_pool", None)
+            if pool is not None:
+                pool.submit(self._load_prod_thumb, url, iid, gen)
+            else:
+                threading.Thread(target=self._load_prod_thumb,
+                                 args=(url, iid, gen), daemon=True).start()
+        if len(seen) > 4000:           # 长边滚动别把这张表撑爆
+            self._prod_thumb_req = {}
+        if budget < 60 and getattr(self, "_prod_thumb_job", None) is not None:
+            # 有活干了，把空闲退避的心跳拉回快档
+            self._prod_thumb_idle = 0
+
+    def _request_tree_thumbs(self) -> None:
+        """结果表：只把可视窗口里还没取过的行排进下载队列。"""
+        tree = getattr(self, "tree", None)
+        if tree is None:
+            return
+        gen = getattr(self, "_thumb_generation", 0)
+        seen = getattr(self, "_thumb_req", None)
+        if seen is None:
+            seen = self._thumb_req = {}
+        budget = 60
+        for iid in self._tree_window_iids(tree):
+            if budget <= 0:
+                break
+            if iid in seen or iid in getattr(self, "_thumbs", {}):
+                continue
+            row = getattr(self, "_row_data", {}).get(iid) or {}
+            url = str(row.get("主图") or "").strip()
+            if not (url.lower().startswith("http") or (url and os.path.isfile(url))):
+                continue
+            seen[iid] = 1
+            budget -= 1
+            pool = getattr(self, "_thumb_pool", None)
+            if pool is not None:
+                pool.submit(self._load_thumb, url, iid, gen)
+            else:
+                threading.Thread(target=self._load_thumb,
+                                 args=(url, iid, gen), daemon=True).start()
+        if len(seen) > 4000:
+            self._thumb_req = {}
+        if budget < 60:
+            self._thumb_idle = 0
+
     def _add_tree(self, row: Dict[str, Any]) -> None:
         self._all_rows.append(row)
         if self._matches(row):
@@ -6260,6 +6403,8 @@ class Workbench(tk.Toplevel):
                 except Exception:
                     pass
                 self._tree_last_see = now
+                # 跑选品时新行是一条条往下堆的，see() 一滚就得给新的一屏补图
+                self._request_tree_thumbs()
         # 结果计数不必每一行都重算，10 条或 0.25 秒更新一次
         now = time.monotonic()
         if len(self._all_rows) % 10 == 0 or now - self._tree_last_status > 0.25:
@@ -6293,6 +6438,7 @@ class Workbench(tk.Toplevel):
             if children:
                 self.tree.delete(*children)
             self._thumbs.clear()
+            self._thumb_req = {}
             self._row_data.clear()
             pending = [row for row in self._rows_for_display() if self._matches(row)]
             self._drain_tree_rows(pending, 0)
@@ -6322,6 +6468,8 @@ class Workbench(tk.Toplevel):
         self._tree_drain_job = None
         self._update_sort_arrows()
         self._update_empty()
+        # 灌完先给看得见的一屏取图，剩下的滚到哪补到哪
+        self._request_tree_thumbs()
 
     def _on_tree_click(self, event) -> None:
         try:
