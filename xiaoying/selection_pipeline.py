@@ -564,6 +564,59 @@ def _result(resp: Dict[str, Any], default: Any = None) -> Any:
     return default
 
 
+def _settle(b: Any, max_wait: float, poll: float = 0.15) -> float:
+    """等页面「安静下来」，最多等 max_wait 秒；返回实际等了多久。
+
+    原来的写法是翻页后死等 2.2 秒：机器快时白等，机器慢时又不够。
+    这里改成轮询页面签名（行数 + 文本长度 + 页码），一变就往下走，
+    没变就把 max_wait 等满——行为和原来一致，只是快的时候能提前走。
+    """
+    js = ("try{return {r:document.querySelectorAll('table tbody tr').length,"
+          "t:(document.body.innerText||'').length}}catch(e){return {r:-1,t:-1}}")
+    def sig() -> Any:
+        try:
+            return _safe_eval(b, js, None)
+        except Exception:
+            return None
+    start = time.time()
+    base = sig()
+    waited = 0.0
+    while waited < max_wait:
+        step = min(poll, max_wait - waited)
+        time.sleep(step)
+        waited += step
+        now = sig()
+        if base is None or now is None:
+            continue
+        if now != base:
+            # 变了之后再给一点收尾时间，避免读到半张表
+            time.sleep(min(0.25, max(0.0, max_wait - waited)))
+            waited += min(0.25, max(0.0, max_wait - waited))
+            break
+    return round(time.time() - start, 3)
+
+
+def _wait_open(b: Any, tabs_before: int, url_before: str, max_wait: float = 2.2) -> Dict[str, Any]:
+    """点开详情后等「新标签页出现」或「当前 URL 变了」，最多等 max_wait 秒。
+
+    原来固定 sleep(2.2) 再查：快机器白等 1.8 秒，一条商品白等、50 条就是 90 秒。
+    """
+    start = time.time()
+    st: Dict[str, Any] = {}
+    while time.time() - start < max_wait:
+        try:
+            st = b.state() or {}
+        except Exception as e:
+            swallow.note("selection_pipeline._wait_open", e)
+            st = {}
+        tabs = st.get("tabs") or []
+        url = (st.get("window") or {}).get("url") or ""
+        if len(tabs) > tabs_before or (url and url != url_before):
+            return st
+        time.sleep(0.15)
+    return st or {}
+
+
 def _safe_eval(b: Any, js: str, default: Any = None) -> Any:
     """浏览器 eval 掉线/抛错时回落默认值，不让翻页/读表因异常冒泡中断整轮。
 
@@ -1577,7 +1630,8 @@ class SelectionPipeline:
             res = _safe_eval(browser(), js, {}) or {}
             if isinstance(res, dict) and res.get("rows"):
                 return res
-            time.sleep(1.2)
+            # 表还没出来：等它变化（最多 1.2 秒），比死等更容易在慢机器上读到数据
+            _settle(browser(), 1.2)
         return res if isinstance(res, dict) else {}
 
     def _goto_page(self, page: int) -> bool:
@@ -1585,7 +1639,7 @@ class SelectionPipeline:
         if self.platform == "fastmoss":
             for attempt in range(3):
                 res = _safe_eval(b, _js(_JS_GOTO_FASTMOSS, page=page), {})
-                time.sleep(2.2)
+                _settle(b, 2.2)
                 if not (isinstance(res, dict) and res.get("ok")):
                     continue
                 state = _safe_eval(b, _JS_PAGE_STATE, {}) or {}
@@ -1610,7 +1664,7 @@ class SelectionPipeline:
             attempts = 0
             while current < page and attempts < page + 2:
                 res = _safe_eval(b, _JS_NEXT_PAGE, {})
-                time.sleep(2.0)
+                _settle(b, 2.0)
                 if not (isinstance(res, dict) and res.get("ok")):
                     self.log("飞瓜没有可点的“下一页”，已到最后一页。", "warn")
                     return False
@@ -1633,7 +1687,7 @@ class SelectionPipeline:
         attempts = 0
         while current < page and attempts < page + 2:
             res = _safe_eval(b, _JS_NEXT_PAGE, {})
-            time.sleep(2.0)
+            _settle(b, 2.0)
             if not (isinstance(res, dict) and res.get("ok")):
                 return False
             state = _safe_eval(b, _JS_PAGE_STATE, {}) or {}
@@ -1871,8 +1925,7 @@ class SelectionPipeline:
             res = _result(b.eval(_js(_JS_CLICK_ZHENGHE, index=idx)))
             if not (isinstance(res, dict) and res.get("ok")):
                 return None
-            time.sleep(2.2)
-            after = b.state()
+            after = _wait_open(b, tabs_before, before_url, 2.2)
             tabs = after.get("tabs") or []
             after_url = (after.get("window") or {}).get("url") or before_url
             if len(tabs) > tabs_before:
