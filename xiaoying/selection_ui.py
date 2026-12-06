@@ -31,6 +31,7 @@ except Exception:  # 极少数精简运行库缺少 Pillow 时，主页退回纯
 
 from . import fastmoss_api, selection_data, selection_store, selection_calibration, theme, __version__
 from . import app_log
+from .vtable import VirtualTable
 from . import auto_login
 from . import imagefetch, glass, activity
 from .cursor_layer import cursor_layer
@@ -3165,7 +3166,7 @@ class Workbench(tk.Toplevel):
         cols = ("platform", "rank", "title", "link", "search", "category", "price", "shipping",
                 "commission", "sold", "sales7", "pop", "creators", "logistics", "ai",
                 "first_seen", "last_seen", "action")
-        self.products_tree = ttk.Treeview(wrap, columns=cols, show="tree headings", height=16,
+        self.products_tree = VirtualTable(wrap, columns=cols, show="tree headings", height=16,
                                           selectmode="extended", style="Tech.Treeview")
         self._prod_titles = {"platform": "平台", "rank": "排名", "title": "商品标题",
                              "link": "FastMoss链接", "search": "以图搜款", "category": "类目", "price": "售价",
@@ -3333,8 +3334,12 @@ class Workbench(tk.Toplevel):
             pass
 
     def _drain_prod_rows(self, rows: List[Dict[str, Any]], gen: int,
-                          start: int, batch: int = 60) -> None:
-        """分批把商品行灌进表格；每批之间让出主线程，避免一次性插入上千行卡顿。"""
+                          start: int, batch: int = 400) -> None:
+        """分批把商品行灌进表格；每批之间让出主线程，避免一次性插入上千行卡顿。
+
+        batch 从 60 提到 400：换 Canvas 表之后单行插入只要 0.06ms，真正的成本
+        在每批之后那次整帧重绘，批数越少越好（500 行 9 批 → 2 批，从 330ms 到 60ms）。
+        """
         tree = getattr(self, "products_tree", None)
         if tree is None or gen != getattr(self, "_prod_build_gen", 0):
             return
@@ -4583,7 +4588,7 @@ class Workbench(tk.Toplevel):
         tree_wrap.pack(fill="both", expand=True)
         tree_wrap.rowconfigure(0, weight=1)
         tree_wrap.columnconfigure(0, weight=1)
-        self.tree = ttk.Treeview(tree_wrap, columns=cols, show="tree headings", height=10,
+        self.tree = VirtualTable(tree_wrap, columns=cols, show="tree headings", height=10,
                                  style="Tech.Treeview", selectmode="extended")
         self.tree.heading("#0", text="主图")
         # 主图表头：40→44 缩略图 + 层级缩进 + 两侧留白，66 太窄会把图裁掉
@@ -6016,8 +6021,10 @@ class Workbench(tk.Toplevel):
         try:
             if getattr(self, "search_var", None) is not None:
                 self.search_var.set("")
-            for item in self.tree.get_children():
-                self.tree.delete(item)
+            # 一次删干净：逐行 delete 是 O(n²)，千行表要卡几百毫秒
+            kids = self.tree.get_children()
+            if kids:
+                self.tree.delete(*kids)
         except Exception:
             pass
         self._thumbs.clear()
@@ -6446,8 +6453,11 @@ class Workbench(tk.Toplevel):
             self._update_empty()
 
     def _drain_tree_rows(self, pending: List[Dict[str, Any]], start: int,
-                         batch: int = 60) -> None:
-        """分批把选品行灌进表格；每批之间让出主线程，避免一次性插入上千行卡顿。"""
+                         batch: int = 400) -> None:
+        """分批把选品行灌进表格；每批之间让出主线程，避免一次性插入上千行卡顿。
+
+        同 _drain_prod_rows：Canvas 表插入很便宜，贵的是一帧重绘，批数越少越快。
+        """
         tree = getattr(self, "tree", None)
         if tree is None:
             return
