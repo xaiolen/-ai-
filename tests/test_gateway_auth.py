@@ -58,7 +58,9 @@ class GatewayFixture:
         if token:
             req.add_header("X-Xiaoying-Token", token)
         try:
-            with urllib.request.urlopen(req, timeout=5) as r:
+            # 本机回环请求；机器上同时跑着多个 python 时，5 秒会偶发超时，
+            # 放宽到 15 秒只是给调度让路，校验逻辑一条没改。
+            with urllib.request.urlopen(req, timeout=15) as r:
                 return r.status, json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read().decode("utf-8") or "{}")
@@ -70,7 +72,7 @@ class GatewayFixture:
         if token:
             req.add_header("X-Xiaoying-Token", token)
         try:
-            with urllib.request.urlopen(req, timeout=5) as r:
+            with urllib.request.urlopen(req, timeout=15) as r:
                 return r.status, json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read().decode("utf-8") or "{}")

@@ -20,15 +20,35 @@ if str(ROOT) not in sys.path:
 from xiaoying import selection_store  # noqa: E402
 
 
+def _looks_like_id(text):
+    """商品ID 常常是一长串纯数字（如 1729123456789012345），不能当价格。"""
+    body = str(text or "").replace(",", "").strip()
+    return body.isdigit() and len(body) >= 7
+
+
 def _pick_args(argv):
-    """把位置参数里的「一个 ID + 一个数字」认出来，不要求顺序。"""
-    key, price = "", None
+    """把位置参数里的「一个 ID + 一个数字」认出来，不要求顺序。
+
+    商品ID 和价格都可能是纯数字，所以不能「见到数字就当价格」：
+    两个都像数字时，整数且位数多的那个当 ID，另一个当价格。
+    """
+    items = []
     for text in argv:
         if text.startswith("-"):
             continue
         try:
-            value = float(text.replace(",", ""))
+            items.append((text, float(text.replace(",", ""))))
         except ValueError:
+            items.append((text, None))
+    if len(items) >= 2 and all(value is not None for _text, value in items):
+        ids = [text for text, value in items if value is not None and _looks_like_id(text)]
+        if len(ids) == 1:
+            key = ids[0]
+            rest = [value for text, value in items if text != key]
+            return key, (rest[0] if rest else None)
+    key, price = "", None
+    for text, value in items:
+        if value is None:
             if not key:
                 key = text
             continue
