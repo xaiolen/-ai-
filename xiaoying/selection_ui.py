@@ -7032,13 +7032,11 @@ class Workbench(tk.Toplevel):
         def work() -> None:
             try:
                 import io
-                import urllib.request as _ur
                 from PIL import Image
                 if path.lower().startswith("http"):
-                    req = _ur.Request(path, headers={"User-Agent": "Mozilla/5.0",
-                                                     "Referer": "https://www.fastmoss.com/"})
-                    with _ur.urlopen(req, timeout=15) as resp:
-                        data = resp.read(8 * 1024 * 1024)
+                    data = imagefetch.fetch_bytes(path, timeout=6, max_bytes=8 * 1024 * 1024)
+                    if not data:
+                        raise RuntimeError("主图下载失败或不是有效图片")
                     im = Image.open(io.BytesIO(data)).convert("RGB")
                 else:
                     im = Image.open(path).convert("RGB")
