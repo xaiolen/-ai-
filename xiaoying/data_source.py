@@ -343,6 +343,42 @@ def require_valid_rows(rows: Iterable[Dict[str, Any]], key: str = "") -> Tuple[L
     return kept, dropped
 
 
+def strict_gate() -> bool:
+    """是否把「缺出处」从标注升级为拦截。默认关，配置里显式打开才生效。
+
+    默认关的理由：真拦住会让一整批数据都进不来，你反而看不到到底缺在哪。
+    先跑一段时间看缺口比例，再决定要不要开。
+    """
+    try:
+        from .config import load_config
+        cfg = load_config() or {}
+        node = cfg.get("data_source") or {}
+        if isinstance(node, dict):
+            value = node.get("strict_gate")
+            if isinstance(value, bool):
+                return value
+            return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return False
+    return False
+
+
+def should_block(row: Dict[str, Any]) -> Tuple[bool, str]:
+    """严格模式下要不要真的丢掉这条。只丢「连是什么商品都认不出」的行。
+
+    有标题没 ID 也不丢：标题+店铺还能定位，只是标一句出处缺。
+    """
+    gap = provenance_gap(row)
+    if not gap:
+        return False, ""
+    if not isinstance(row, dict):
+        return True, "不是一条数据（类型错误），无法定位商品"
+    has_title = bool(str(row.get("标题") or "").strip())
+    if "商品ID" in gap and not has_title:
+        return True, "无商品ID且无标题，无法定位商品"
+    return False, ""
+
+
 def table() -> List[Dict[str, Any]]:
     """给报告/界面用的一张表：每个平台能不能跑、缺什么。"""
     out = []

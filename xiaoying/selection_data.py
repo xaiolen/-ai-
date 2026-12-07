@@ -16,7 +16,7 @@ from urllib.parse import urljoin
 from typing import Any, Dict, Iterable, List, Optional
 
 from .config import ROOT
-from . import markets, selection_calibration
+from . import markets, selection_calibration, potential
 
 # 高频数值/文本正则预编译：选品行逐条解析时避免每行重复 re.compile。
 _RE_NUM = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
@@ -1405,6 +1405,19 @@ def ai_judge(row: Dict[str, Any]) -> Dict[str, Any]:
     basis = ("按可得字段计分：销量35 / 佣金20 / 价格10 / 渠道12 / 达人8 / 竞争5；"
              "缺失项记0，不估算。数据完整度 {}%；规则分 {}；{}".format(
                  completeness, rule_score, calib.get("note") or "未校准（规则分）"))
+    # 五维拆解：让"这分为什么高"能指出具体是哪三条数字，缺哪维也写明。
+    try:
+        breakdown = potential.explain(row)
+        basis += "；五维：" + potential.brief(row)
+        if advice != "先补详情" and breakdown["理由"]:
+            reason = breakdown["理由文本"]
+            extra = [r for r in breakdown["风险"] if r not in risks and r not in hard_risks]
+            if extra:
+                reason += "；风险：" + extra[0]
+    except Exception as exc:
+        # 拆解失败不能影响主判断：保留原分数与原理由，只记一条日志。
+        from . import app_log
+        app_log.warn("selection-data", "五维拆解失败：%s %s" % (type(exc).__name__, exc))
 
     unit_commission = round(price_lo * commission / 100.0, 2) if price_lo and commission else ""
     commission_pool = round(gmv7 * commission / 100.0, 2) if gmv7 and commission else ""

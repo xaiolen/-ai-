@@ -1080,6 +1080,15 @@ class SelectionStore:
         gap = data_source.provenance_gap({**new, "平台": new.get("平台") or self.platform,
                                           "采集时间": now})
         if gap:
+            blocked = False
+            why = ""
+            if data_source.strict_gate():
+                blocked, why = data_source.should_block(new)
+            if blocked:
+                app_log.warn("selection-store", "严格模式拦下无出处行：%s" % why)
+                return {"平台": new.get("平台") or self.platform, "商品ID": "",
+                        "标题": new.get("标题") or "", "采集时间": now,
+                        "数据校验": why, "更新状态": "跳过"}
             new["数据校验"] = data_source.stamp_provenance(new, gap)
             app_log.warn("selection-store", "写入缺出处的行：%s（榜单=%s）"
                          % ("/".join(gap), new.get("榜单") or "-"))
