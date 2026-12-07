@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
+from . import endpoints
 from .config import ROOT
 
 
@@ -58,7 +59,7 @@ def _bat(tags: List[str]) -> str:
         'set "ROOT=%~dp0..\\..\\.."',
         'set "OLLAMA=%ROOT%\\runtime\\ollama\\ollama.exe"',
         'set "OLLAMA_MODELS=%ROOT%\\runtime\\ollama_models"',
-        'set "OLLAMA_HOST=127.0.0.1:11434"',
+        f'set "OLLAMA_HOST={endpoints.ollama_netloc()}"',
         'if not exist "%OLLAMA%" (',
         "  echo 找不到内置 Ollama：%OLLAMA%",
         "  pause",

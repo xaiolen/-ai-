@@ -19,8 +19,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-DEFAULT_HOST = "127.0.0.1:11434"
-DEFAULT_BASE = f"http://{DEFAULT_HOST}/v1"
+from . import endpoints
+
+DEFAULT_HOST = endpoints.ollama_netloc()
+DEFAULT_BASE = endpoints.ollama_v1()
 
 PRESETS: Dict[str, Dict[str, Any]] = {
     "B8": {
@@ -91,8 +93,9 @@ def default_models_dir() -> str:
     return str(Path.home() / ".xiaoying" / "models")
 
 
-def health(host: str = DEFAULT_HOST, timeout: float = 2.0) -> Dict[str, Any]:
+def health(host: str = None, timeout: float = 2.0) -> Dict[str, Any]:
     """GET /api/tags，判断 Ollama 是否在跑，并返回已有模型名。"""
+    host = host or endpoints.ollama_netloc()
     url = f"http://{host}/api/tags"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
@@ -103,7 +106,8 @@ def health(host: str = DEFAULT_HOST, timeout: float = 2.0) -> Dict[str, Any]:
         return {"ok": False, "url": url, "models": [], "error": str(e)}
 
 
-def wait_health(host: str = DEFAULT_HOST, timeout: float = 45.0) -> Dict[str, Any]:
+def wait_health(host: str = None, timeout: float = 45.0) -> Dict[str, Any]:
+    host = host or endpoints.ollama_netloc()
     end = time.time() + max(1.0, timeout)
     last: Dict[str, Any] = {}
     while time.time() < end:
@@ -116,7 +120,7 @@ def wait_health(host: str = DEFAULT_HOST, timeout: float = 45.0) -> Dict[str, An
 
 def _env(models_dir: str) -> Dict[str, str]:
     env = dict(os.environ)
-    env["OLLAMA_HOST"] = DEFAULT_HOST
+    env["OLLAMA_HOST"] = endpoints.ollama_netloc()
     env["OLLAMA_MODELS"] = str(models_dir)
     env["OLLAMA_KEEP_ALIVE"] = "30m"
     return env
@@ -125,7 +129,7 @@ def _env(models_dir: str) -> Dict[str, str]:
 def start_server(root: str | os.PathLike, models_dir: Optional[str] = None,
                  log_path: Optional[str] = None) -> Dict[str, Any]:
     """启动 `ollama serve`（已运行则直接复用），返回健康状态。"""
-    host = DEFAULT_HOST
+    host = endpoints.ollama_netloc()
     st = health(host)
     if st.get("ok"):
         return {"ok": True, "started": False, "health": st}
@@ -150,7 +154,7 @@ def start_server(root: str | os.PathLike, models_dir: Optional[str] = None,
             "health": st, "log": log_path}
 
 
-def list_models(host: str = DEFAULT_HOST) -> List[str]:
+def list_models(host: str = None) -> List[str]:
     return list(health(host).get("models") or [])
 
 
@@ -174,7 +178,7 @@ def pull(model: str, timeout: int = 2400, log=None,
         return {"ok": False, "error": str(e)}
 
 
-def ensure_model(model: str, host: str = DEFAULT_HOST, pull_if_missing: bool = True,
+def ensure_model(model: str, host: str = None, pull_if_missing: bool = True,
                  log=None, models_dir: Optional[str] = None) -> Dict[str, Any]:
     names = list_models(host)
     base = model.split(":")[0]

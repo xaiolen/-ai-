@@ -1,4 +1,4 @@
-﻿"""影刀标准指令库窗口：346 条指令的检索、参数查看、执行接入。"""
+"""影刀标准指令库窗口：346 条指令的检索、参数查看、执行接入。"""
 from __future__ import annotations
 
 import tkinter as tk

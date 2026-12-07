@@ -126,13 +126,31 @@ def save(url: str, path, timeout: int = 10,
     data = fetch_bytes(url, timeout=timeout, referer=referer, max_bytes=max_bytes)
     if not data:
         return False
+    target = Path(path)
+    tmp = None
     try:
-        target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        # 先写临时文件再改名：并发预取或进程中途被杀时，不会留下半张图被当成完整图读。
+        import os
+        import tempfile
+        fd, tmp = tempfile.mkstemp(prefix=target.name + ".", suffix=".part",
+                                   dir=str(target.parent))
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, target)
+        tmp = None
         return True
     except Exception:
         return False
+    finally:
+        if tmp:
+            try:
+                import os
+                os.unlink(tmp)
+            except Exception:
+                pass
 
 
 def open_image(url: str, timeout: int = 10,

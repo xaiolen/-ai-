@@ -2466,17 +2466,18 @@ def _proxy_server_arg(proxy: str) -> str:
     return f"--proxy-server={host}:{port}"
 
 
-def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
-    global FORM, ENV, CONTENT, TABFLOW, ADDRESS, RELOAD_BTN, CUSTOM_UA, PULL_BTN
-    STATE["storage"] = storage
-    CUSTOM_UA = str(ua or "")
-
+def _init_app_visuals() -> None:
+    """开窗前的 WinForms 视觉样式初始化（全局只能调一次）。"""
     Application.EnableVisualStyles()
     try:
         Application.SetCompatibleTextRenderingDefault(False)
     except Exception:
         pass
 
+
+def _create_webview_env(proxy: str, storage: str):
+    """建 WebView2 环境：GPU 光栅参数 + 固定运行时结构校验 + 失败回落系统运行时。"""
+    global ENV
     opts = CoreWebView2EnvironmentOptions()
     # 稳定优先：跟随显示器垂直同步；不做无上限解锁，避免撕裂和高负载
     extra = _proxy_server_arg(proxy)
@@ -2523,7 +2524,12 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
         _await_task(env_task, 45.0)
     ENV = env_task.Result
     STATE["webview2_runtime"] = _rt or "system"
+    return ENV
 
+
+def _create_main_form():
+    """主窗口：尺寸/居中/底色，外加深色标题栏与图标。"""
+    global FORM
     form = Form()
     FORM = form
     form.Text = "小莹 · 内置浏览器"
@@ -2547,7 +2553,11 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
             form.Icon = Icon(str(icon_path))
     except Exception:
         pass
+    return form
 
+
+def _build_shell():
+    """三行栅格容器：38 标签栏 / 52 工具栏 / 剩余内容区。"""
     root = TableLayoutPanel()
     root.Dock = DockStyle.Fill
     root.ColumnCount = 1
@@ -2558,13 +2568,16 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
     root.RowStyles.Add(RowStyle(SizeType.Absolute, 38))
     root.RowStyles.Add(RowStyle(SizeType.Absolute, 52))
     root.RowStyles.Add(RowStyle(SizeType.Percent, 100))
+    return root
 
-    # 标签栏
+
+def _build_tab_strip():
+    """标签栏：萤 logo、新建按钮、可滚动标签流，宽度变化时重排。"""
+    global TAB_STRIP, TAB_PLUS, TABFLOW
     strip = Panel()
     strip.Dock = DockStyle.Fill
     strip.Margin = Padding(0)
     strip.BackColor = Color.FromArgb(247, 248, 250)
-    global TAB_STRIP
     TAB_STRIP = strip
 
     logo = Label()
@@ -2595,7 +2608,6 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
     plus.Bounds = _rect(44, 4, 32, 30)
     plus.Click += lambda s, e: _create_tab(HOME_URL, True)
     strip.Controls.Add(plus)
-    global TAB_PLUS
     TAB_PLUS = plus
 
     flow = FlowLayoutPanel()
@@ -2615,8 +2627,12 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
         _layout_tabs()
     strip.Resize += layout_strip
     layout_strip()
+    return strip
 
-    # 工具栏
+
+def _build_toolbar():
+    """工具栏：导航键、地址栏、FastMoss 面板、抓数据、清缓存、设置菜单，按宽度分级收起。"""
+    global ADDRESS, RELOAD_BTN, PULL_BTN
     bar = Panel()
     bar.Dock = DockStyle.Fill
     bar.Margin = Padding(0)
@@ -2646,6 +2662,7 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
     go = navbtn("→")
     go.Font = Font("Microsoft YaHei UI", 12, FontStyle.Bold)
     go.Click += lambda s, e: _navigate_active(ADDRESS.Text.strip())
+
     api_b = Button()
     api_b.Text = "FastMoss API"
     api_b.Font = Font("Microsoft YaHei UI", 9)
@@ -2741,6 +2758,7 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
     address.ForeColor = Color.FromArgb(18, 23, 28)
     address.Dock = DockStyle.Fill
     address.GotFocus += lambda s, e: address.SelectAll()
+
     def addr_key(s, e):
         if e.KeyCode == __import__("System.Windows.Forms", fromlist=["Keys"]).Keys.Enter:
             _navigate_active(address.Text.strip())
@@ -2792,14 +2810,34 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
     layout_bar()
     RELOAD_BTN = reload_b
     PULL_BTN = pull_b
+    return bar
 
-    # 内容区
+
+def _build_content():
+    """内容区：标签的 WebView2 容器面板。"""
+    global CONTENT
     content = Panel()
     content.Dock = DockStyle.Fill
     content.Margin = Padding(0)
     content.Padding = Padding(0)
     content.BackColor = Color.FromArgb(230, 233, 237)
     CONTENT = content
+    return content
+
+
+def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
+    """界面装配总编排：环境 → 窗口 → 标签栏 → 工具栏 → 内容区 → 首标签 → 消息循环。"""
+    global FORM, ENV, CONTENT, TABFLOW, ADDRESS, RELOAD_BTN, CUSTOM_UA, PULL_BTN
+    STATE["storage"] = storage
+    CUSTOM_UA = str(ua or "")
+
+    _init_app_visuals()
+    ENV = _create_webview_env(proxy, storage)
+    form = _create_main_form()
+    root = _build_shell()
+    strip = _build_tab_strip()
+    bar = _build_toolbar()
+    content = _build_content()
 
     root.Controls.Add(strip, 0, 0)
     root.Controls.Add(bar, 0, 1)
@@ -2818,6 +2856,8 @@ def _build_ui(start_url: str, storage: str, proxy: str = "", ua: str = ""):
     _log("浏览器就绪（原生多标签）")
     threading.Thread(target=_command_loop, daemon=True).start()
     Application.Run(form)
+
+
 
 
 def _ui_main(start_url: str, storage: str, proxy: str = "", ua: str = ""):

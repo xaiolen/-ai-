@@ -346,11 +346,13 @@
     "note": "64M MiniMind 动作小脑；明确意图由确定性规则先判定，模糊动作才交给小脑；enabled=true 时作为视觉模型失败后的兜底。"
   },
   "gateway": {
+    "_note": "allow_desktop_actions 打开后，任何持有 token 的本机程序都能让电脑点鼠标；allow_browser_eval 打开后可在本机浏览器执行任意脚本。两个默认都关，用完记得改回。",
     "enabled": true,
     "host": "127.0.0.1",
     "port": 8766,
     "auto_start": true,
     "allow_desktop_actions": false,
+    "allow_browser_eval": false,
     "token_file": "runtime/gateway_token.txt",
     "max_body_mb": 12
   },
@@ -358,6 +360,11 @@
     "host": "127.0.0.1",
     "port": 8765,
     "auto_worker": false
+  },
+  "endpoints": {
+    "ollama_host": "127.0.0.1",
+    "ollama_port": 11434,
+    "a_model_port": 8081
   },
   "browser": {
     "proxy": "",
@@ -437,33 +444,16 @@
     "auto": true,
     "locked": false,
     "last_profile": "B8",
-    "last_reason": "ollama-3b",
+    "last_reason": "cpu-ollama-3b",
     "hardware": {
-      "cpu": 12,
-      "ram_gb": 31.8,
+      "cpu": 8,
+      "ram_gb": 15.9,
       "gpu": {
-        "available": true,
-        "exe": "C:\\WINDOWS\\system32\\nvidia-smi.EXE",
-        "gpus": [
-          {
-            "index": 0,
-            "name": "NVIDIA GeForce RTX 5060",
-            "memory_mb": 8151,
-            "memory_gb": 8.0,
-            "driver": "610.88",
-            "compute_cap": "12.0"
-          }
-        ],
-        "primary": {
-          "index": 0,
-          "name": "NVIDIA GeForce RTX 5060",
-          "memory_mb": 8151,
-          "memory_gb": 8.0,
-          "driver": "610.88",
-          "compute_cap": "12.0"
-        }
+        "available": false,
+        "reason": "未找到 nvidia-smi",
+        "gpus": []
       },
-      "low_spec": false
+      "low_spec": true
     }
   },
   "cache": {

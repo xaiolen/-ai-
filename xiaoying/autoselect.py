@@ -20,10 +20,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import gpu, perf
+from . import endpoints, gpu, perf
 from .config import ROOT
 
-A_VISION_URL = "http://127.0.0.1:8081/v1"
+A_VISION_URL = endpoints.a_model_v1()
 
 
 def _port_up(base_url: str, timeout: float = 1.5) -> bool:

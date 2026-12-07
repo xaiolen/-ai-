@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import config as cfg_mod
+from . import endpoints
 from . import __version__
 from .config import ROOT, apply_active_profile, load_config, save_config
 
@@ -266,7 +267,7 @@ class SelfCheck:
     def check_ollama(self) -> None:
         from .ollama_manager import OllamaManager
         self.om = OllamaManager(self.cfg, self.log)
-        tags = _json("http://127.0.0.1:11434/api/tags", timeout=2)
+        tags = _json(f"{endpoints.ollama_base()}/api/tags", timeout=2)
         if tags.get("models") is not None:
             self._add("ollama", "Ollama 服务", True, "11434 已就绪")
             return
@@ -328,7 +329,7 @@ class SelfCheck:
         if not base.startswith("http://127.0.0.1") and not base.startswith("http://localhost"):
             self._add("model", "AI 模型", None, "云端/局域网端点，跳过本地模型检查")
             return
-        tags = _json("http://127.0.0.1:11434/api/tags", timeout=2)
+        tags = _json(f"{endpoints.ollama_base()}/api/tags", timeout=2)
         names = [str(m.get("name") or "") for m in (tags.get("models") or []) if isinstance(m, dict)]
         if model and any(n == model or n.split(":")[0] == model.split(":")[0] for n in names):
             self._add("model", "AI 模型", True, f"{model} 已就绪（{len(names)} 个本地模型）")
@@ -365,7 +366,7 @@ class SelfCheck:
             self._add("endpoint", "模型端点", True, base)
             return
         # 只在自动修复时，把非 11434 的本地端点拉回 B8
-        if self.auto_fix and "11434" not in base:
+        if self.auto_fix and str(endpoints.ollama_port()) not in base:
             try:
                 self.cfg["active_profile"] = "B8"
                 apply_active_profile(self.cfg, "B8")
@@ -376,8 +377,8 @@ class SelfCheck:
                     except Exception as e:
                         self.log(f"[自检] 运行时切档回调失败：{e}", "warn")
                 self.cfg = load_config()
-                self._fixed(f"端点 {base} 不可达，已切回 Ollama 11434")
-                self._add("endpoint", "模型端点", True, "已切回 http://127.0.0.1:11434/v1")
+                self._fixed(f"端点 {base} 不可达，已切回 Ollama {endpoints.ollama_netloc()}")
+                self._add("endpoint", "模型端点", True, f"已切回 {endpoints.ollama_v1()}")
                 return
             except Exception as e:
                 self._add("endpoint", "模型端点", False, f"{base} 不可达；切换失败：{e}", "手动检查端口")

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -65,6 +66,8 @@ from .opencore import OpenCore
 from .ops import CATEGORIES, OP_MAP, OPS, Aborted, Ctx
 from .pet import PetCanvas
 from .run_state import RunStore
+from .smooth_scroll import SmoothScroller
+from . import smooth_scroll
 
 try:
     import doctor as _doctor  # 独立体检/崩溃兜底；只依赖标准库
@@ -867,11 +870,27 @@ class App(tk.Tk):
         self.after(200, self._start_startup_checks)
         # 运行资源（models/ollama/webview2…）改到界面起来之后**后台**补齐：
         # 首装/重装不再卡在下载窗里等半小时，缺的那部分能力只是稍后可用。
+        from . import app_log
         try:
             from . import asset_boot
             asset_boot.start(self, delay_ms=1200)
         except Exception as exc:
             app_log.warn("资源后台补齐启动", exc)
+        # 卡顿采样器：平时零开销地盯事件循环，Ctrl+Alt+F 就地把 3 秒手感记成 JSON
+        try:
+            from . import jank_probe
+            self.jank = jank_probe.JankProbe(self, app_log.log_dir(), context=self._jank_context)
+        except Exception as exc:
+            self.jank = None
+            app_log.warn("卡顿采样器启动", exc)
+        # 全局滚动忙闲钩子：任何页面开始滚，背景星场/极光都让路。
+        # 以前只有主工作台那条链路传了 on_busy，设置页/利润页/选品页滚动时星场照画，
+        # 滚动重绘和星场重绘抢同一帧，手感就是"一卡一卡"。
+        try:
+            from . import smooth_scroll
+            smooth_scroll.add_busy_hook(self._on_any_scroll)
+        except Exception as exc:
+            app_log.warn("滚动忙闲钩子注册", exc)
 
     def _start_ocr_probe(self) -> None:
         if self._ocr_probe_started:
@@ -1115,7 +1134,8 @@ class App(tk.Tk):
 
         # 流动极光分隔线：流程自动化页也有“活着”的宇宙光
         try:
-            AuroraStrip(self, height=10, bg=C["bg"]).pack(fill="x")
+            self.aurora = AuroraStrip(self, height=10, bg=C["bg"])
+            self.aurora.pack(fill="x")
         except Exception:
             pass
         tk.Frame(self, bg=C["line"], height=1).pack(fill="x")
@@ -1175,6 +1195,8 @@ class App(tk.Tk):
         self.cmd_canvas = tk.Canvas(self.cmd_wrap, bg=C["panel"], highlightthickness=0)
         sb = ttk.Scrollbar(self.cmd_wrap, orient="vertical", command=self.cmd_canvas.yview)
         self.cmd_canvas.configure(yscrollcommand=sb.set)
+        smooth_scroll.bind_scrollbar(self.cmd_canvas, sb,
+                                     on_busy=self._ambient_pause, on_idle=self._ambient_resume)
         self.cmd_canvas.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.cmd_frame = tk.Frame(self.cmd_canvas, bg=C["panel"])
@@ -1450,6 +1472,8 @@ class App(tk.Tk):
         self.canvas = tk.Canvas(wrap, bg=C["bg"], highlightthickness=0)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=sb.set)
+        smooth_scroll.bind_scrollbar(self.canvas, sb,
+                                     on_busy=self._ambient_pause, on_idle=self._ambient_resume)
         self.canvas.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.steps_frame = tk.Frame(self.canvas, bg=C["bg"])
@@ -1486,12 +1510,47 @@ class App(tk.Tk):
         # 一格滚轮滚动 4 个单位（原来是 3，用户反馈偏迟钝）
         return -n * 4 if d > 0 else n * 4
 
+    def _ambient_flows(self):
+        """当前在跑的背景动画层（顶栏星云 / 主画布星场）。"""
+        out = []
+        for name in ("top_flow", "center_flow", "aurora"):
+            flow = getattr(self, name, None)
+            if flow is not None and hasattr(flow, "pause"):
+                out.append(flow)
+        return out
+
+    def _ambient_pause(self):
+        for flow in self._ambient_flows():
+            flow.pause()
+
+    def _ambient_resume(self):
+        for flow in self._ambient_flows():
+            flow.resume()
+
+    def _on_any_scroll(self, busy):
+        """任意页面滚动的忙闲通知（smooth_scroll 全局钩子）。"""
+        if busy:
+            self._ambient_pause()
+        else:
+            self._ambient_resume()
+
+    def _smoother(self):
+        """滚动缓动器：全窗口共用一个实例，字幕/日志/列表不会各排一条节拍。"""
+        sm = getattr(self, "_smooth", None)
+        if sm is None:
+            sm = smooth_scroll.scroller_for(self, on_busy=self._ambient_pause,
+                                            on_idle=self._ambient_resume)
+            self._smooth = sm
+        return sm
+
     def _wheel_text(self, text, event, linux_dir=0):
-        """只读 Text（state=disabled）也响应滚轮。"""
+        """只读 Text（state=disabled）也响应滚轮，同样走单帧节流。"""
         delta = getattr(event, "delta", 0) or 0
         if linux_dir:
             delta = linux_dir * 120
         units = self._wheel_units(delta) or -1
+        if self._smoother().scroll(text, units):
+            return "break"
         try:
             text.yview_scroll(units, "units")
         except Exception:
@@ -1503,6 +1562,8 @@ class App(tk.Tk):
         if linux_dir:
             delta = linux_dir * 120
         units = self._wheel_units(delta) or -1
+        if self._smoother().scroll(canvas, units):
+            return "break"
         try:
             canvas.yview_scroll(units, "units")
         except Exception:
@@ -1546,6 +1607,8 @@ class App(tk.Tk):
                     sr = ""
                 # 只在明确设了滚动范围的画布上滚，避免把装饰/动画画布滚出视口变白屏
                 if sr:
+                    if self._smoother().scroll(cur, units):
+                        return
                     try:
                         cur.yview_scroll(units, "units")
                     except Exception:
@@ -1908,6 +1971,8 @@ class App(tk.Tk):
                                 padx=10, pady=6, wrap="word", insertbackground=C["text"])
         lsb = ttk.Scrollbar(logf, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=lsb.set, state="disabled")
+        smooth_scroll.bind_scrollbar(self.log_text, lsb,
+                                     on_busy=self._ambient_pause, on_idle=self._ambient_resume)
         self.log_text.pack(side="left", fill="both", expand=True)
         lsb.pack(side="right", fill="y")
         for tag, color in (("info", C["log_fg"]), ("ok", C["ok"]), ("warn", C["warn"]),
@@ -4133,13 +4198,32 @@ class App(tk.Tk):
     def _scroll_log(self):
         self._log_see_job = None
         try:
-            self.log_text.see("end")
-            # 长时间跑流水线时保留最近 1200 行，避免 Text 越来越重
-            lines = int(self.log_text.index("end-1c").split(".")[0])
-            if lines > 1400:
-                self.log_text.delete("1.0", "201.0")
+            # 只有"人本来就贴在底部"才自动跟随。以前无条件 see("end")，一边看日志一边
+            # 往上滚会被每 40ms 拽回底部——手上的感觉就是"滑不动、卡卡的"。
+            at_bottom = self.log_text.yview()[1] >= 0.999
+            if at_bottom:
+                self.log_text.see("end")
+                # 长时间跑流水线时保留最近 1200 行，避免 Text 越来越重；
+                # 只在底部裁剪，否则会把正在看的位置抽走
+                lines = int(self.log_text.index("end-1c").split(".")[0])
+                if lines > 1400:
+                    self.log_text.delete("1.0", "201.0")
         except Exception:
             pass
+
+    def _jank_context(self):
+        """卡顿报告里写清"当时在哪"：页面名 + 日志行数 + 窗口尺寸。"""
+        bits = []
+        for name in ("_page", "current_page", "_tab", "active_tab"):
+            val = getattr(self, name, None)
+            if isinstance(val, str) and val:
+                bits.append("%s=%s" % (name.strip("_"), val))
+        with contextlib.suppress(tk.TclError):
+            bits.append("窗口 %dx%d" % (self.winfo_width(), self.winfo_height()))
+        with contextlib.suppress(tk.TclError):
+            if getattr(self, "log_text", None) is not None:
+                bits.append("日志 %s 行" % self.log_text.index("end-1c").split(".")[0])
+        return " · ".join(bits)
 
     def set_status_right(self, text):
         try:
@@ -4621,6 +4705,20 @@ def main():
             app.destroy()
         except Exception:
             pass
+    def _audit_buttons() -> None:
+        """启动后体检一遍按钮：没人接线的接上兜底，点了至少有一声反馈 + 一条日志。"""
+        try:
+            from . import button_audit
+
+            dead = button_audit.wire(app, on_hit=lambda _t: app.bell())
+            boot(button_audit.summary(dead))
+        except Exception as exc:
+            boot("button audit failed: " + repr(exc))
+
+    try:
+        app.after(2200, _audit_buttons)
+    except Exception as exc:
+        boot("button audit schedule failed: " + repr(exc))
     boot("mainloop enter")
     app.mainloop()
 

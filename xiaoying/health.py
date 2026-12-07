@@ -9,6 +9,7 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List
 
+from . import endpoints
 from .config import ROOT
 
 
@@ -30,8 +31,8 @@ def _ollama() -> Dict[str, object]:
     if not exe.exists():
         return {"ok": False, "detail": "缺少 runtime/ollama/ollama.exe；AI 不可用，请重装完整安装包"}
     try:
-        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2) as r:
-            return {"ok": True, "detail": "Ollama 已响应 127.0.0.1:11434"}
+        with urllib.request.urlopen(f"{endpoints.ollama_base()}/api/tags", timeout=2) as r:
+            return {"ok": True, "detail": f"Ollama 已响应 {endpoints.ollama_netloc()}"}
     except Exception:
         return {"ok": True, "detail": "Ollama 运行时已内置，正在后台启动（首次启动约 10–30 秒）"}
 

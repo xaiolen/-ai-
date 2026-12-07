@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
@@ -24,6 +25,8 @@ from . import imagefetch
 from . import swallow
 from .browser import browser
 from .config import ROOT
+from .logsetup import get_logger
+from .retry import backoff_delay
 from .selection_adaptive import get_rules
 from .selection_brain import SelectionBrain
 from .selection_data import (
@@ -32,6 +35,14 @@ from .selection_data import (
     list_row, normalize_profit_cfg, normalize_row, num, parse_ad_text,
     parse_detail_text, pct, validate_row,
 )
+
+# 流水线日志同时进文件：界面级别 → logging 级别
+_LOG_LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "ok": logging.INFO,
+               "warn": logging.WARNING, "error": logging.ERROR}
+
+
+def _logger() -> logging.Logger:
+    return get_logger("selection")
 
 FASTMOSS_BASE = "https://www.fastmoss.com"
 ZHENGHE_BASE = "https://zhenghedata.com"
@@ -683,10 +694,12 @@ class SelectionPipeline:
                                     and bool(str(self.cfg.get("price_min") or "").strip()))
         except Exception as e:
             swallow.note("selection:shop_profile", e)
-        self.start_rank = max(1, int(self.cfg.get("start_rank") or 1))
-        self.end_rank = min(500, max(self.start_rank, int(self.cfg.get("end_rank") or self.start_rank)))
-        self.start_page = max(0, int(self.cfg.get("start_page") or 0))
-        self.end_page = max(0, int(self.cfg.get("end_page") or 0))
+        # 参数先校验再进流水线：起止名次/页码填成 "3页"、"" 、负数时，
+        # 以前是一路跑到下游才炸（报错还看不懂）。这里当场给中文原因。
+        self.start_rank = self._int_cfg("start_rank", 1, 1, 500)
+        self.end_rank = self._int_cfg("end_rank", self.start_rank, self.start_rank, 500)
+        self.start_page = self._int_cfg("start_page", 0, 0, 999)
+        self.end_page = self._int_cfg("end_page", 0, 0, 999)
         if self.start_page and self.end_page and self.end_page < self.start_page:
             self.end_page = self.start_page
         if self.page_mode:
@@ -704,9 +717,29 @@ class SelectionPipeline:
         self.filter_fallback = False
         self.run_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
         self.store: Optional[selection_store.SelectionStore] = None
+        self._pending_commits = 0      # 攒批提交计数（每 50 行落一次盘）
+        self._last_progress_ts = 0.0   # 进度事件节流时间戳
+        # 阶段耗时埋点：跑完打一行，下次优化就不用再猜时间花在哪一步。
+        self.stage_time = {"page": 0.0, "table": 0.0, "prefetch": 0.0,
+                           "detail": 0.0, "row": 0.0, "gap": 0.0}
+        self.dup_skipped = 0           # 本轮内重复商品跳过的条数
+        self.failed_rows = 0           # 单条采集/写库失败跳过的条数
+        # 决策留痕：本轮每条「为什么跳过 / 为什么回落」，跑完一次性写进库，可事后按 run 查。
+        self.decisions: List[Dict[str, Any]] = []
+        self.incomplete = ""           # 非空表示本轮没采完（翻页失败/中止），内容是原因
         self.store_error = False
         self.new_count = 0
         self.update_count = 0
+        # ---- 本轮新增的可控开关（都从配置读，界面不加控件）----
+        # dry_run：全流程照跑（解析/判定/利润都算），只是不写库，用来先看效果再落数据。
+        self.dry_run = self._bool_cfg("dry_run")
+        # max_seconds：总时长闸门，0=不限。到点就停，并标记本轮未采完。
+        self.max_seconds = self._int_cfg("max_seconds", 0, 0, 24 * 3600)
+        # detail_wait：详情页最长等多久（原写死 30 秒，卡住就卡满）。
+        self.detail_wait = self._int_cfg("detail_wait", 20, 5, 90)
+        self.resume_skip = 0           # 断点续采时跳过的已完成名次数
+        self.resume_run_id = ""
+        self._t_start = time.perf_counter()
         # 视觉兜底惰性句柄：DOM/文本失效时才构造，正常路径不加载模型/OCR。
         self._llm: Any = None
         self._ocr: Any = None
@@ -740,6 +773,31 @@ class SelectionPipeline:
         m = re.search(r"(\d+(?:\.\d+)?)", str(text))
         return float(m.group(1)) if m else 0.0
 
+    def _int_cfg(self, key: str, default: int, lo: int, hi: int) -> int:
+        """读一个整数配置并当场校验范围；填错给中文原因，不放它到下游炸。"""
+        raw = self.cfg.get(key)
+        if raw is None or str(raw).strip() == "":
+            return int(default)
+        try:
+            val = int(str(raw).strip())
+        except (TypeError, ValueError):
+            m = re.search(r"-?\d+", str(raw))
+            if not m:
+                raise ValueError(f"「{key}」应填整数，当前是「{raw}」；请在选品页改正后再跑。") from None
+            val = int(m.group(0))
+        if val < lo or val > hi:
+            raise ValueError(f"「{key}」应在 {lo}~{hi} 之间，当前是 {val}；请在选品页改正后再跑。")
+        return val
+
+    def _bool_cfg(self, key: str) -> bool:
+        """读布尔开关：接受 true/1/yes/on，也接受字符串（界面传过来常是字符串）。"""
+        raw = self.cfg.get(key)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, (int, float)):
+            return bool(raw)
+        return str(raw or "").strip().lower() in ("1", "true", "yes", "on", "是", "开")
+
     def _resolve_min_commission(self) -> float:
         raw = ""
         for k in ("min_commission", "commission_floor", "min_profit_margin", "profit_margin"):
@@ -767,10 +825,29 @@ class SelectionPipeline:
         if isinstance(extra, dict):
             base.update(extra)
         try:
-            return normalize_profit_cfg(base)
+            out = normalize_profit_cfg(base)
         except Exception as e:
             swallow.note("_resolve_profit_cfg:701", e)
-            return base
+            out = dict(base)
+        # 当日联网口径：汇率（1 本币 = ? CNY）与平台费率按天刷新；
+        # normalize 会瘦身配置，这里把模式开关补回去，再交给 rates 合并。
+        for k in ("rate_source", "fee_feed_url", "auto_rates", "auto_tax"):
+            if k in base:
+                out[k] = base.get(k)
+        if not bool(out.get("auto_rates", True)):
+            return out
+        try:
+            from . import rates as _rates
+            feed = str(base.get("fee_feed_url") or "").strip()
+            merged, meta = _rates.apply_to_profit_cfg(
+                out, platform=self.platform, country=self.country, feed_url=feed)
+            desc = _rates.describe(meta)
+            if desc:
+                self.log("成本口径已按联网数据刷新 → " + desc)
+            return merged
+        except Exception as e:
+            swallow.note("_resolve_profit_cfg:rates", e)
+            return out
 
     def _resolve_min_margin(self) -> float:
         """估算净利率下限，统一返回小数（0.18=18%）；0/未设表示不按净利率过滤。"""
@@ -811,6 +888,13 @@ class SelectionPipeline:
     # ---------- 事件 ----------
     def log(self, text: str, level: str = "info") -> None:
         self.emit({"type": "log", "text": str(text), "level": level, "time": time.strftime("%H:%M:%S")})
+        # 同时落盘：以前日志只在界面里，事后根本复盘不了「是哪一页错了」。
+        # 界面照旧即时显示，这里只是多一份可查的记录（写失败不影响采集）。
+        try:
+            _logger().log(_LOG_LEVELS.get(str(level), logging.INFO),
+                          "[%s/%s] %s", self.platform, self.run_id, text)
+        except Exception as e:
+            swallow.note("selection_pipeline:896", e, level=swallow.RETRY)
 
     def friendly_error(self, exc: Any) -> str:
         text = str(exc or "")
@@ -828,10 +912,141 @@ class SelectionPipeline:
         return f"流水线中止：{text}" if text else "流水线中止：未知原因"
 
     def progress(self, done: int, total: int, text: str = "") -> None:
+        self._last_progress_ts = time.time()
         self.emit({"type": "progress", "done": done, "total": total, "text": text})
+
+    def _progress_due(self) -> bool:
+        """进度事件节流：最多 8 次/秒，避免每行一次事件把界面刷爆。
+
+        行数据（type=row）不参与节流，表格仍然逐条冒出来，只是进度条不再抢帧。
+        """
+        now = time.time()
+        if now - getattr(self, "_last_progress_ts", 0.0) < 0.12:
+            return False
+        self._last_progress_ts = now
+        return True
 
     def stopped(self) -> bool:
         return self.stop_event.is_set()
+
+    def _wait_page(self, page: int, max_wait: float = 2.2, poll: float = 0.12) -> int:
+        """等页码真的变成 page，返回读到的当前页码（0 表示读不到）。
+
+        原来是翻页后无条件 _settle 2.0~2.2 秒：页码其实 300ms 就变了，剩下 1.8 秒纯白等。
+        这里直接轮询页码，一到就返回；读不到页码则等满 max_wait 交给调用方报错。
+        """
+        start = time.time()
+        last = 0
+        while time.time() - start < max_wait:
+            try:
+                state = _safe_eval(browser(), _JS_PAGE_STATE, {}) or {}
+                last = int(state.get("page") or 0) if isinstance(state, dict) else 0
+            except Exception:
+                last = 0
+            if last == page:
+                return last
+            time.sleep(poll)
+        return last
+
+    def _note_decision(self, stage: str, reason: str, rank: Any = 0, title: str = "",
+                       product_key: str = "", detail: Optional[Dict[str, Any]] = None) -> None:
+        """记一条决策（跳过/回落原因）。先攒内存，跑完一次性写库。
+
+        界面日志只留一行、翻过去就没了；这里进库后可以按 run_id 查
+        「第 37 名为什么被跳过」，也能统计「哪个阶段跳过最多」。
+        """
+        try:
+            self.decisions.append({
+                "rank": int(num(rank) or 0), "title": str(title or ""),
+                "product_key": str(product_key or ""), "stage": str(stage or ""),
+                "reason": str(reason or ""), "detail": detail or {},
+            })
+        except Exception as e:
+            swallow.note("selection_pipeline:964", e, level=swallow.RETRY)
+
+    def _flush_decisions(self) -> None:
+        """把本轮决策一次性落库（失败只提示一次，不影响采到的数据）。"""
+        items = getattr(self, "decisions", None) or []
+        if not items:
+            return
+        try:
+            n = selection_store.record_decisions_bulk(self.run_id, self.platform, items)
+            if n:
+                self.log(f"决策留痕：本轮 {n} 条跳过/回落原因已写入选品库（可按本次运行查询）。", "info")
+        except Exception as e:
+            swallow.note("_flush_decisions", e)
+        finally:
+            self.decisions = []
+
+    def _audit_rows(self) -> None:
+        """采完自检：多少行缺主图 / 缺佣金 / 7 天销量为 0 / 缺链接。
+
+        以前「抓取失败」和「确实没数据」在界面上长得一样，现在跑完直接告诉你
+        缺的是哪几类字段、缺多少行，要不要先登录再重跑一目了然。
+        """
+        rows = self.rows or []
+        total = len(rows)
+        if not total:
+            return
+        miss_img = miss_com = zero_sales = miss_link = miss_shop = 0
+        for r in rows:
+            if not str(r.get("主图") or "").strip():
+                miss_img += 1
+            if num(r.get("佣金比例")) <= 0:
+                miss_com += 1
+            if num(r.get("近7天销量")) <= 0:
+                zero_sales += 1
+            if not str(r.get("商品链接") or "").strip():
+                miss_link += 1
+            if not str(r.get("店铺") or "").strip():
+                miss_shop += 1
+        bad = miss_img + miss_com + zero_sales + miss_link + miss_shop
+        level = "ok" if bad == 0 else ("warn" if bad < total * 0.5 else "error")
+        self.log(
+            f"数据自检（共 {total} 行）：缺主图 {miss_img}、缺佣金 {miss_com}、"
+            f"7天销量为 0/缺 {zero_sales}、缺链接 {miss_link}、缺店铺 {miss_shop}。"
+            + ("字段齐全。" if bad == 0 else "缺得多的先确认是否未登录或平台改版，再决定要不要重跑。"),
+            level)
+
+    def _log_eta(self, total: int) -> None:
+        """每页跑完报一次「均摊 + 剩余还要多久」。
+
+        用本轮已经跑出来的实测耗时推算，不用「经验值 8 秒」糊一个数字；
+        样本不足 3 条就先不报，免得第一页偏慢把人吓着。
+        """
+        done = self.processed
+        if done < 3:
+            return
+        elapsed = sum(self.stage_time.values())
+        per = elapsed / done
+        remain = max(0, int(total) - done)
+        if remain <= 0:
+            return
+        self.log(f"进度预估：已跑 {done} 条，本轮均摊 {per:.1f}s/条；"
+                 f"剩余约 {remain} 条 → 预计还需约 {remain * per / 60:.0f} 分钟（按本轮实测推算）。",
+                 "info")
+
+    def _log_run_summary(self) -> None:
+        """跑完给一行「时间花在哪 + 采到什么/跳了多少」，事后可复盘不用猜。"""
+        st = self.stage_time
+        total = sum(st.values())
+        if total <= 0:
+            return
+        self.log(
+            "耗时拆解（秒）：详情 {detail:.1f} / 判定写库 {row:.1f} / 翻页 {page:.1f} / "
+            "读表 {table:.1f} / 预取图 {prefetch:.1f} / 间隔等待 {gap:.1f} · 合计 {total:.1f}".format(
+                detail=st["detail"], row=st["row"], page=st["page"], table=st["table"],
+                prefetch=st["prefetch"], gap=st["gap"], total=total), "info")
+        rows_n = len(self.rows)
+        per = (total / rows_n) if rows_n else 0.0
+        self.log(
+            f"本次产出 {rows_n} 条（库内新增 {self.new_count}、更新 {self.update_count}，"
+            f"单条均摊 {per:.1f}s）；跳过：净利率不达标 {self.rejected_by_threshold}、"
+            f"店铺适配不符 {self.rejected_by_shop}、本轮重复 {self.dup_skipped}；失败 {self.failed_rows} 条。",
+            "ok")
+        if getattr(self, "incomplete", ""):
+            self.log(f"注意：本轮未采完（{self.incomplete}），"
+                     f"覆盖到第 {self.produced or len(self.rows)} 名，后面名次需要重跑补齐。", "warn")
 
     @property
     def page_mode(self) -> bool:
@@ -847,6 +1062,34 @@ class SelectionPipeline:
     def _wait_if_paused(self) -> None:
         while self.pause_event.is_set() and not self.stop_event.is_set():
             time.sleep(0.2)
+
+    def _attach_resume(self) -> None:
+        """断点续采：同一口径上次没跑完就接着跑，不重复采已经拿到的那几名。
+
+        只读不改：进度由界面写（record_run_progress），这里只负责把
+        「上次跑到第几」翻译成「这次从第几名开始」。
+        """
+        try:
+            last = selection_store.last_unfinished_run(
+                self.platform, self.country, self.rank_type, self.category)
+        except Exception as e:
+            swallow.note("selection:_attach_resume", e)
+            return
+        if not last:
+            self.log("续采：没有找到未完成的同口径运行，本次从头采。", "info")
+            return
+        done = int(last.get("done") or 0)
+        if done <= 0:
+            return
+        self.resume_skip = done
+        self.resume_run_id = str(last.get("run_id") or "")
+        resumed_at = self.start_rank + done
+        if resumed_at > self.end_rank:
+            self.log(f"续采：上次已采到 {done} 条，起点 {self.start_rank} + {done} 已超过终点 "
+                     f"{self.end_rank}，本次没有新名次可采。", "warn")
+        else:
+            self.log(f"续采：接上次 {self.resume_run_id}（{last.get('status')}，已采 {done} 条，"
+                     f"开始于 {last.get('started_at')}），本次从第 {resumed_at} 名继续。", "ok")
 
     def _log_pref_sources(self) -> None:
         """本次未显式指定、由长期记忆偏好兜底的参数，启动时标注出来。"""
@@ -885,6 +1128,13 @@ class SelectionPipeline:
             swallow.note("run:804", e)
         self.log(f"流水线启动：{self.meta.get('name')} / {self.rank_type} / {self.country} / {self.category}")
         self._log_pref_sources()
+        if self.dry_run:
+            self.log("空跑模式（dry_run）：解析、判定、利润照常算，但一条都不写库；"
+                     "确认效果没问题再关掉空跑重跑。", "warn")
+        if self.max_seconds:
+            self.log(f"总时长闸门：跑满 {self.max_seconds} 秒自动停止（已采的保留）。", "info")
+        if self._bool_cfg("resume"):
+            self._attach_resume()
         if self.page_mode:
             self.log(f"按页跑：第 {self.start_page or 1}–{self.end_page or self.start_page or 1} 页；"
                      "按页面实际行数换算名次，不先翻前面的页。")
@@ -908,6 +1158,7 @@ class SelectionPipeline:
             self.emit({"type": "error", "text": friendly})
         finally:
             self.close_store()
+            self._flush_decisions()
             self._discard_temp_shot()
             # 跑完结算：哪些异常被忽略了，直接影响数据完整性，必须在日志里点名
             try:
@@ -920,8 +1171,16 @@ class SelectionPipeline:
                         self.log(f"异常账本已写入 {path}", "info")
                     self.emit({"type": "swallowed", "count": len(swallow.items()),
                                "items": swallow.items()[:20]})
+                # 分级告警：可重试的记一笔就够，"需人工/致命"必须顶到界面上去，
+                # 否则还是"屏幕上一个字都不显示"。
+                alerts = swallow.alert_lines()
+                if alerts:
+                    self.log("本轮有需要人工确认的问题：" + "；".join(alerts[:5]), "error")
+                    self.emit({"type": "error", "level": "manual",
+                               "text": "；".join(alerts[:5]),
+                               "replay": swallow.replay_hint(swallow.items()[0]["where"])})
             except Exception as e:
-                swallow.note("run:843", e)
+                swallow.note("run.finally", e, level=swallow.MANUAL)
             self.emit({"type": "done", "rows": self.rows, "count": len(self.rows),
                        "new": self.new_count, "updated": self.update_count})
 
@@ -1213,7 +1472,8 @@ class SelectionPipeline:
         b = browser()
         url = self._page_url()
         self.log(f"打开榜单：{url}")
-        st = b.open(url, wait=30)
+        # 详情页/榜单页最长等待从 30 秒改成可配（默认 20）：卡住时不再干等满。
+        st = b.open(url, wait=self.detail_wait)
         win = (st or {}).get("window") or {}
         if not (st or {}).get("ok"):
             raise RuntimeError("内置浏览器打不开榜单页")
@@ -1258,6 +1518,13 @@ class SelectionPipeline:
         self.log(f"榜单每页 {self.page_size} 行，开始按名次逐条进入详情。")
         total = self._total_hint()
         self.progress(0, total, "开始采集")
+        # 间隔与总量在循环外算一次：原来每行都重新解析配置、重算 total，
+        # 行数上千时是纯浪费（也解释了进度条为什么会跳）。
+        try:
+            interval = float(self.cfg.get("interval") or 0.9)
+        except (TypeError, ValueError):
+            interval = 0.9
+        interval = min(10.0, max(0.2, interval))
 
         # 按页模式直接打开用户填的页；按名次模式按起点换算页码。
         start_page = self.start_page or ((self.start_rank - 1) // self.page_size + 1)
@@ -1265,11 +1532,18 @@ class SelectionPipeline:
         page = start_page
         # 用页码而不是“已采条数”控制循环：起点 500 时只读第 50 页，不会继续翻空页。
         while page <= max_page and not self.stopped():
+            t_page = time.perf_counter()
             if page > 1:
                 if not self._goto_page(page):
-                    self.log(f"翻到第 {page} 页失败，停止。", "error")
+                    self.stage_time["page"] += time.perf_counter() - t_page
+                    self.incomplete = f"第 {page} 页翻页失败"
+                    self.log(f"翻到第 {page} 页失败，停止。已采的 {len(self.rows)} 条已保留，"
+                             "但本轮覆盖名次不完整（会写进本次运行记录）。", "error")
                     break
+            self.stage_time["page"] += time.perf_counter() - t_page
+            t_tab = time.perf_counter()
             table = self._read_table()
+            self.stage_time["table"] += time.perf_counter() - t_tab
             rows = table.get("rows") or []
             heads = table.get("heads") or []
             if not rows:
@@ -1277,32 +1551,62 @@ class SelectionPipeline:
                 break
             self._audit_table(heads, rows)
             base_rank = (page - 1) * self.page_size
+            # 先把本页商品图并发拉到本地：原来每条 curl 串行，100 张图是纯排队，
+            # 现在 4 路并行，详情阶段取图基本命中本地缓存。
+            t_pre = time.perf_counter()
+            self._prefetch_images(rows, base_rank)
+            self.stage_time["prefetch"] += time.perf_counter() - t_pre
             for idx, item in enumerate(rows):
                 if self.stopped():
+                    break
+                # 总时长闸门：到了上限就收工，把已采的留着并标记未采完，而不是硬跑到底。
+                if self.max_seconds and (time.perf_counter() - self._t_start) >= self.max_seconds:
+                    self.incomplete = f"已达总时长上限 {self.max_seconds} 秒"
+                    self.log(f"已跑满 {self.max_seconds} 秒，按设定停止；"
+                             f"已采的 {len(self.rows)} 条保留，本轮覆盖名次不完整。", "warn")
                     break
                 rank = base_rank + idx + 1
                 if rank < self.start_rank:
                     continue
                 if rank > self.end_rank:
                     break
+                # 断点续采：上次跑到第 N 名，这次直接从 N+1 开始，不重复跑已采部分。
+                if self.resume_skip and rank < self.start_rank + self.resume_skip:
+                    continue
                 self._wait_if_paused()
+                row_start = time.perf_counter()
                 try:
+                    t1 = time.perf_counter()
                     detail = self._capture_one(idx, item, heads, rank)
+                    self.stage_time["detail"] += time.perf_counter() - t1
+                    t1 = time.perf_counter()
                     self._add_row(detail)
+                    self.stage_time["row"] += time.perf_counter() - t1
                 except Exception as exc:
                     # 单条解析/归一化/写库异常不能中断整页采集；记 warn 跳过该条继续下一条。
+                    self.failed_rows += 1
+                    self._note_decision("失败", f"{type(exc).__name__}: {exc}", rank,
+                                        str(item.get("title") or ""))
                     self.log(f"第 {rank} 名采集失败，已跳过该条：{exc}", "warn")
                 self.processed += 1
-                self.emit({"type": "progress", "done": self.processed,
-                           "total": self._total_hint(),
-                           "text": f"第 {rank} 名"})
-                # 间隔钳制在 0.2~10 秒：避免配置负数/非法值导致空转或长时间挂起。
-                try:
-                    interval = float(self.cfg.get("interval") or 0.9)
-                except (TypeError, ValueError):
-                    interval = 0.9
-                time.sleep(min(10.0, max(0.2, interval)))
+                # 进度事件做节流：原来每行都推一次 progress（还带着重复算的 total），
+                # 界面上就是事件风暴。行事件（row）仍逐条推，不影响表格逐行出现。
+                if self._progress_due():
+                    self.emit({"type": "progress", "done": self.processed,
+                               "total": total, "text": f"第 {rank} 名"})
+                # interval 是「最小间隔」而不是「额外再睡一段」：
+                # 详情本身已经花了几秒时，这里直接进入下一条，不再白等 0.9 秒。
+                gap = interval - (time.perf_counter() - row_start)
+                if gap > 0.01:
+                    self.stage_time["gap"] += gap
+                    time.sleep(gap)
+            if self.incomplete:
+                # 总时长闸门/翻页失败都会设 incomplete，别继续翻下一页。
+                break
             page += 1
+            self._log_eta(total)
+        self._audit_rows()
+        self._log_run_summary()
         self.log(f"网页流水线完成，{len(self.rows)} 条。", "ok")
 
     def _page_url(self) -> str:
@@ -1667,11 +1971,9 @@ class SelectionPipeline:
         if self.platform == "fastmoss":
             for attempt in range(3):
                 res = _safe_eval(b, _js(_JS_GOTO_FASTMOSS, page=page), {})
-                _settle(b, 2.2)
+                actual = self._wait_page(page, 2.2)
                 if not (isinstance(res, dict) and res.get("ok")):
                     continue
-                state = _safe_eval(b, _JS_PAGE_STATE, {}) or {}
-                actual = int(state.get("page") or 0) if isinstance(state, dict) else 0
                 if actual == page:
                     return True
                 if actual == 0:
@@ -1692,7 +1994,7 @@ class SelectionPipeline:
             attempts = 0
             while current < page and attempts < page + 2:
                 res = _safe_eval(b, _JS_NEXT_PAGE, {})
-                _settle(b, 2.0)
+                self._wait_page(current + 1, 2.0)
                 if not (isinstance(res, dict) and res.get("ok")):
                     self.log("飞瓜没有可点的“下一页”，已到最后一页。", "warn")
                     return False
@@ -1715,7 +2017,7 @@ class SelectionPipeline:
         attempts = 0
         while current < page and attempts < page + 2:
             res = _safe_eval(b, _JS_NEXT_PAGE, {})
-            _settle(b, 2.0)
+            self._wait_page(current + 1, 2.0)
             if not (isinstance(res, dict) and res.get("ok")):
                 return False
             state = _safe_eval(b, _JS_PAGE_STATE, {}) or {}
@@ -1726,6 +2028,43 @@ class SelectionPipeline:
             current = nxt
             attempts += 1
         return current == page
+
+    def _prefetch_images(self, rows: List[Dict[str, Any]], base_rank: int) -> None:
+        """本页商品图并发预取（4 路），只写本地文件、不改任何数据。
+
+        - 只处理 http(s) 链接，别的格式直接跳过；
+        - 已存在且大于 1KB 的图不再下载；
+        - 任何一张失败都只是少一张图，不影响采集主流程。
+        """
+        targets: List[tuple] = []
+        for idx, item in enumerate(rows):
+            rank = base_rank + idx + 1
+            if rank < self.start_rank or rank > self.end_rank:
+                continue
+            url = str(item.get("img") or "").strip()
+            if not url.lower().startswith(("http://", "https://")):
+                continue
+            targets.append((rank, url))
+        if len(targets) < 2:
+            return
+        referer = FASTMOSS_BASE + "/" if self.platform == "fastmoss" else ZHENGHE_BASE + "/"
+
+        def _one(pair: tuple) -> None:
+            rank, url = pair
+            try:
+                path = image_path(rank, "", url)
+                if path.exists() and path.stat().st_size > 1024:
+                    return
+                imagefetch.save(url, path, timeout=15, referer=referer)
+            except Exception as e:
+                swallow.note("selection_pipeline:2051", e, level=swallow.RETRY)
+
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(_one, targets[:60]))
+        except Exception as e:
+            swallow.note("_prefetch_images", e)
 
     def _capture_one(self, idx: int, item: Dict[str, Any], heads: List[str], rank: int) -> Dict[str, Any]:
         self._ensure_rules()
@@ -1750,13 +2089,19 @@ class SelectionPipeline:
         if self.platform == "fastmoss":
             href = item.get("href") or ""
             if href and not self.list_only:
-                for attempt in range(2):
+                # 详情失败原来是「重试 1 次、固定等 2 秒」，再失败整条商品的详情字段全丢。
+                # 现在按统一退避重试 2 次（1.2s / 2.4s，带抖动），失败才落回榜单行。
+                for attempt in range(3):
                     detail = self._fastmoss_detail(
                         urljoin(FASTMOSS_BASE, href), rank, fallback.get("标题") or "")
-                    if detail or self.stopped():
+                    if detail or self.stopped() or attempt >= 2:
                         break
-                    self.log(f"第 {rank} 名详情失败，2 秒后重试一次。", "warn")
-                    time.sleep(2.0)
+                    delay = backoff_delay(attempt + 1, base=1.2, factor=2.0, cap=3.0, jitter=0.2)
+                    self.log(f"第 {rank} 名详情失败，{delay:.1f} 秒后重试（第 {attempt + 2}/3 次）。", "warn")
+                    time.sleep(delay)
+                if not detail:
+                    self._note_decision("失败", "详情页三次都没打开，只保留榜单行字段",
+                                        rank, fallback.get("标题") or "")
             elif href and self.list_only:
                 if not self.detail_warned:
                     self.log("未登录模式：只采榜单行，详情/主图跳过；不把未知字段当 0。", "warn")
@@ -1764,8 +2109,14 @@ class SelectionPipeline:
         elif self.platform == "feigua":
             href = item.get("href") or ""
             if href and not self.list_only:
-                detail = self._feigua_detail(
-                    urljoin(FEIGUA_BASE, href), rank, fallback.get("标题") or "")
+                for attempt in range(2):
+                    detail = self._feigua_detail(
+                        urljoin(FEIGUA_BASE, href), rank, fallback.get("标题") or "")
+                    if detail or self.stopped():
+                        break
+                    delay = backoff_delay(attempt + 1, base=1.2, factor=2.0, cap=2.4, jitter=0.2)
+                    self.log(f"第 {rank} 名飞瓜详情失败，{delay:.1f} 秒后重试。", "warn")
+                    time.sleep(delay)
             elif href and self.list_only:
                 if not self.detail_warned:
                     self.log("未登录模式：只采榜单行，飞瓜详情/主图跳过；不把未知字段当 0。", "warn")
@@ -1998,6 +2349,9 @@ class SelectionPipeline:
             if not url.lower().startswith("http"):
                 return ""
             path = image_path(rank, product_id, url)
+            # 预取阶段已经落盘的直接用，省一次 curl 进程
+            if path.exists() and path.stat().st_size > 1024:
+                return str(path)
             referer = FASTMOSS_BASE + "/" if self.platform == "fastmoss" else ZHENGHE_BASE + "/"
             # FASTmoss 图床对 Python TLS 指纹回 567，统一用 imagefetch（curl 优先）
             if imagefetch.save(url, path, timeout=15, referer=referer):
@@ -2010,17 +2364,33 @@ class SelectionPipeline:
     def close_store(self) -> None:
         if self.store:
             try:
+                self.store.commit()
+                self._pending_commits = 0
                 self.store.close()
             except Exception as e:
                 swallow.note("close_store:1929", e)
             self.store = None
+
+    # 影响 AI 分与利润估算的输入字段：这组值没变，就不用重算第二遍。
+    _PROFIT_SIG_KEYS = ("售价下限", "售价上限", "佣金比例", "1688采购价", "国家/地区",
+                        "近7天销量", "近7天销售额", "总销量", "总销售额",
+                        "SKU数", "关联达人", "商品卡占比", "视频占比", "直播占比",
+                        "达人分销占比", "广告流量占比", "商品简介", "数据可信度",
+                        "7天数据来源")
+
+    def _profit_sig(self, row: Dict[str, Any]) -> tuple:
+        return tuple(str(row.get(k) or "") for k in self._PROFIT_SIG_KEYS)
 
     def _add_row(self, row: Dict[str, Any]) -> None:
         if not row.get("标题") or not str(row.get("标题")).strip():
             row["标题"] = "（标题未识别）"
         row = normalize_row(row, self.platform)
         if "AI分" not in row or not row.get("AI分"):
-            row.update(ai_judge(row))
+            ai_part = ai_judge(row)
+            row.update(ai_part)
+        else:
+            ai_part = {}
+        sig_before = self._profit_sig(row)
         # 用本次成本假设重算估算利润，覆盖 ai_judge 的默认假设结果。
         est = estimate_profit(row, self.profit_cfg)
         row.update(est)
@@ -2035,6 +2405,9 @@ class SelectionPipeline:
                         self.rejected_by_shop += 1
                         price = (row.get("价格") or row.get("售价")
                                  or row.get("售价下限") or "—")
+                        self._note_decision("店铺适配",
+                                            f"价格 {price} 明显偏离店铺客单价 {self.shop_profile.get('aov')}，严格模式跳过",
+                                            row.get("排名"), row.get("标题") or "")
                         self.log(f"第 {row.get('排名', '?')} 名价格 {price} 明显偏离店铺客单价 "
                                  f"{self.shop_profile.get('aov')}，严格模式下跳过。", "warn")
                         return
@@ -2046,10 +2419,16 @@ class SelectionPipeline:
                 margin = num(est.get("估算净利率"))
                 if margin < self.min_margin:
                     self.rejected_by_threshold += 1
+                    self._note_decision("净利率",
+                                        f"估算净利率 {margin * 100:.1f}% 低于下限 {self.min_margin * 100:.1f}%",
+                                        row.get("排名"), row.get("标题") or "",
+                                        detail={"margin": margin, "floor": self.min_margin})
                     self.log(f"第 {row.get('排名', '?')} 名估算净利率 {margin * 100:.1f}% 低于下限 "
                              f"{self.min_margin * 100:.1f}%，已按估算口径跳过。", "warn")
                     return
             else:
+                self._note_decision("售价缺失", "售价为空，无法估算净利率，回落佣金口径",
+                                    row.get("排名"), row.get("标题") or "")
                 self.log(f"第 {row.get('排名', '?')} 名售价缺失，无法估算净利率，"
                          "回落佣金口径，暂不按净利率剔除。", "warn")
         # 佣金（利润代理口径）阈值过滤：仅对佣金已知的行剔除；佣金缺失不冒充、不剔除。
@@ -2057,30 +2436,54 @@ class SelectionPipeline:
             commission = num(row.get("佣金比例"))
             if commission > 0 and commission < self.min_commission:
                 self.rejected_by_threshold += 1
+                self._note_decision("佣金门槛",
+                                    f"佣金 {commission:.1f}% 低于下限 {self.min_commission:.1f}%",
+                                    row.get("排名"), row.get("标题") or "",
+                                    detail={"commission": commission, "floor": self.min_commission})
                 self.log(f"第 {row.get('排名', '?')} 名佣金 {commission:.1f}% 低于下限 "
                          f"{self.min_commission:.1f}%，已按阈值跳过。", "warn")
                 return
             if commission <= 0:
+                self._note_decision("佣金门槛", "佣金未返回，未按阈值剔除（待补详情）",
+                                    row.get("排名"), row.get("标题") or "")
                 self.log(f"第 {row.get('排名', '?')} 名佣金未返回，暂不按阈值剔除（待补详情）。", "warn")
         row["排名"] = int(num(row.get("排名")) or (len(self.rows) + 1))
         key = selection_store.product_key(self.platform, row)
         if key in self._seen:
+            self.dup_skipped += 1
+            self._note_decision("重复", "本轮内重复商品（同一 product_key 已采过）",
+                                row.get("排名"), row.get("标题") or "", product_key=key)
             self.log(f"第 {row['排名']} 名与本次已采商品重复（{key}），已跳过重复行。", "warn")
             return
         self._seen.add(key)
         # 持续更新库：同一商品只保留一行最新数据，同时追加一条历史观测。
         # 这里不去重、不丢弃，今天的 10 单会被明天的 20 单更新。
         try:
-            if self.store is None:
-                self.store = selection_store.SelectionStore(self.platform, self.run_id)
-            enriched = self.store.upsert(row)
+            if self.dry_run:
+                # 空跑：判定和利润都算完了，只是不落地。row 仍推给界面，效果和真跑一样。
+                enriched = dict(row)
+                enriched["更新状态"] = "空跑"
+            else:
+                if self.store is None:
+                    self.store = selection_store.SelectionStore(self.platform, self.run_id)
+                enriched = self.store.upsert(row, commit=False)
+            # 攒批提交：每 50 行落一次盘，把 100 次 fsync 降成 2 次。
+            # 中途崩溃最多丢这 50 行，run_state 里仍有本次任务记录。
+            self._pending_commits += 1
+            if self.store is not None and self._pending_commits >= 50:
+                self.store.commit()
+                self._pending_commits = 0
             # 合并旧值后必须重新算 AI：否则导出的销量是旧+新合并值，AI 分却按合并前算。
             enriched = normalize_row(enriched, self.platform)
             enriched = validate_row(enriched)
-            enriched.update(ai_judge(enriched))
-            # ai_judge 用默认假设算过一次估算，这里再按本次成本假设覆盖，
-            # 保证过滤口径与落库/展示口径一致。
-            enriched.update(estimate_profit(enriched, self.profit_cfg))
+            # 输入没变（upsert 没合并出新值）就不再算第二遍：原来每行 ai_judge +
+            # estimate_profit 各跑两次，同样输入算两遍，纯浪费。
+            if self._profit_sig(enriched) == sig_before:
+                enriched.update(ai_part)
+                enriched.update(est)
+            else:
+                enriched.update(ai_judge(enriched))
+                enriched.update(estimate_profit(enriched, self.profit_cfg))
             if enriched.get("更新状态") == "新增":
                 self.new_count += 1
             else:

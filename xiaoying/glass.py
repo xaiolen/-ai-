@@ -748,8 +748,11 @@ class GlassButton(tk.Canvas):
         if was and self._state != "disabled" and self._command:
             try:
                 self._command()
-            except Exception:
-                pass
+            except Exception as e:
+                # 按钮回调抛异常时用户只会看到"点了没反应"，所以必须留痕
+                from . import app_log
+
+                app_log.error("ui-click", e, self._text or self.winfo_class())
 
     # ---------------- 老 API 兼容
     def configure(self, cnf=None, **kw):

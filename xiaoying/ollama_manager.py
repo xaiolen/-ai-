@@ -17,13 +17,16 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from .config import ROOT
+from . import endpoints
 
 RUNTIME = ROOT / "runtime"
 OLLAMA_DIR = RUNTIME / "ollama"
 OLLAMA_EXE = OLLAMA_DIR / "ollama.exe"
 MODELS_DIR = RUNTIME / "ollama_models"
 LOG_DIR = RUNTIME / "logs"
-HOST = "127.0.0.1:11434"
+# 端口不写死：跟随 config.endpoints（换端口只需改配置）。
+def HOST() -> str:  # noqa: N802 - 兼容旧调用点
+    return endpoints.ollama_netloc()
 
 
 class OllamaManager:
@@ -42,7 +45,7 @@ class OllamaManager:
 
     def _env(self) -> Dict[str, str]:
         env = dict(os.environ)
-        env["OLLAMA_HOST"] = HOST
+        env["OLLAMA_HOST"] = HOST()
         env["OLLAMA_MODELS"] = str(MODELS_DIR)
         env["OLLAMA_KEEP_ALIVE"] = "30m"
         env.setdefault("OLLAMA_ORIGINS", "http://127.0.0.1,http://localhost")
@@ -50,7 +53,7 @@ class OllamaManager:
 
     def _tags(self, timeout: float = 2.0) -> Dict[str, Any]:
         try:
-            with urllib.request.urlopen(f"http://{HOST}/api/tags", timeout=timeout) as r:
+            with urllib.request.urlopen(f"{endpoints.ollama_base()}/api/tags", timeout=timeout) as r:
                 data = json.loads(r.read().decode("utf-8"))
                 return data if isinstance(data, dict) else {}
         except Exception as e:

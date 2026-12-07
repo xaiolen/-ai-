@@ -480,15 +480,12 @@ def parse_ad_text(text: str) -> Dict[str, Any]:
     }
 
 
-def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
-                      url: str = "", rank: int = 0, rank_type: str = "",
-                      country: str = "") -> Dict[str, Any]:
-    """把商品详情页正文解析成标准商品字典。"""
-    lines = [_RE_SPACES.sub(" ", x).strip() for x in str(text or "").splitlines()]
-    lines = [x for x in lines if x]
-    full = "\n".join(lines)
-    lines_all = full.splitlines()
+def _pick_title(lines_all: List[str], title: str) -> str:
+    """标题三路兜底：传进来的 > 「商品详情」下方最长的像标题的行 > 页面里最像标题的一行。
 
+    以前这段和字段解析混在 271 行里，改一个判断要看半天上下文；单独拎出来后
+    「标题为什么取错了」只需要看这一个函数。
+    """
     if not title:
         for i, line in enumerate(lines_all):
             if i > 20 and len(line) > 30 and "FastMoss" not in line and "郑和" not in line:
@@ -505,7 +502,11 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
                     break
             break
 
-    title = title or value_after(lines_all, "商品详情", 2) or "未命名商品"
+    return title or value_after(lines_all, "商品详情", 2) or "未命名商品"
+
+
+def _parse_price(lines_all: List[str], full: str, platform: str) -> tuple:
+    """售价原文 + 币种。币种只按货币符号判，判不出就留空（不默认 MYR）。"""
     price = value_after(lines_all, "价格", 2).replace("：", "")
     if not price:
         m = _RE_PRICE.search(full)
@@ -513,53 +514,68 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
     currency = "MYR" if "RM" in price else ("USD" if "$" in price else "")
     if platform == "zhenghe":
         currency = "USD" if "$" in full and "RM" not in price else currency
+    return price, currency
 
-    shipping = value_after(lines_all, "运费", 2)
-    logistics = value_after(lines_all, "物流类型", 2)
-    stock = value_after(lines_all, "库存", 2)
-    total_sales = metric(lines_all, "总销量", 5)
-    total_gmv = metric(lines_all, "总GMV", 5)
-    total_revenue = metric(lines_all, "总销售额", 5)
-    # 7 天数据必须来自明确的 7 天标签；详情页没有时保持为空，
-    # 由流水线保留榜单行的 7 天数据，绝不能用总销量/总GMV 冒充。
-    sales7 = metric(lines_all, "近7天销量", 5) or metric(lines_all, "7天销量", 5)
-    gmv7 = (metric(lines_all, "近7天销售额", 5) or metric(lines_all, "7天销售额", 5)
-            or metric(lines_all, "近7天GMV", 5) or metric(lines_all, "7天GMV", 5))
-    creators = metric(lines_all, "带货达人数", 4) or value_after(lines_all, "关联达人", 3)
-    videos = metric(lines_all, "视频数量", 4) or metric(lines_all, "带货视频数", 4)
-    commission = value_after(lines_all, "佣金率", 3) or value_after(lines_all, "佣金比例", 3)
-    launch = value_after(lines_all, "预估上架日期", 3)
-    if not launch:
+
+def _parse_basic_metrics(lines_all: List[str], full: str) -> Dict[str, Any]:
+    """基础数值：销量、GMV、达人、视频、佣金、评分、人气、SKU、简介、广告。
+
+    一条铁律写在注释里也守在这儿：7 天数据只认 7 天标签，缺了就留空，
+    绝不拿总销量/总GMV 冒充（否则利润模型会把"累计"当成"近一周"）。
+    """
+    d: Dict[str, Any] = {}
+    # 数值字段一律用 metric：FastMoss 是「数值在上、标签在下」，只看下一行会把
+    # 库存读成后面那条总销量（v3.24.35 修的就是这个，golden 里能看到差异）。
+    d["shipping"] = metric(lines_all, "运费", 2)
+    d["logistics"] = value_after(lines_all, "物流类型", 2)
+    d["stock"] = metric(lines_all, "库存", 2)
+    d["total_sales"] = metric(lines_all, "总销量", 5)
+    d["total_gmv"] = metric(lines_all, "总GMV", 5)
+    d["total_revenue"] = metric(lines_all, "总销售额", 5)
+    d["sales7"] = metric(lines_all, "近7天销量", 5) or metric(lines_all, "7天销量", 5)
+    d["gmv7"] = (metric(lines_all, "近7天销售额", 5) or metric(lines_all, "7天销售额", 5)
+                 or metric(lines_all, "近7天GMV", 5) or metric(lines_all, "7天GMV", 5))
+    d["creators"] = metric(lines_all, "带货达人数", 4) or value_after(lines_all, "关联达人", 3)
+    d["videos"] = metric(lines_all, "视频数量", 4) or metric(lines_all, "带货视频数", 4)
+    d["commission"] = (metric(lines_all, "佣金率", 3) or metric(lines_all, "佣金比例", 3))
+    d["launch"] = metric(lines_all, "预估上架日期", 3)
+    if not d["launch"]:
         m = _RE_LAUNCH_ISO.search(full)
-        launch = m.group(1) if m else ""
+        d["launch"] = m.group(1) if m else ""
 
     rating = ""
-    for i, line in enumerate(lines_all[:80]):
+    for line in lines_all[:80]:
         if line == "商品详情":
             continue
         if _RE_RATING.fullmatch(line):
             rating = line
             break
-    reviews = value_after(lines_all, "评论数", 2)
+    d["rating"] = rating
+    d["reviews"] = metric(lines_all, "评论数", 2)
 
-    # 详情页里比较“藏”的字段：有就采，没有就留空，绝不用猜测值糊弄。
-    popularity = (metric(lines_all, "人气指标", 4)
-                  or metric(lines_all, "热度指数", 4)
-                  or metric(lines_all, "人气值", 4))
+    # 详情页里比较"藏"的字段：有就采，没有就留空，绝不用猜测值糊弄。
+    d["popularity"] = (metric(lines_all, "人气指标", 4)
+                       or metric(lines_all, "热度指数", 4)
+                       or metric(lines_all, "人气值", 4))
+
     sku_count = ""
     for pat in _RE_SKU_PATS:
-        m = pat.search(full)
+        m = pat.search("\n".join(lines_all))
         if m:
             sku_count = m.group(1)
             break
     if not sku_count:
         sku_count = value_after(lines_all, "SKU", 2)
+    d["sku_count"] = sku_count
+
     intro = ""
     for label in ("商品简介", "商品描述", "商品介绍"):
-        try:
-            start = next(i for i, x in enumerate(lines_all)
-                         if x == label or x.startswith(label + "："))
-        except StopIteration:
+        start = None
+        for i, x in enumerate(lines_all):
+            if x == label or x.startswith(label + "："):
+                start = i
+                break
+        if start is None:
             continue
         chunk = []
         for x in lines_all[start + 1: start + 9]:
@@ -571,10 +587,16 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
                 break
         intro = " ".join(chunk)[:500]
         break
-    ad_spend = metric(lines_all, "广告消耗", 4) or metric(lines_all, "投放消耗", 4)
-    ad_roi = metric(lines_all, "广告ROI", 4) or metric(lines_all, "ROI", 4)
-    ad_views = metric(lines_all, "广告曝光", 4) or metric(lines_all, "曝光量", 4)
+    d["intro"] = intro
 
+    d["ad_spend"] = metric(lines_all, "广告消耗", 4) or metric(lines_all, "投放消耗", 4)
+    d["ad_roi"] = metric(lines_all, "广告ROI", 4) or metric(lines_all, "ROI", 4)
+    d["ad_views"] = metric(lines_all, "广告曝光", 4) or metric(lines_all, "曝光量", 4)
+    return d
+
+
+def _parse_category(lines_all: List[str]) -> str:
+    """类目：优先「A / B」这种面包屑，其次认一级类目名。"""
     category = ""
     for i, line in enumerate(lines_all):
         if line and " / " in line and len(line) < 80 and i < 60:
@@ -587,115 +609,180 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
             if line in ("食品饮料", "美妆个护", "居家日用", "手机与数码", "保健"):
                 category = line
                 break
+    return category
 
+
+def _parse_shop(lines_all: List[str]) -> str:
+    """店铺名：优先「店铺详情」下一行，其次「小店」下一行（飞瓜）。"""
     shop = ""
-    try:
+    if "店铺详情" in lines_all:
         idx = lines_all.index("店铺详情")
         for line in lines_all[idx + 1: idx + 5]:
             if line and line not in ("店铺详情", "数据总览"):
                 shop = line
                 break
-    except Exception:
-        pass
+    return shop
 
-    card_share = shop_share = creator_share = video_share = live_share = ad_share = 0.0
-    if platform == "feigua":
-        commission = value_after(lines_all, "公开佣金", 3) or commission
-        total_sales = _cm_exact(metric(lines_all, "近30日销量", 3)) or total_sales
-        total_revenue = _cm_exact(metric(lines_all, "销售额", 3)) or total_revenue
-        popularity = metric(lines_all, "近30日浏览量", 3) or popularity
-        creators = metric(lines_all, "关联达人数", 3) or creators
-        videos = metric(lines_all, "关联视频数", 3) or videos
-        shop_raw = value_after(lines_all, "小店", 3)
-        if shop_raw:
-            shop = _RE_SHOP_SCORE.sub("", shop_raw).strip()
-        m_launch = _RE_LAUNCH_DATE.search(full)
-        if m_launch:
-            launch = m_launch.group(1).replace("/", "-")
 
-    if platform == "feigua":
-        commission = _cm_after(lines_all, "公开佣金", 2) or commission
-        popularity = _cm_num_after(lines_all, "近30日浏览量", 2) or popularity
-        total_sales = _cm_num_after(lines_all, "近30日销量", 3) or total_sales
-        total_revenue = _cm_num_after(lines_all, "销售额", 3) or total_revenue
-        creators = _cm_num_after(lines_all, "关联达人数", 2) or creators
-        videos = _cm_num_after(lines_all, "关联视频数", 2) or videos
-        shop_idxs = [i for i, x in enumerate(lines_all) if x == "小店"]
-        if shop_idxs:
-            si = shop_idxs[-1]
-            for j in range(si + 1, min(si + 3, len(lines_all))):
-                v = lines_all[j].strip()
-                if v and v not in ("-",):
-                    shop = _RE_SHOP_SCORE.sub("", v).strip()
-                    break
-        m_launch = _RE_LAUNCH_DATE.search(full)
-        if m_launch:
-            launch = m_launch.group(1).replace("/", "-")
-        nav = {"助理", "首页", "达人", "商品", "直播", "视频", "小店", "品牌",
-               "工具", "千川素材", "APP", "开放平台", "企业服务", "复制"}
-        if platform == "feigua" or not title:
-            for ln in lines_all[:25]:
-                if len(ln) > 15 and ln not in nav and not ln.startswith("..."):
-                    title = ln
-                    break
-        if platform == "feigua" and not category:
-            for ln in lines_all[:25]:
-                if "/" in ln and len(ln) < 80 and not ln.startswith("http"):
-                    category = ln.lstrip(".").strip()
-                    break
+def _apply_feigua(d: Dict[str, Any], lines_all: List[str], full: str,
+                  platform: str, title: str, category: str) -> tuple:
+    """飞瓜版式：字段名和 FastMoss 不同，且同一字段要「先按行取、再按 _cm_ 取」。
 
-    try:
-        start = next(i for i, x in enumerate(lines_all) if "成交渠道占比" in x)
+    这一段原来是两连 `if platform == "feigua"` 各改一遍，故意保持顺序一致：
+    后一段的 _cm_* 取值优先级更高。
+    """
+    if platform != "feigua":
+        return title, category
+
+    d["commission"] = metric(lines_all, "公开佣金", 3) or d["commission"]
+    d["total_sales"] = _cm_exact(metric(lines_all, "近30日销量", 3)) or d["total_sales"]
+    d["total_revenue"] = _cm_exact(metric(lines_all, "销售额", 3)) or d["total_revenue"]
+    d["popularity"] = metric(lines_all, "近30日浏览量", 3) or d["popularity"]
+    d["creators"] = metric(lines_all, "关联达人数", 3) or d["creators"]
+    d["videos"] = metric(lines_all, "关联视频数", 3) or d["videos"]
+    shop_raw = value_after(lines_all, "小店", 3)
+    if shop_raw:
+        d["shop"] = _RE_SHOP_SCORE.sub("", shop_raw).strip()
+    m_launch = _RE_LAUNCH_DATE.search(full)
+    if m_launch:
+        d["launch"] = m_launch.group(1).replace("/", "-")
+
+    d["commission"] = _cm_after(lines_all, "公开佣金", 2) or d["commission"]
+    d["popularity"] = _cm_num_after(lines_all, "近30日浏览量", 2) or d["popularity"]
+    d["total_sales"] = _cm_num_after(lines_all, "近30日销量", 3) or d["total_sales"]
+    d["total_revenue"] = _cm_num_after(lines_all, "销售额", 3) or d["total_revenue"]
+    d["creators"] = _cm_num_after(lines_all, "关联达人数", 2) or d["creators"]
+    d["videos"] = _cm_num_after(lines_all, "关联视频数", 2) or d["videos"]
+    shop_idxs = [i for i, x in enumerate(lines_all) if x == "小店"]
+    if shop_idxs:
+        si = shop_idxs[-1]
+        for j in range(si + 1, min(si + 3, len(lines_all))):
+            v = lines_all[j].strip()
+            if v and v not in ("-",):
+                d["shop"] = _RE_SHOP_SCORE.sub("", v).strip()
+                break
+    m_launch = _RE_LAUNCH_DATE.search(full)
+    if m_launch:
+        d["launch"] = m_launch.group(1).replace("/", "-")
+
+    nav = {"助理", "首页", "达人", "商品", "直播", "视频", "小店", "品牌",
+           "工具", "千川素材", "APP", "开放平台", "企业服务", "复制"}
+    if not title:
+        for ln in lines_all[:25]:
+            if len(ln) > 15 and ln not in nav and not ln.startswith("..."):
+                title = ln
+                break
+    if not category:
+        for ln in lines_all[:25]:
+            if "/" in ln and len(ln) < 80 and not ln.startswith("http"):
+                category = ln.lstrip(".").strip()
+                break
+    return title, category
+
+
+def _parse_shares(lines_all: List[str]) -> Dict[str, float]:
+    """成交渠道占比 / 成交占比 / 成交投放占比 三块，各在自己的区块里找。
+
+    三块互不干扰：找不到就全 0，不能因为一块缺失把另一块也清掉。
+    """
+    out = {"card": 0.0, "shop": 0.0, "creator": 0.0,
+           "video": 0.0, "live": 0.0, "ad": 0.0}
+
+    start = None
+    for i, x in enumerate(lines_all):
+        if "成交渠道占比" in x:
+            start = i
+            break
+    if start is not None:
         seg = lines_all[start: start + 30]
         for i, line in enumerate(seg):
             for key, label in (("card", "商品卡"), ("shop", "店铺自营"), ("creator", "达人分销")):
                 if line == label or line.startswith(label + "："):
                     val = line.split("：")[-1] if "：" in line else (seg[i + 1] if i + 1 < len(seg) else "")
-                    v = pct(val)
-                    if key == "card":
-                        card_share = v
-                    elif key == "shop":
-                        shop_share = v
-                    else:
-                        creator_share = v
-    except Exception:
-        pass
-    try:
-        start = next(i for i, x in enumerate(lines_all) if "成交占比" in x)
+                    out[key] = pct(val)
+
+    start = None
+    for i, x in enumerate(lines_all):
+        if "成交占比" in x:
+            start = i
+            break
+    if start is not None:
         seg = lines_all[start: start + 30]
         for i, line in enumerate(seg):
             for key, label in (("video", "视频"), ("live", "直播")):
                 if line == label or line.startswith(label + "："):
                     val = line.split("：")[-1] if "：" in line else (seg[i + 1] if i + 1 < len(seg) else "")
-                    v = pct(val)
-                    if key == "video":
-                        video_share = v
-                    else:
-                        live_share = v
-    except Exception:
-        pass
-    try:
-        start = next(i for i, x in enumerate(lines_all) if "成交投放占比" in x)
+                    out[key] = pct(val)
+
+    start = None
+    for i, x in enumerate(lines_all):
+        if "成交投放占比" in x:
+            start = i
+            break
+    if start is not None:
         seg = lines_all[start: start + 20]
         for i, line in enumerate(seg):
             if line.startswith("广告流量"):
                 val = line.split("：")[-1] if "：" in line else (seg[i + 1] if i + 1 < len(seg) else "")
-                ad_share = pct(val)
+                out["ad"] = pct(val)
                 break
-    except Exception:
-        pass
+    return out
 
+
+def _share_trusted(shares: Dict[str, float]) -> bool:
+    """FastMoss 普通会员的「成交渠道占比」是固定占位图，多个商品完全一样。
+
+    这组数字（18/34/48/71/11/0）一旦原样出现，就判定为占位图：
+    宁可标记「未采信」并清零，也不喂给 AI 评 fake 数据。
+    """
+    return not (shares.get("card") == 18.0 and shares.get("shop") == 34.0
+                and shares.get("creator") == 48.0 and shares.get("video") == 71.0
+                and shares.get("live") == 11.0 and shares.get("ad") == 0.0)
+
+
+def _split_price(price: str) -> tuple:
+    """「RM 12.90 - 18.50」拆成上下限；只有一个数时上下限相同。"""
     prices = re.findall(r"[0-9]+(?:\.[0-9]+)?", price)
     price_min = float(prices[0]) if prices else 0.0
     price_max = float(prices[1]) if len(prices) > 1 else price_min
+    return price_min, price_max
 
-    # FastMoss 普通会员详情页的“成交渠道占比”是固定占位图，多个商品完全一样，
-    # 不能当真实数据使用；宁可标记“未采信”，也不喂给 AI 评 fake 数据。
-    share_trust = 1
-    if (card_share == 18.0 and shop_share == 34.0 and creator_share == 48.0
-            and video_share == 71.0 and live_share == 11.0 and ad_share == 0.0):
-        share_trust = 0
-        card_share = shop_share = creator_share = video_share = live_share = ad_share = 0.0
+
+def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
+                      url: str = "", rank: int = 0, rank_type: str = "",
+                      country: str = "") -> Dict[str, Any]:
+    """把商品详情页正文解析成标准商品字典。
+
+    结构（原来是一个 271 行、圈复杂度 137 的函数，本站点一改版就得改它）：
+
+        1. 规整文本        —— 去空行、压空白
+        2. 标题            —— _pick_title
+        3. 售价与币种      —— _parse_price
+        4. 基础数值        —— _parse_basic_metrics
+        5. 类目 / 店铺     —— _parse_category / _parse_shop
+        6. 平台差异        —— _apply_feigua（其他平台留空跑）
+        7. 成交占比        —— _parse_shares + _share_trusted（占位图判定）
+        8. 组装            —— 只做类型转换与取整，不再做判断
+
+    站点改版时：新版式 = 加一个 `_parse_<站点>`，不要往这个函数里塞 if。
+    改动前后必须跑 tests/test_parse_golden.py，它钉着改版前的输出。
+    """
+    lines = [_RE_SPACES.sub(" ", x).strip() for x in str(text or "").splitlines()]
+    lines = [x for x in lines if x]
+    full = "\n".join(lines)
+    lines_all = full.splitlines()
+
+    title = _pick_title(lines_all, title)
+    price, currency = _parse_price(lines_all, full, platform)
+    d = _parse_basic_metrics(lines_all, full)
+    d["shop"] = _parse_shop(lines_all)
+    category = _parse_category(lines_all)
+    title, category = _apply_feigua(d, lines_all, full, platform, title, category)
+    shares = _parse_shares(lines_all)
+    trusted = _share_trusted(shares)
+    if not trusted:
+        shares = {k: 0.0 for k in shares}
+    price_min, price_max = _split_price(price)
 
     return {
         "排名": rank,
@@ -704,51 +791,51 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
         "国家/地区": country,
         "商品ID": _product_id(url, full),
         "标题": title.strip(),
-        "店铺": shop,
+        "店铺": d["shop"],
         "类目": category,
         "售价下限": round(price_min, 2),
         "售价上限": round(price_max, 2),
         "币种": currency,
-        "运费": shipping,
-        "物流类型": logistics,
-        "库存": stock,
-        "总销量": int(_num_or_blank(total_sales) or 0),
-        "总销售额": round(_num_or_blank(total_revenue) or 0.0, 2),
-        "总GMV": round(_num_or_blank(total_gmv) or 0.0, 2),
-        "近7天销量": int(num(sales7)) if sales7 else 0,
-        "近7天销售额": round(num(gmv7), 2) if gmv7 else 0.0,
-        "佣金比例": pct(commission),
-        "关联达人": int(num(creators)),
-        "视频数": int(num(videos)),
-        "商品卡占比": round(card_share, 2),
-        "店铺自营占比": round(shop_share, 2),
-        "达人分销占比": round(creator_share, 2),
-        "视频占比": round(video_share, 2),
-        "直播占比": round(live_share, 2),
-        "广告流量占比": round(ad_share, 2),
-        "成交占比可信": share_trust,
-        "评分": num(rating),
-        "评论数": int(num(reviews)),
-        "人气指标": popularity,
-        "SKU数": int(num(sku_count)) if str(sku_count).strip() else 0,
-        "商品简介": intro,
-        "广告消耗": ad_spend,
-        "广告ROI": ad_roi,
-        "广告曝光": ad_views,
+        "运费": d["shipping"],
+        "物流类型": d["logistics"],
+        "库存": d["stock"],
+        "总销量": int(_num_or_blank(d["total_sales"]) or 0),
+        "总销售额": round(_num_or_blank(d["total_revenue"]) or 0.0, 2),
+        "总GMV": round(_num_or_blank(d["total_gmv"]) or 0.0, 2),
+        "近7天销量": int(num(d["sales7"])) if d["sales7"] else 0,
+        "近7天销售额": round(num(d["gmv7"]), 2) if d["gmv7"] else 0.0,
+        "佣金比例": pct(d["commission"]),
+        "关联达人": int(num(d["creators"])),
+        "视频数": int(num(d["videos"])),
+        "商品卡占比": round(shares["card"], 2),
+        "店铺自营占比": round(shares["shop"], 2),
+        "达人分销占比": round(shares["creator"], 2),
+        "视频占比": round(shares["video"], 2),
+        "直播占比": round(shares["live"], 2),
+        "广告流量占比": round(shares["ad"], 2),
+        "成交占比可信": 1 if trusted else 0,
+        "评分": num(d["rating"]),
+        "评论数": int(num(d["reviews"])),
+        "人气指标": d["popularity"],
+        "SKU数": int(num(d["sku_count"])) if str(d["sku_count"]).strip() else 0,
+        "商品简介": d["intro"],
+        "广告消耗": d["ad_spend"],
+        "广告ROI": d["ad_roi"],
+        "广告曝光": d["ad_views"],
         "好评摘要": "",
         "差评摘要": "",
         "增长稳定性": "",
         "价格趋势": "",
-        "上架时间": launch,
+        "上架时间": d["launch"],
         "主图": "",
         "商品链接": (urljoin(_BASE_URL[platform], url)
                      if url.startswith("/") and platform in _BASE_URL else url),
         "TikTok链接": "",
         "采集时间": time.strftime("%Y-%m-%d %H:%M:%S"),
         "采集方式": "网页逐条",
-        "7天数据来源": "详情页" if (sales7 or gmv7) else "",
-        "销量口径": "详情近7天" if sales7 else "",
-        "数据可信度": "高" if (total_sales and sales7) else "中",
+        "7天数据来源": "详情页" if (d["sales7"] or d["gmv7"]) else "",
+        "销量口径": "详情近7天" if d["sales7"] else "",
+        "数据可信度": "高" if (d["total_sales"] and d["sales7"]) else "中",
         "GMV校验": "",
     }
 

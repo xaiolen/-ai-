@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import tkinter as tk
 
-from . import theme
+from . import endpoints, theme
+from . import smooth_scroll as smooth
 
 C = theme.C
 
@@ -126,10 +127,12 @@ class ScrollBox(tk.Frame):
 
     def __init__(self, parent):
         super().__init__(parent, bg=C["panel"])
+        self._bar_on = None
         self.canvas = tk.Canvas(self, bg=C["panel"], highlightthickness=0)
         self.vs = tk.Scrollbar(self, orient="vertical", width=8,
                                command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self._on_set)
+        smooth.bind_scrollbar(self.canvas, self.vs)
         self.canvas.pack(side="left", fill="both", expand=True)
         self.body = tk.Frame(self.canvas, bg=C["panel"])
         self._win = self.canvas.create_window(0, 0, anchor="nw", window=self.body)
@@ -138,10 +141,17 @@ class ScrollBox(tk.Frame):
         self._wheel_on(self.canvas)
 
     def _on_set(self, lo, hi):
-        if float(lo) <= 0.001 and float(hi) >= 0.999:
-            self.vs.pack_forget()
-        else:
-            self.vs.pack(side="right", fill="y", pady=6)
+        # 这个回调每滚一帧都跑一次。以前在里面无脑 pack/pack_forget 滚动条，
+        # 等于每帧让 Tk 重新排一次版（实测单步 4ms 起步、尖峰 26ms）。
+        # 现在只在"该不该显示"真的变化时才动几何。
+        at_edge = float(lo) <= 0.001 and float(hi) >= 0.999
+        want = not at_edge
+        if want != self._bar_on:
+            self._bar_on = want
+            if want:
+                self.vs.pack(side="right", fill="y", pady=6)
+            else:
+                self.vs.pack_forget()
         self.vs.set(lo, hi)
 
     def _inner_cfg(self, _e=None):
@@ -155,7 +165,10 @@ class ScrollBox(tk.Frame):
         first, last = self.canvas.yview()
         if first <= 0.001 and last >= 0.999:
             return
-        self.canvas.yview_scroll(int(-1 * (e.delta / 120)) * 2, "units")
+        steps = int(-1 * (e.delta / 120)) * 2
+        if smooth.scroll(self.canvas, steps):
+            return
+        self.canvas.yview_scroll(steps, "units")
 
     def _wheel_on(self, w):
         try:
@@ -572,7 +585,7 @@ class SettingsWindow(tk.Toplevel):
         rows.pack(fill="x", padx=20, pady=12)
         v_url = tk.StringVar(value=self.ep[task]["url"])
         v_md = tk.StringVar(value=self.ep[task]["model"])
-        for label, var, hint in (("Base URL", v_url, "例如 http://127.0.0.1:11434/v1"),
+        for label, var, hint in (("Base URL", v_url, f"例如 {endpoints.ollama_v1()}"),
                                  ("模型名", v_md, "例如 qwen2.5vl:3b")):
             tk.Label(rows, text=label, bg=C["panel"], fg=C["text"], font=F(10),
                      anchor="w").pack(fill="x", pady=(6, 2))

@@ -374,6 +374,22 @@ _SCHEMA_SQL = """
                 ON outcomes(platform, updated_at);
             CREATE INDEX IF NOT EXISTS idx_watchlist_platform_added
                 ON watchlist(platform, added_at);
+            CREATE TABLE IF NOT EXISTS decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT DEFAULT '',
+                platform TEXT DEFAULT '',
+                rank INTEGER DEFAULT 0,
+                product_key TEXT DEFAULT '',
+                title TEXT DEFAULT '',
+                stage TEXT DEFAULT '',
+                reason TEXT DEFAULT '',
+                detail_json TEXT DEFAULT '{}',
+                decided_at TEXT DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_decisions_run
+                ON decisions(run_id, id);
+            CREATE INDEX IF NOT EXISTS idx_decisions_stage
+                ON decisions(platform, stage, decided_at);
             """
 
 
@@ -587,6 +603,112 @@ def record_run_finish(run_id: str, status: str, done: int, total: int,
         conn.commit()
     finally:
         conn.close()
+
+
+def last_unfinished_run(platform: str, country: str = "", rank_type: str = "",
+                        category: str = "") -> Optional[Dict[str, Any]]:
+    """找同口径最近一次没跑完的运行，给断点续采用。
+
+    只认 running / stopped / error 三种状态；正常结束（done）的不算。
+    口径（平台+国家+榜单+类目）必须完全一致，否则续采会把别的榜当成自己的进度。
+    """
+    init_db()
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT run_id,done,total,status,started_at,country,rank_type,category "
+            "FROM runs WHERE platform=? AND status IN ('running','stopped','error') "
+            "AND COALESCE(country,'')=? AND COALESCE(rank_type,'')=? AND COALESCE(category,'')=? "
+            "AND done>0 ORDER BY started_at DESC LIMIT 1",
+            (str(platform), str(country or ""), str(rank_type or ""), str(category or "")),
+        ).fetchall()
+    except Exception as e:
+        swallow.note("selection_store:last_unfinished_run", e)
+        return None
+    finally:
+        conn.close()
+    if not rows:
+        return None
+    r = rows[0]
+    return {"run_id": r["run_id"], "done": int(r["done"] or 0), "total": int(r["total"] or 0),
+            "status": r["status"], "started_at": r["started_at"],
+            "country": r["country"], "rank_type": r["rank_type"], "category": r["category"]}
+
+
+# 决策留痕的阶段名（写库用，界面不依赖这些字符串的具体值）
+DECISION_STAGES = ("净利率", "店铺适配", "佣金门槛", "重复", "失败", "售价缺失", "缺字段")
+
+
+def record_decisions_bulk(run_id: str, platform: str,
+                          items: List[Dict[str, Any]]) -> int:
+    """一次性把「本轮所有跳过/判定原因」写进 decisions 表，返回写入条数。
+
+    之前跳过第 37 名只在界面日志里留一行，第二天查不到、也没法统计。
+    这里用 executemany 批量写，几百条也只是一次事务。
+    """
+    if not items:
+        return 0
+    try:
+        init_db()
+        conn = _connect()
+        try:
+            now = _now()
+            rows = [(
+                str(run_id), str(platform), int(it.get("rank") or 0),
+                str(it.get("product_key") or ""), str(it.get("title") or ""),
+                str(it.get("stage") or ""), str(it.get("reason") or "")[:500],
+                json.dumps(it.get("detail") or {}, ensure_ascii=False), now,
+            ) for it in items]
+            conn.executemany(
+                "INSERT INTO decisions(run_id,platform,rank,product_key,title,stage,reason,"
+                "detail_json,decided_at) VALUES(?,?,?,?,?,?,?,?,?)", rows)
+            conn.commit()
+            return len(rows)
+        finally:
+            conn.close()
+    except Exception as e:
+        swallow.note("selection_store:record_decisions_bulk", e)
+        return 0
+
+
+def list_decisions(run_id: str = "", platform: str = "", limit: int = 500) -> List[Dict[str, Any]]:
+    """查决策记录：按 run 查「这一轮为什么跳过这些」，或按平台看最近都因为什么被跳过。"""
+    out: List[Dict[str, Any]] = []
+    try:
+        init_db()
+        conn = _connect()
+        try:
+            sql = "SELECT * FROM decisions WHERE 1=1"
+            args: List[Any] = []
+            if run_id:
+                sql += " AND run_id=?"
+                args.append(str(run_id))
+            if platform:
+                sql += " AND platform=?"
+                args.append(str(platform))
+            sql += " ORDER BY id DESC LIMIT ?"
+            args.append(max(1, int(limit)))
+            for row in conn.execute(sql, args):
+                d = dict(row)
+                try:
+                    d["detail"] = json.loads(d.get("detail_json") or "{}")
+                except Exception:
+                    d["detail"] = {}
+                out.append(d)
+        finally:
+            conn.close()
+    except Exception as e:
+        swallow.note("selection_store:list_decisions", e)
+    return out
+
+
+def decision_stats(run_id: str = "") -> Dict[str, int]:
+    """按阶段汇总跳过原因，给收尾摘要用（例如 净利率 12、重复 3）。"""
+    stats: Dict[str, int] = {}
+    for d in list_decisions(run_id=run_id, limit=5000):
+        stage = str(d.get("stage") or "其它")
+        stats[stage] = stats.get(stage, 0) + 1
+    return stats
 
 
 def list_runs(platform: str = "", limit: int = 30) -> List[Dict[str, str]]:
@@ -934,6 +1056,7 @@ class SelectionStore:
         self.platform = platform
         self.run_id = run_id or time.strftime("%Y%m%d_%H%M%S")
         self.conn = _connect()
+        self._dirty = False
 
     def close(self) -> None:
         try:
@@ -941,8 +1064,12 @@ class SelectionStore:
         finally:
             self.conn.close()
 
-    def upsert(self, row: Dict[str, Any]) -> Dict[str, Any]:
-        """写入/更新一个商品，返回带“上次值/增量/更新状态”的行。"""
+    def upsert(self, row: Dict[str, Any], commit: bool = True) -> Dict[str, Any]:
+        """写入/更新一个商品，返回带“上次值/增量/更新状态”的行。
+
+        commit=False 时把提交权交给调用方（批量采完一次提交），用于把
+        「每行一次 fsync」降成「每 N 行一次」；调用方必须保证最终 commit()。
+        """
         new = dict(row)
         key = product_key(self.platform, new)
         now = _now()
@@ -1137,10 +1264,21 @@ class SelectionStore:
              (commission_bp / 100.0) if commission_bp is not None else None,
              creators, videos, merged.get("采集方式") or "", payload),
         )
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
+        else:
+            self._dirty = True
         for k in FIELDS:
             merged.setdefault(k, "")
         return merged
+
+    def commit(self) -> None:
+        """把 commit=False 期间攒下的写入一次落盘。"""
+        try:
+            self.conn.commit()
+            self._dirty = False
+        except Exception as e:
+            swallow.note("selection_store:1280", e, level=swallow.MANUAL)
 
     def stats(self) -> Dict[str, int]:
         cur = self.conn.execute(

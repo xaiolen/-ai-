@@ -144,7 +144,7 @@ def _log_tails() -> List[str]:
     if LOG_DIR.exists():
         for p in sorted(LOG_DIR.glob("app_*.log"))[-2:]:
             out.append(f"  · 主日志 {p.name}（{p.stat().st_size/1024:.0f}KB，已按 2MB 轮转）")
-    files = ["ui_boot.log", "reveal.log", "ollama.log", "stack_hang.log"]
+    files = ["xiaoying.log", "ui_boot.log", "reveal.log", "ollama.log", "stack_hang.log"]
     for name in files:
         p = LOG_DIR / name
         if not p.exists():

@@ -1,0 +1,12 @@
+const port = process.argv[2] || "9333";
+const key = process.argv[3] || "home";
+const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+const page = list.find(t => t.type === "page");
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+let seq = 0; const pending = new Map();
+const send = (m, p={}) => new Promise(r => { const id=++seq; pending.set(id,r); ws.send(JSON.stringify({id, method:m, params:p})); });
+ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m.result ?? m.error); pending.delete(m.id); } };
+await new Promise(r => ws.onopen = r);
+const r = await send("Runtime.evaluate", {expression: `chrome.webview && chrome.webview.postMessage('page:${key}')`, returnByValue: true});
+console.log("nav", key, JSON.stringify(r.result || r));
+ws.close();

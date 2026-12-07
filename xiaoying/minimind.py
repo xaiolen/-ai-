@@ -15,6 +15,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import endpoints
+
 ACTIONS = {"click", "type", "key", "hotkey", "scroll", "wait", "done", "ask"}
 IRREVERSIBLE = ("支付", "付款", "转账", "提交订单", "删除", "发送", "发布", "确认支付", "下单")
 
@@ -152,7 +154,7 @@ class MiniMindPlanner:
         c = (cfg or {}).get("minimind", cfg or {}) if isinstance(cfg, dict) else {}
         self.cfg = c
         self.enabled = bool(c.get("enabled", False))
-        self.endpoint = str(c.get("endpoint", "http://127.0.0.1:11434/v1")).rstrip("/")
+        self.endpoint = str(c.get("endpoint") or endpoints.ollama_v1()).rstrip("/")
         self.model = str(c.get("model", "minimind-cua"))
         self.timeout = float(c.get("timeout", 30))
         self.prefer = bool(c.get("prefer", False))

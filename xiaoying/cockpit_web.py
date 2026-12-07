@@ -6,6 +6,7 @@
 - 网页里点「业务入口」→ postMessage('open:xxx') → 这里转调 ui 的对应跳转方法。
 - 环境变量 XIAOYING_NO_WEB_COCKPIT=1 可退回旧 Tk 位图版。
 """
+import contextlib
 import os
 from pathlib import Path
 
@@ -228,6 +229,7 @@ def draw(ui, w: int, h: int) -> bool:
     # 每次重绘都 ShowWindow + SetWindowPos(HWND_TOP) 会强制整张网页层重新
     # 合成一遍（1920 宽实测一次 90~400ms），拖完窗口那一下的卡顿就出在这。
     if not st.get("visible"):
+        _ambient(ui, False)
         host.show()
         st["visible"] = True
     return True
@@ -322,6 +324,19 @@ def refresh_hydrate(ui) -> None:
         pass
 
 
+def _ambient(ui, on: bool) -> None:
+    """网页层盖满窗口时，Tk 的背景星场/极光整块被遮住，继续按 22ms 重绘只是白烧 CPU。
+
+    它和网页抢的是同一个主线程：网页滚动时一半的力气花在画看不见的星星上，
+    手感就是"滑一下、顿一下"。这里跟着网页层的可见性开关。
+    """
+    fn = getattr(ui, "_ambient_resume" if on else "_ambient_pause", None)
+    if not callable(fn):
+        return
+    with contextlib.suppress(Exception):
+        fn()
+
+
 def set_visible(ui, visible: bool) -> None:
     st = _state(ui)
     if not st or not st.get("host"):
@@ -329,15 +344,18 @@ def set_visible(ui, visible: bool) -> None:
     if st.get("visible") == visible:
         return
     st["visible"] = visible
-    try:
+    if visible:
+        _ambient(ui, False)
+    with contextlib.suppress(Exception):
         (st["host"].show if visible else st["host"].hide)()
-    except Exception:
-        pass
+    if not visible:
+        _ambient(ui, True)
 
 
 def shutdown(ui) -> None:
     st = _state(ui)
     if st and st.get("host"):
+        _ambient(ui, True)
         try:
             st["host"].stop()
         except Exception:

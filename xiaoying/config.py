@@ -14,6 +14,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict
 
+from . import endpoints
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -67,7 +69,7 @@ DEFAULT_PROFILES: Dict[str, Any] = {
     "A": {
         "label": "A · CPU 低配档",
         "description": "UI-TARS-2B GGUF 负责定位，Qwen2.5-VL-3B GGUF 负责读屏/判断，RapidOCR 兜底；不需要 NVIDIA。",
-        "base_url": "http://127.0.0.1:8081/v1",
+        "base_url": endpoints.a_model_v1(),
         "api_key": "local",
         "model": "qwen2.5-vl-3b",
         "timeout": 180,
@@ -76,15 +78,15 @@ DEFAULT_PROFILES: Dict[str, Any] = {
         "models": {"ground": "ui-tars-2b", "vision": "qwen2.5-vl-3b", "chat": "qwen2.5-vl-3b"},
         "endpoints": {
             "ground": _ep("http://127.0.0.1:8080/v1", "ui-tars-2b"),
-            "vision": _ep("http://127.0.0.1:8081/v1", "qwen2.5-vl-3b"),
-            "chat": _ep("http://127.0.0.1:8081/v1", "qwen2.5-vl-3b"),
+            "vision": _ep(endpoints.a_model_v1(), "qwen2.5-vl-3b"),
+            "chat": _ep(endpoints.a_model_v1(), "qwen2.5-vl-3b"),
         },
         "note": "首次使用前把两个 GGUF 放到 models/，运行 scripts/start_model_a.ps1；没有模型时可用 mock 端点跑通链路。",
     },
     "B": {
         "label": "B · NVIDIA 12GB 单 7B",
         "description": "Ollama 单 7B 负责定位/读屏/判断；适合 3060 12G / 4070 / 5060 12G。",
-        "base_url": "http://127.0.0.1:11434/v1",
+        "base_url": endpoints.ollama_v1(),
         "api_key": "local",
         "model": "qwen2.5vl:7b",
         "timeout": 300,
@@ -92,16 +94,16 @@ DEFAULT_PROFILES: Dict[str, Any] = {
         "max_image_width": 1600,
         "models": {"ground": "qwen2.5vl:7b", "vision": "qwen2.5vl:7b", "chat": "qwen2.5vl:7b"},
         "endpoints": {
-            "ground": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
-            "vision": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
-            "chat": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+            "ground": _ep(endpoints.ollama_v1(), "qwen2.5vl:7b", timeout=300),
+            "vision": _ep(endpoints.ollama_v1(), "qwen2.5vl:7b", timeout=300),
+            "chat": _ep(endpoints.ollama_v1(), "qwen2.5vl:7b", timeout=300),
         },
         "note": "首次选这个档位会自动下载 qwen2.5vl:7b（约4.7GB）；N 卡走 CUDA。",
     },
     "B8": {
         "label": "B8 · 入门 8GB 单 3B",
         "description": "Qwen2.5-VL-3B（Ollama）单模型，同时负责定位/读屏/判断；8GB 显存够用。",
-        "base_url": "http://127.0.0.1:11434/v1",
+        "base_url": endpoints.ollama_v1(),
         "api_key": "local",
         "model": "qwen2.5vl:3b",
         "timeout": 300,
@@ -109,16 +111,16 @@ DEFAULT_PROFILES: Dict[str, Any] = {
         "max_image_width": 1280,
         "models": {"ground": "qwen2.5vl:3b", "vision": "qwen2.5vl:3b", "chat": "qwen2.5vl:3b"},
         "endpoints": {
-            "ground": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:3b", timeout=300),
-            "vision": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:3b", timeout=300),
-            "chat": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:3b", timeout=300),
+            "ground": _ep(endpoints.ollama_v1(), "qwen2.5vl:3b", timeout=300),
+            "vision": _ep(endpoints.ollama_v1(), "qwen2.5vl:3b", timeout=300),
+            "chat": _ep(endpoints.ollama_v1(), "qwen2.5vl:3b", timeout=300),
         },
         "note": "包内已带 3B；N 卡 8GB 走 CUDA，无 N 卡走 CPU / Vulkan。",
     },
     "B16": {
         "label": "B16 · 16GB 双模型",
         "description": "Ollama 7B 读屏/判断 + 3B 定位；适合 5060 Ti 16GB / 4070 Ti Super。",
-        "base_url": "http://127.0.0.1:11434/v1",
+        "base_url": endpoints.ollama_v1(),
         "api_key": "local",
         "model": "qwen2.5vl:7b",
         "timeout": 300,
@@ -126,16 +128,16 @@ DEFAULT_PROFILES: Dict[str, Any] = {
         "max_image_width": 1600,
         "models": {"ground": "qwen2.5vl:3b", "vision": "qwen2.5vl:7b", "chat": "qwen2.5vl:7b"},
         "endpoints": {
-            "ground": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:3b", timeout=300),
-            "vision": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
-            "chat": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+            "ground": _ep(endpoints.ollama_v1(), "qwen2.5vl:3b", timeout=300),
+            "vision": _ep(endpoints.ollama_v1(), "qwen2.5vl:7b", timeout=300),
+            "chat": _ep(endpoints.ollama_v1(), "qwen2.5vl:7b", timeout=300),
         },
         "note": "3B 随包已带，首次选这个档位会补下 7B（约4.7GB）。",
     },
     "B24": {
         "label": "B24 · 24GB+ 单 7B 高分辨率",
         "description": "Ollama 7B 常驻，高分辨率读屏；适合 3090 / 4090 / 5090。",
-        "base_url": "http://127.0.0.1:11434/v1",
+        "base_url": endpoints.ollama_v1(),
         "api_key": "local",
         "model": "qwen2.5vl:7b",
         "timeout": 300,
@@ -143,9 +145,9 @@ DEFAULT_PROFILES: Dict[str, Any] = {
         "max_image_width": 1800,
         "models": {"ground": "qwen2.5vl:7b", "vision": "qwen2.5vl:7b", "chat": "qwen2.5vl:7b"},
         "endpoints": {
-            "ground": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
-            "vision": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
-            "chat": _ep("http://127.0.0.1:11434/v1", "qwen2.5vl:7b", timeout=300),
+            "ground": _ep(endpoints.ollama_v1(), "qwen2.5vl:7b", timeout=300),
+            "vision": _ep(endpoints.ollama_v1(), "qwen2.5vl:7b", timeout=300),
+            "chat": _ep(endpoints.ollama_v1(), "qwen2.5vl:7b", timeout=300),
         },
         "note": "首次选这个档位会自动下载 qwen2.5vl:7b（约4.7GB）；24GB 显存更宽裕。",
     },
@@ -174,7 +176,7 @@ DEFAULTS: Dict[str, Any] = {
     "model_profiles": DEFAULT_PROFILES,
     "llm": {
         "provider": "local",
-        "base_url": "http://127.0.0.1:8081/v1",
+        "base_url": endpoints.a_model_v1(),
         "api_key": "local",
         "model": "qwen2.5-vl-3b",
         "temperature": 0.2,
@@ -247,21 +249,30 @@ DEFAULTS: Dict[str, Any] = {
     "minimind": {
         "enabled": False,
         "prefer": False,
-        "endpoint": "http://127.0.0.1:11434/v1",
+        "endpoint": endpoints.ollama_v1(),
         "model": "minimind-cua",
         "timeout": 30,
         "note": "64M MiniMind 动作小脑；明确意图由确定性规则先判定，模糊动作才交给小脑；enabled=true 时作为视觉模型失败后的兜底。",
     },
     "gateway": {
+        "_note": "allow_desktop_actions 打开后，任何持有 token 的本机程序都能让电脑点鼠标；allow_browser_eval 打开后可在本机浏览器执行任意脚本。两个默认都关，用完记得改回。",
         "enabled": True,
         "host": "127.0.0.1",
         "port": 8766,
         "auto_start": True,
         "allow_desktop_actions": False,
+        "allow_browser_eval": False,
         "token_file": "runtime/gateway_token.txt",
         "max_body_mb": 12,
     },
     "opencore": {"host": "127.0.0.1", "port": 8765, "auto_worker": False},
+    # 本机端点集中配置：换端口只改这里，其余模块一律问 xiaoying.endpoints 要。
+    # 老配置里指向 11434/8081 的地址会自动跟着改写到这里的端口。
+    "endpoints": {
+        "ollama_host": "127.0.0.1",
+        "ollama_port": 11434,
+        "a_model_port": 8081,
+    },
     # 内置浏览器（WebView2）：代理 / 账号隔离 / 自定义 UA。
     # 本批先落配置位与参数派生；宿主命令行接通、上传/下载事件挂接在下一批实机验证。
     "browser": {
@@ -365,6 +376,22 @@ def _merge(base: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
         else:
             out[k] = v
     return out
+
+
+def _rewrite_endpoints(node: Any) -> Any:
+    """把配置里指向本机默认端口的地址改写到 endpoints 段当前配的端口。
+
+    只改 127.0.0.1/localhost 且端口是出厂默认（11434/8081）的 URL，
+    用户手填的 8000、7860 之类原样保留。这样换端口只改一处，旧配置自动跟着走。
+    """
+    from . import endpoints
+    if isinstance(node, str):
+        return endpoints.rewrite_local_url(node)
+    if isinstance(node, dict):
+        return {k: _rewrite_endpoints(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_rewrite_endpoints(v) for v in node]
+    return node
 
 
 def _pick_profile(cfg: Dict[str, Any], name: str | None = None) -> tuple[str, Dict[str, Any]]:
@@ -472,6 +499,14 @@ def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
         if shared.startswith("d:\\xiaoyingai") or shared.startswith("d:\\小莹ai"):
             sand["shared_folder"] = "runtime/shared"
     except Exception:
+        pass
+    try:
+        from . import endpoints
+        endpoints.apply(cfg)
+        if endpoints.ollama_port() != endpoints.DEFAULT_OLLAMA_PORT or \
+                endpoints.a_model_port() != endpoints.DEFAULT_A_MODEL_PORT:
+            cfg = _rewrite_endpoints(cfg)
+    except Exception:  # 端点迁移失败不能拦启动，回落字面量
         pass
     apply_active_profile(cfg)
     try:

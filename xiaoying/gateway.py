@@ -41,6 +41,8 @@ from PIL import Image
 
 from .action_protocol import parse as parse_action, validate as validate_action, execute as execute_action
 from .config import ROOT
+from . import __version__
+from . import swallow
 from .ops import Ctx, run_op
 from .screen import Shot, capture
 from .vision import LLM, OCR
@@ -107,6 +109,9 @@ class GatewayServer:
         self.host = str(gw.get("host") or "127.0.0.1")
         self.port = int(gw.get("port") or 8766)
         self.allow_actions = bool(gw.get("allow_desktop_actions", False))
+        # 浏览器 eval 默认关闭：它等于「拿到 token 就能在本机浏览器里执行任意脚本」，
+        # 同源可以读页面里的一切。只在明确需要调试时开，且必须带 token。
+        self.allow_eval = bool(gw.get("allow_browser_eval", False))
         self.max_body = int(gw.get("max_body_mb", 12)) * 1024 * 1024
         token_file = Path(cfg.get("_path", ROOT / "config.json")).parent / str(
             gw.get("token_file") or "runtime/gateway_token.txt")
@@ -126,6 +131,20 @@ class GatewayServer:
         self.token = self._load_or_create_token()
         if not self.token:
             self.allow_actions = False
+        # 启动时把「危险开关」喊出来，别让它在配置里默默生效。
+        try:
+            from . import app_log
+            if self.allow_actions:
+                app_log.record("warn", "gateway", None,
+                               "gateway.allow_desktop_actions 已开启：任何持有 token 的本机程序"
+                               "都能让电脑点鼠标、敲键盘。用完请关掉。")
+            if self.allow_eval:
+                app_log.record("warn", "gateway", None,
+                               "gateway.allow_browser_eval 已开启：/api/browser/eval 可以执行任意脚本。")
+            app_log.record("info", "gateway", None,
+                           f"网关 {self.url} 已启动 · token 文件 {self.token_file}")
+        except Exception as e:
+            swallow.note("gateway:145", e, level=swallow.MANUAL)
         gateway = self
 
         class Handler(_Handler):
@@ -142,8 +161,8 @@ class GatewayServer:
             try:
                 self.httpd.shutdown()
                 self.httpd.server_close()
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("gateway:163", e, level=swallow.MANUAL)
             self.httpd = None
             self.thread = None
 
@@ -210,10 +229,10 @@ class GatewayServer:
             if mtime:
                 try:
                     stamp.write_text(mtime, encoding="utf-8")
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                except Exception as e:
+                    swallow.note("gateway:231", e, level=swallow.MANUAL)
+        except Exception as e:
+            swallow.note("gateway:233", e, level=swallow.MANUAL)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -260,6 +279,10 @@ class _Handler(BaseHTTPRequestHandler):
             if path in ("/api/health", "/api/status"):
                 self._json(200, self._health())
             elif path == "/api/profiles":
+                # 档位里有各端点的 base_url（含本机端口/路径），不再匿名可读。
+                if not self._token_ok():
+                    self._err(401, "缺少或错误的 X-Xiaoying-Token")
+                    return
                 self._json(200, self._profiles())
             elif path == "/api/capabilities":
                 self._json(200, self._capabilities())
@@ -281,6 +304,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._err(401, "缺少或错误的 X-Xiaoying-Token")
                 return
             body = self._read_json()
+            # 高风险动作留审计：谁、调了哪个接口、是不是空跑。
+            # 出事时不用再猜「刚才那一下是谁点的」。
+            self._audit(path, body)
             if path.startswith("/api/browser/"):
                 self._json(200, self._browser_api(path.rsplit("/", 1)[-1], body))
             elif path.startswith("/api/fastmoss/"):
@@ -315,6 +341,25 @@ class _Handler(BaseHTTPRequestHandler):
             self._err(403, str(e))
         except Exception as e:
             self._err(500, f"{type(e).__name__}: {e}", trace=traceback.format_exc()[-800:])
+
+    def _audit(self, path: str, body: Dict[str, Any]) -> None:
+        """只记真正会动电脑/动数据的接口，查询类不记，免得日志被刷满。"""
+        risky = ("/api/cua/action", "/api/cua/run", "/api/nodes/run",
+                 "/api/workflows/run", "/api/browser/eval")
+        if path not in risky:
+            return
+        try:
+            from . import app_log
+            hint = ""
+            if path.endswith("/eval"):
+                hint = f" js={len(str(body.get('js') or ''))}字符"
+            elif path.endswith(("/action", "/run")):
+                name = body.get("type") or body.get("name") or body.get("workflow") or ""
+                hint = f" 目标={name} 空跑={bool(body.get('dry_run', False))}"
+            app_log.record("warn", "gateway.audit", None,
+                           f"{path} 来自 {self.client_address[0]}{hint}")
+        except Exception as e:
+            swallow.note("gateway:360", e, level=swallow.MANUAL)
 
     def _read_json(self) -> Dict[str, Any]:
         n = int(self.headers.get("Content-Length", "0") or 0)
@@ -359,6 +404,17 @@ class _Handler(BaseHTTPRequestHandler):
         if action == "rows":
             return b.rows(int(body.get("max", 50) or 50))
         if action == "eval":
+            if not self.server_ref.allow_eval:
+                raise PermissionError(
+                    "浏览器 eval 未开启：这条接口能执行任意脚本，默认关闭。"
+                    "确实需要调试时在 config.json 的 gateway 段设 allow_browser_eval=true，"
+                    "用完改回 false。")
+            try:
+                from . import app_log
+                app_log.record("warn", "gateway.eval", None,
+                               f"执行了浏览器脚本（{len(str(body.get('js') or ''))} 字符）")
+            except Exception as e:
+                swallow.note("gateway:415", e, level=swallow.MANUAL)
             return b.eval(str(body.get("js") or "null"))
         if action == "press":
             return b.press(str(body.get("key") or "enter"))
@@ -414,14 +470,17 @@ class _Handler(BaseHTTPRequestHandler):
                         "error": ocr._err}
         return {
             "ok": True,
-            "app": "小莹智能工作台 v3.23.0",
-            "version": "3.23.0",
+            "app": "小莹智能工作台",
+            "version": __version__,
             "active_profile": cfg.get("active_profile"),
             "profile_label": (cfg.get("llm") or {}).get("_profile_label"),
             "llm": llm.describe(),
             "ocr": ocr_info,
-            "gateway": {"url": self.server_ref.url, "allow_desktop_actions": self.server_ref.allow_actions,
-                        "token_required": bool(self.server_ref.token)},
+            "gateway": {"url": self.server_ref.url,
+                        "allow_desktop_actions": self.server_ref.allow_actions,
+                        "allow_browser_eval": self.server_ref.allow_eval,
+                        "token_required": bool(self.server_ref.token),
+                        "token_file": str(self.server_ref.token_file)},
             "time": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
 
@@ -436,15 +495,16 @@ class _Handler(BaseHTTPRequestHandler):
     def _capabilities(self) -> Dict[str, Any]:
         caps = {"gateway": True, "workflow": True, "cua_nodes": 5, "sdk": True,
                 "builtin_browser": True, "browser_engine": "WebView2",
-                "browser_actions": ["open", "click", "input", "text", "rows", "eval",
-                                    "press", "wait", "screenshot", "show", "close", "panel"],
+                "browser_actions": (["open", "click", "input", "text", "rows", "press", "wait",
+                                     "screenshot", "show", "close", "panel"]
+                                    + (["eval"] if self.server_ref.allow_eval else [])),
                 "fastmoss_api": True, "fastmoss_api_base": "https://openapi.fastmoss.com",
                 "fastmoss_actions": ["status", "key", "test", "search", "panel"]}
         try:
             from .rpa_engine import HybridDesktopEngine
             caps.update(HybridDesktopEngine().capabilities())
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("gateway:505", e, level=swallow.MANUAL)
         return {"ok": True, "capabilities": caps, "gateway": self.server_ref.url}
 
     def _activate(self, body: Dict[str, Any]) -> Dict[str, Any]:

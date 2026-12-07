@@ -554,6 +554,17 @@ class CockpitHost:
                 pass
 
     def _build(self) -> None:
+        """宿主线程主体：拉起 Chromium，然后交给消息泵常驻。
+
+        原来是一个 398 行的函数，五件事挤在一起，出事时无法判断卡在哪一段。
+        现在按真实顺序分五段，每一段都能单独读、单独计时：
+            初始化 Chromium（_build 本身 + 下面的环境创建）
+            挂事件（_wire_core_events）
+            嵌进 Tk（_embed_child）
+            等首帧（_navigate_first_paint）
+            常驻消息泵（_pump_loop）
+        拆分只搬代码不改逻辑：日志文案、等待时长、异常兜底都保持原样。
+        """
         import clr  # noqa: F401
         clr.AddReference(str(_LIB / "Microsoft.Web.WebView2.Core.dll"))
         clr.AddReference(str(_LIB / "Microsoft.Web.WebView2.WinForms.dll"))
@@ -649,6 +660,20 @@ class CockpitHost:
             self._ctrl = None
             _log("controller 不可用: " + str(exc)[:120])
         _log(f"core ready {time.time() - t_core:.2f}s ctrl={self._ctrl is not None}")
+
+        self._wire_core_events(core)
+        self._embed_child(form, wv)
+        self._navigate_first_paint(core, Application)
+        self._pump_loop(core, form, Application)
+
+    def _wire_core_events(self, core) -> None:
+        """挂上网页消息 / 导航完成 / 进程崩溃自愈 / 虚拟域名映射。
+
+        这几条是宿主的“神经系统”：消息走 on_message 回 Tk，导航完成才回灌待执行 JS，
+        进程崩溃自动重载（90 秒内 3 次就停手，避免屏幕一直闪）。
+        """
+        from Microsoft.Web.WebView2.Core import CoreWebView2HostResourceAccessKind
+
         if self.on_message:
             def _on_msg(sender, args):
                 try:
@@ -754,6 +779,12 @@ class CockpitHost:
         except Exception:
             _log("vhost map failed " + traceback.format_exc()[-300:])
 
+    def _embed_child(self, form, wv) -> None:
+        """把 WinForm 窗口 SetParent 进 Tk 画布，并先消化排队中的挂父/尺寸命令。
+
+        顺序很关键：先按最终尺寸挂好再导航，页面才不用在 800x600 上先长出来、
+        再重排到 1916x1159（实测白等 1.3~1.6 秒）。
+        """
         # 嵌入 Tk：嵌 Form（Dock=Fill 的 wv 会跟着 Form 布局走），不直接动 wv 的 HWND
         tk_hwnd = int(self.tk_widget.winfo_id())
         def _h(p):
@@ -803,6 +834,12 @@ class CockpitHost:
         if _pre:
             _log(f"pre-navigate 消化 {len(_pre)} 条命令 {time.time() - t_pre:.2f}s")
 
+    def _navigate_first_paint(self, core, Application) -> None:
+        """导航到入口页，等首帧落屏，再对外宣告 ready。
+
+        导航完成前整块是纯白，这里最多等 2 秒，期间露出的是 Tk 深底画布，
+        比闪一下白屏好看得多。
+        """
         core.Navigate(self.start_url or f"https://{self.vhost}/{self.entry}")
         # 等首帧：导航完成前整块是纯白，这里最多等 2 秒，期间露出 Tk 深底画布。
         t_nav = time.time()
@@ -821,6 +858,12 @@ class CockpitHost:
         self._cb_ready()
         _log("cockpit ready")
 
+    def _pump_loop(self, core, form, Application) -> None:
+        """常驻消息泵：取命令、执行、闲时做心跳自愈与空闲闸门。
+
+        这是整个宿主最热的一段循环，改动前请先跑 scripts/smoke_cockpit_host.py，
+        它会让真实 WebView2 起来并等一次 ready。
+        """
         # 消息泵
         deferred = []
         last_size = (0, 0)
@@ -951,4 +994,3 @@ class CockpitHost:
             form.Dispose()
         except Exception:
             pass
-

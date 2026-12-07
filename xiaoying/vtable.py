@@ -18,6 +18,8 @@ from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from . import smooth_scroll as smooth
+
 __all__ = ["VirtualTable"]
 
 
@@ -510,6 +512,8 @@ class VirtualTable(tk.Frame):
         self._redraw()
 
     def scroll_rows(self, rows: int) -> None:
+        if smooth.scroll(self._body, int(rows), on_step=self._redraw):
+            return
         self._body.yview_scroll(int(rows), "units")
         self._redraw()
 

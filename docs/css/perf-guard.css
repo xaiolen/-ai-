@@ -1,0 +1,58 @@
+/* 自适应降级层：页面自己量帧时，扛不住就自动卸掉最贵的装饰，扛得住就恢复。
+   只做"掉帧时牺牲装饰、不掉帧时保持高级感"，不改变任何布局与文案。 */
+
+/* 卡片一律不参与外层布局重算：滚动时只重绘自己那块，不牵动整页 */
+.card,
+.panel,
+.tile {
+  contain: layout paint;
+}
+
+/* perf-low：这段只在持续掉帧时挂上 <html>，正常机器永远不会看到 */
+html.perf-low .card,
+html.perf-low .panel,
+html.perf-low .tile {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .28) !important;
+}
+
+html.perf-low #stage::before,
+html.perf-low #stage::after,
+html.perf-low .grain,
+html.perf-low .noise {
+  display: none !important;
+}
+
+html.perf-low .glow,
+html.perf-low .halo {
+  display: none !important;
+}
+
+/* 降级时也保持玻璃的半透明层次：用静态渐变替代实时模糊，观感仍是玻璃，不是白板 */
+html.perf-low .card,
+html.perf-low .panel {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .075), rgba(255, 255, 255, .02));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.perf-low * {
+    animation-duration: .001ms !important;
+    transition-duration: .001ms !important;
+  }
+}
+
+/* 帧率贴片：F9 开关，慢帧自动浮出。刻意做成极简玻璃胶囊，不抢画面 */
+#xy-hud {
+  position: fixed; right: 14px; bottom: 12px; z-index: 2147483000;
+  padding: 5px 11px; border-radius: 999px;
+  font: 600 11px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  letter-spacing: .04em; color: #dfe9ff;
+  /* 刻意不用 backdrop-filter：贴片文字每 250ms 变一次，实时模糊会跟着重算，
+     在核显上会稳定掉一帧（实测 p95 13.4 -> 26.6）。实底渐变观感几乎一致，代价为零。 */
+  background: linear-gradient(180deg, rgba(18, 25, 40, .88), rgba(10, 15, 25, .92));
+  border: 1px solid rgba(140, 175, 255, .20);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}

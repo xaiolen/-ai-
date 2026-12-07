@@ -474,10 +474,28 @@ def _image_at(rows: list, idx: Any) -> str:
     return str((row or {}).get("主图") or "").strip()
 
 
+IMAGE_SEARCH_IS_LAST_STEP = True  # 1688 以图搜款是链条终点，之后一律人工
+
+
+def after_image_search_needs_human() -> bool:
+    """链条是否在"以图搜款"处交回人工。True 表示后面不再让 AI 自己挑款。"""
+    return IMAGE_SEARCH_IS_LAST_STEP
+
+
+def _handoff_1688(ui: Any, where: str) -> None:
+    """到站提示：把"AI 到此为止"这件事说清楚，避免又出现"指甲刀换成饼干"。"""
+    try:
+        app_log.info("handoff", "到 1688 以图搜款（%s），后续人工挑款" % where)
+    except Exception as e:
+        swallow.note("web_actions:_handoff_1688", e)
+    toast(ui, "已经到 1688 以图搜款这一步，后面的挑款由你手动点（AI 不再替你选）。", "info")
+
+
 def _start_img_search(ui: Any, img: str, where: str) -> None:
     def go() -> None:
         try:
             ui._open_1688_by_image(img)
+            _handoff_1688(ui, where)
         except Exception as exc:
             app_log.error("web-img-search", exc, where)
             toast(ui, "打开 1688 图搜失败。", "error")

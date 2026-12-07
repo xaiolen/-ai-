@@ -31,9 +31,11 @@ except Exception:  # 极少数精简运行库缺少 Pillow 时，主页退回纯
 
 from . import fastmoss_api, selection_data, selection_store, selection_calibration, theme, __version__
 from . import app_log
+from . import swallow
 from .vtable import VirtualTable
 from . import auto_login
 from . import imagefetch, glass, activity
+from . import smooth_scroll as smooth
 from .cursor_layer import cursor_layer
 from .browser import browser
 from .config import load_config
@@ -3927,8 +3929,11 @@ class Workbench(tk.Toplevel):
         if not delta:
             return "break"
         steps = max(1, int(abs(delta) / 120 + 0.5)) if abs(delta) >= 120 else 1
+        signed = -steps * 3 if delta > 0 else steps * 3
+        if smooth.scroll(text, signed):
+            return "break"
         try:
-            text.yview_scroll(-steps * 3 if delta > 0 else steps * 3, "units")
+            text.yview_scroll(signed, "units")
         except Exception:
             pass
         return "break"
@@ -3988,7 +3993,10 @@ class Workbench(tk.Toplevel):
             return
         try:
             steps = max(1, round(abs(acc) / 120)) * 3
-            self.page_canvas.yview_scroll(-steps if acc > 0 else steps, "units")
+            signed = -steps if acc > 0 else steps
+            if smooth.scroll(self.page_canvas, signed):
+                return
+            self.page_canvas.yview_scroll(signed, "units")
         except Exception:
             pass
 
@@ -4246,6 +4254,7 @@ class Workbench(tk.Toplevel):
         self.page_scroll = ttk.Scrollbar(self.selection_view, orient="vertical",
                                          command=self.page_canvas.yview)
         self.page_canvas.configure(yscrollcommand=self.page_scroll.set)
+        smooth.bind_scrollbar(self.page_canvas, self.page_scroll)
         self.page_scroll.pack(side="right", fill="y")
         self.page_canvas.pack(side="left", fill="both", expand=True)
         self.page = tk.Frame(self.page_canvas, bg=C["bg"])
@@ -4267,6 +4276,23 @@ class Workbench(tk.Toplevel):
         self.selection_view.tkraise()
         self._set_rail_active("selection")
 
+        # 下面按“壳 → 页头 → 平台条 → 筛选 → 运行 → 结果 → 日志”顺序装配。
+        # 拆件的意义不只是行数：改运行区不用再滚过 300 行表格列定义。
+        # 顺序不能改——Tk 的 pack(side=...) 是“先到先占边”，结果区先占左边、
+        # 日志区再占右边，反了就会把表格挤成一条缝。
+        self._build_selection_head()
+        self._build_platform_bar()
+        self._build_filter_card()
+        self._build_run_panel()
+        bottom = self._build_results_tree()
+        self._build_log_panel(bottom)
+        self._refresh_unified_status()
+        self._refresh_calibration_label()
+        self.after(250, self._refresh_auth_async)
+        self.after(900, self._show_onboarding_once)
+
+    def _build_selection_head(self) -> None:
+        """页头：标题 + 返回工作台 / 1688 采购 / 状态文案。"""
         TechHeader(self.page, height=64, title="小莹半自动选品").pack(fill="x")
 
         nav = tk.Frame(self.page, bg=C["bg"])
@@ -4280,6 +4306,8 @@ class Workbench(tk.Toplevel):
         tk.Label(nav, textvariable=self.status_var, bg=C["bg"], fg=C["sub"],
                  font=_font(10)).pack(side="right")
 
+    def _build_platform_bar(self) -> None:
+        """平台切换胶囊（FastMoss / 郑和 / 飞瓜）+ 登录状态。"""
         # 平台切换：胶囊标签，不再用两块占满整行的大卡片
         pbar = tk.Frame(self.page, bg=C["bg"])
         pbar.pack(fill="x", padx=22, pady=(4, 2))
@@ -4303,6 +4331,8 @@ class Workbench(tk.Toplevel):
         tk.Label(pbar, textvariable=self.auth_var, bg=C["bg"], fg=C["sub"],
                  font=_font(8)).pack(side="right", padx=(10, 4))
 
+    def _build_filter_card(self) -> None:
+        """筛选卡外壳；具体筛选项由 _render_filters 在切平台时重建。"""
         # 筛选区
         fcard = tk.Frame(self.page, bg=C["line"], padx=1, pady=1)
         fcard.pack(fill="x", padx=22, pady=(6, 4))
@@ -4322,6 +4352,8 @@ class Workbench(tk.Toplevel):
         self.filter_body = tk.Frame(self.filter_card, bg=C["panel"])
         self.filter_body.pack(fill="x", padx=14, pady=(0, 4))
 
+    def _build_run_panel(self) -> None:
+        """运行卡：模式、跑榜区间、开始/暂停/停止、体验工具条、进度条。"""
         # 运行区
         rcard = tk.Frame(self.page, bg=C["line"], padx=1, pady=1)
         rcard.pack(fill="x", padx=22, pady=(4, 2))
@@ -4459,6 +4491,73 @@ class Workbench(tk.Toplevel):
         tk.Label(prow, textvariable=self.scope_var, bg=C["panel"], fg=C["sub"],
                  font=_font(8)).pack(side="right", padx=10)
 
+    def _apply_table_style(self) -> None:
+        """ttk 暗色主题：Treeview / 进度条 / 滚动条 / 输入框 / 下拉列表。
+
+        单独一个方法是因为它纯配置、无依赖，跟列怎么排无关；
+        以后换主题只改这里，不用碰表格装配。
+        """
+        style = ttk.Style(self)
+        try:
+            # Windows 默认 vista 主题会强制 Treeview 白底；clam 才能吃到暗色配置
+            style.theme_use("clam")
+            style.configure("Tech.Treeview", background=C["panel"], foreground=C["text"],
+                            rowheight=52, fieldbackground=C["panel"], borderwidth=0,
+                            font=_font(10))
+            style.configure("Tech.Treeview.Heading", background=C["panel2"], foreground=C["text"],
+                            font=_font(10, "bold"), relief="flat", padding=(8, 4))
+            style.map("Tech.Treeview", background=[("selected", C["accent2"])],
+                      foreground=[("selected", "#FFFFFF")])
+            style.configure("Tech.Horizontal.TProgressbar", troughcolor=C["panel2"],
+                            background=C["accent"], borderwidth=0, thickness=10)
+            # 其他弹窗里的普通 Treeview 也跟随暗色，避免白底表格突然出现
+            style.configure("Treeview", background=C["panel"], fieldbackground=C["panel"],
+                            foreground=C["text"], borderwidth=0)
+            style.configure("Treeview.Heading", background=C["panel2"],
+                            foreground=C["text"], relief="flat")
+            style.map("Treeview", background=[("selected", C["accent2"])],
+                      foreground=[("selected", "#FFFFFF")])
+            # 滚动条也走暗玻璃，避免 clam 默认浅灰条破坏整体
+            for orient in ("Vertical", "Horizontal"):
+                style.configure(f"{orient}.TScrollbar", background=C["panel2"],
+                                troughcolor=C["bg"], bordercolor=C["bg"],
+                                arrowcolor=C["sub"], relief="flat")
+                style.map(f"{orient}.TScrollbar",
+                          background=[("active", C["accent2"]), ("!disabled", C["panel2"])],
+                          arrowcolor=[("active", C["text"])])
+            # 输入框/下拉：clam 默认是浅灰白底，在深色页上像贴了张白纸，统一压成深色
+            style.configure("TEntry", fieldbackground=C["panel2"], foreground=C["text"],
+                            insertcolor=C["text"], bordercolor=C["line"],
+                            lightcolor=C["line"], darkcolor=C["line"], borderwidth=1,
+                            relief="flat", padding=(6, 4))
+            style.map("TEntry", fieldbackground=[("disabled", C["bg"])],
+                      foreground=[("disabled", C["sub"])])
+            style.configure("TCombobox", fieldbackground=C["panel2"], background=C["panel2"],
+                            foreground=C["text"], arrowcolor=C["accent"],
+                            bordercolor=C["line"], lightcolor=C["line"], darkcolor=C["line"],
+                            selectbackground=C["accent2"], selectforeground="#FFFFFF",
+                            padding=(6, 4))
+            style.map("TCombobox",
+                      fieldbackground=[("readonly", C["panel2"]), ("disabled", C["bg"])],
+                      foreground=[("readonly", C["text"]), ("disabled", C["sub"])],
+                      background=[("active", C["hover"]), ("readonly", C["panel2"])],
+                      arrowcolor=[("active", C["accent"])])
+            try:
+                # 下拉展开的列表是 Listbox（tcl 层面），单独给它上色，否则一拉就白一片
+                self.tk.eval(f"option add *TCombobox*Listbox.background {C['panel2']}")
+                self.tk.eval(f"option add *TCombobox*Listbox.foreground {C['text']}")
+                self.tk.eval(f"option add *TCombobox*Listbox.selectBackground {C['accent2']}")
+                self.tk.eval(f"option add *TCombobox*Listbox.selectForeground #FFFFFF")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _build_results_tree(self) -> tk.Frame:
+        """结果表 + 结果闭环工具条 + 列定义与 ttk 暗色样式。
+
+        返回底部容器 `bottom`，供日志区接着往右挂（pack 顺序不能反）。
+        """
         # 结果与日志
         bottom = tk.Frame(self.page, bg=C["panel"])
         bottom.pack(fill="both", expand=True, padx=22, pady=(4, 14))
@@ -4525,61 +4624,7 @@ class Workbench(tk.Toplevel):
                 pass
         tk.Label(loop, textvariable=self.calib_var, bg=C["panel2"], fg=C["sub"],
                  font=_font(8)).pack(side="left", padx=(6, 0))
-        style = ttk.Style(self)
-        try:
-            # Windows 默认 vista 主题会强制 Treeview 白底；clam 才能吃到暗色配置
-            style.theme_use("clam")
-            style.configure("Tech.Treeview", background=C["panel"], foreground=C["text"],
-                            rowheight=52, fieldbackground=C["panel"], borderwidth=0,
-                            font=_font(10))
-            style.configure("Tech.Treeview.Heading", background=C["panel2"], foreground=C["text"],
-                            font=_font(10, "bold"), relief="flat", padding=(8, 4))
-            style.map("Tech.Treeview", background=[("selected", C["accent2"])],
-                      foreground=[("selected", "#FFFFFF")])
-            style.configure("Tech.Horizontal.TProgressbar", troughcolor=C["panel2"],
-                            background=C["accent"], borderwidth=0, thickness=10)
-            # 其他弹窗里的普通 Treeview 也跟随暗色，避免白底表格突然出现
-            style.configure("Treeview", background=C["panel"], fieldbackground=C["panel"],
-                            foreground=C["text"], borderwidth=0)
-            style.configure("Treeview.Heading", background=C["panel2"],
-                            foreground=C["text"], relief="flat")
-            style.map("Treeview", background=[("selected", C["accent2"])],
-                      foreground=[("selected", "#FFFFFF")])
-            # 滚动条也走暗玻璃，避免 clam 默认浅灰条破坏整体
-            for orient in ("Vertical", "Horizontal"):
-                style.configure(f"{orient}.TScrollbar", background=C["panel2"],
-                                troughcolor=C["bg"], bordercolor=C["bg"],
-                                arrowcolor=C["sub"], relief="flat")
-                style.map(f"{orient}.TScrollbar",
-                          background=[("active", C["accent2"]), ("!disabled", C["panel2"])],
-                          arrowcolor=[("active", C["text"])])
-            # 输入框/下拉：clam 默认是浅灰白底，在深色页上像贴了张白纸，统一压成深色
-            style.configure("TEntry", fieldbackground=C["panel2"], foreground=C["text"],
-                            insertcolor=C["text"], bordercolor=C["line"],
-                            lightcolor=C["line"], darkcolor=C["line"], borderwidth=1,
-                            relief="flat", padding=(6, 4))
-            style.map("TEntry", fieldbackground=[("disabled", C["bg"])],
-                      foreground=[("disabled", C["sub"])])
-            style.configure("TCombobox", fieldbackground=C["panel2"], background=C["panel2"],
-                            foreground=C["text"], arrowcolor=C["accent"],
-                            bordercolor=C["line"], lightcolor=C["line"], darkcolor=C["line"],
-                            selectbackground=C["accent2"], selectforeground="#FFFFFF",
-                            padding=(6, 4))
-            style.map("TCombobox",
-                      fieldbackground=[("readonly", C["panel2"]), ("disabled", C["bg"])],
-                      foreground=[("readonly", C["text"]), ("disabled", C["sub"])],
-                      background=[("active", C["hover"]), ("readonly", C["panel2"])],
-                      arrowcolor=[("active", C["accent"])])
-            try:
-                # 下拉展开的列表是 Listbox（tcl 层面），单独给它上色，否则一拉就白一片
-                self.tk.eval(f"option add *TCombobox*Listbox.background {C['panel2']}")
-                self.tk.eval(f"option add *TCombobox*Listbox.foreground {C['text']}")
-                self.tk.eval(f"option add *TCombobox*Listbox.selectBackground {C['accent2']}")
-                self.tk.eval(f"option add *TCombobox*Listbox.selectForeground #FFFFFF")
-            except Exception:
-                pass
-        except Exception:
-            pass
+        self._apply_table_style()
         cols = ("rank", "title", "link", "search", "gmv", "sold", "pop", "creators", "logistics",
                 "price", "shipping", "commission", "sales", "delta",
                 "ai", "advice", "state", "action")
@@ -4675,7 +4720,10 @@ class Workbench(tk.Toplevel):
             font=_font(10), justify="center")
         self.empty_label.place(relx=0.5, rely=0.56, anchor="center")
         self._update_empty()
+        return bottom
 
+    def _build_log_panel(self, bottom: tk.Frame) -> None:
+        """右下运行日志：只读 Text + 自己接管的滚轮。"""
         right = tk.Frame(bottom, bg=C["line"], padx=1, pady=1, width=330)
         right.pack(side="right", fill="both", padx=(8, 0))
         right.pack_propagate(False)
@@ -4687,6 +4735,7 @@ class Workbench(tk.Toplevel):
                                 font=("Consolas", 9), wrap="word", height=12)
         ls = ttk.Scrollbar(logf, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=ls.set, state="disabled")
+        smooth.bind_scrollbar(self.log_text, ls)
         self.log_text.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=(0, 8))
         ls.pack(side="right", fill="y", pady=(0, 8), padx=(0, 6))
         self.log_text.tag_configure("warn", foreground="#b07300")
@@ -4695,10 +4744,6 @@ class Workbench(tk.Toplevel):
         # 只读 Text（state=disabled）不会响应滚轮，自己接管
         for seq, d in (("<MouseWheel>", 0), ("<Button-4>", -1), ("<Button-5>", 1)):
             self.log_text.bind(seq, lambda e, dd=d: self._wheel_text(self.log_text, e, dd))
-        self._refresh_unified_status()
-        self._refresh_calibration_label()
-        self.after(250, self._refresh_auth_async)
-        self.after(900, self._show_onboarding_once)
 
     # ------------------------------------------------------------ 选品体验增强
     def _trace_estimate(self) -> None:
@@ -5670,6 +5715,17 @@ class Workbench(tk.Toplevel):
         self._auto_login_then_run(cfg)
 
     def _launch_pipeline(self, cfg: Dict[str, Any]) -> None:
+        # 采集侧开关（空跑 / 总时长 / 详情等待 / 续采）从 config.json 的 selection 段带进来；
+        # 页面上填的同名参数优先，保证"页面能临时覆盖配置"。
+        try:
+            full = getattr(self, "cfg", None) or load_config()
+            extra = (full or {}).get("selection")
+            if isinstance(extra, dict):
+                merged = dict(extra)
+                merged.update(cfg)
+                cfg = merged
+        except Exception as e:
+            app_log.record("warn", "selection.launch", e, "读取 selection 段失败，按页面参数跑")
         self.run_meta = dict(cfg)
         self._resume_cfg = dict(cfg)
         self._run_error = False
@@ -6112,8 +6168,10 @@ class Workbench(tk.Toplevel):
 
     def _insert_values(self, row: Dict[str, Any]) -> None:
         rank = str(row.get("排名") or "")
-        price = row.get("售价下限") or 0
-        price_max = row.get("售价上限") or 0
+        # 数值列一律先过 num() 再格式化：曾出现佣金是 "12%" 字串直接 float() 抛
+        # ValueError，被 _refresh_tree 的宽 catch 吞掉，整张表变 0 行还没提示。
+        price = selection_data.num(row.get("售价下限"))
+        price_max = selection_data.num(row.get("售价上限"))
         if price_max and price_max != price:
             price_text = f"{row.get('币种','')}{price:g}-{price_max:g}"
         elif price:
@@ -6130,8 +6188,8 @@ class Workbench(tk.Toplevel):
             state += "·待核"
         ai_text = f"{row.get('AI分', '')} {row.get('AI等级', '')}".strip()
         advice = str(row.get("跟品建议") or "")
-        commission = row.get("佣金比例")
-        commission_text = f"{float(commission):g}%" if selection_data.num(commission) else "—"
+        commission = selection_data.num(row.get("佣金比例"))
+        commission_text = f"{commission:g}%" if commission else "—"
         sales_text = self._fmt(row.get("近7天销量"))
         scope = str(row.get("销量口径") or "")
         if sales_text:
@@ -6449,15 +6507,27 @@ class Workbench(tk.Toplevel):
             self._row_data.clear()
             pending = [row for row in self._rows_for_display() if self._matches(row)]
             self._drain_tree_rows(pending, 0)
-        except Exception:
+        except Exception as e:
+            # 这里就是"佣金填 12% → _insert_values 抛错 → 整表 0 行、无提示"那个点。
+            # 表刷新失败必须说出来，否则用户会以为"没数据"。
+            swallow.note("selection_ui._refresh_tree", e, level=swallow.MANUAL)
             self._update_empty()
+            try:
+                self.log(f"表格刷新失败：{type(e).__name__}: {e}（数据没丢，改好后点刷新即可）", "error")
+                self.status_var.set("表格刷新失败，详见日志")
+            except Exception as e2:
+                swallow.note("selection_ui._refresh_tree.notify", e2, level=swallow.RETRY)
 
     def _drain_tree_rows(self, pending: List[Dict[str, Any]], start: int,
-                         batch: int = 400) -> None:
+                         batch: int = 0) -> None:
         """分批把选品行灌进表格；每批之间让出主线程，避免一次性插入上千行卡顿。
 
         同 _drain_prod_rows：Canvas 表插入很便宜，贵的是一帧重绘，批数越少越快。
+        批大小按机器自适应：4 核以下 200、8 核以上 600，不再一律 400。
         """
+        if not batch:
+            cores = os.cpu_count() or 4
+            batch = 200 if cores <= 4 else (600 if cores >= 8 else 400)
         tree = getattr(self, "tree", None)
         if tree is None:
             return

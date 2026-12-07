@@ -29,6 +29,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from xiaoying import endpoints
+
 APP_NAME = "小莹AI"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{C4E7B2A1-9D35-4A8C-B6F1-7E2A5C9D3B08}_is1"
 CORE_FILES = [
@@ -156,7 +158,7 @@ def _cfg_model(cfg: Dict[str, Any]) -> str:
 
 
 def _cfg_base(cfg: Dict[str, Any]) -> str:
-    return str((cfg.get("llm") or {}).get("base_url") or "http://127.0.0.1:11434/v1")
+    return str((cfg.get("llm") or {}).get("base_url") or endpoints.ollama_v1())
 
 
 def _python_exe() -> Optional[Path]:
@@ -273,13 +275,13 @@ def check_all() -> List[Dict[str, Any]]:
                            "自动使用 CPU/3B 轻量档，不影响启动"))
 
     # Ollama / 模型 / 端点
-    tags = _http_json("http://127.0.0.1:11434/api/tags", 2.5)
+    tags = _http_json(f"{endpoints.ollama_base()}/api/tags", 2.5)
     names = [str(m.get("name") or "") for m in (tags.get("models") or []) if isinstance(m, dict)]
     if tags.get("models") is not None:
-        items.append(_item("ollama", "Ollama 服务", True, f"11434 已就绪 · {len(names)} 个模型"))
+        items.append(_item("ollama", "Ollama 服务", True, f"{endpoints.ollama_port()} 已就绪 · {len(names)} 个模型"))
     else:
         items.append(_item("ollama", "Ollama 服务", False,
-                           "11434 连不上（模型调用会失败）",
+                           f"{endpoints.ollama_port()} 连不上（模型调用会失败）",
                            "自动修复会启动 runtime\\ollama\\ollama.exe serve"))
     model = _cfg_model(cfg)
     if names:
@@ -299,7 +301,7 @@ def check_all() -> List[Dict[str, Any]]:
             items.append(_item("endpoint", "模型端点", True, base))
         else:
             items.append(_item("endpoint", "模型端点", False, f"{base} 不可达",
-                               "自动修复会切回 Ollama 11434 或重启服务"))
+                               f"自动修复会切回 Ollama {endpoints.ollama_netloc()} 或重启服务"))
     else:
         items.append(_item("endpoint", "模型端点", None, f"外部端点 {base}，需要联网/Key"))
 
@@ -404,7 +406,7 @@ def _log(msg: str, sink=None) -> None:
 
 def _start_ollama(sink=None) -> bool:
     """启动自带的 Ollama；已在跑就直接返回。"""
-    if _http_json("http://127.0.0.1:11434/api/tags", 2).get("models") is not None:
+    if _http_json(f"{endpoints.ollama_base()}/api/tags", 2).get("models") is not None:
         _log("Ollama 已在运行", sink)
         return True
     exe = ROOT / "runtime" / "ollama" / "ollama.exe"
@@ -412,7 +414,7 @@ def _start_ollama(sink=None) -> bool:
         _log("缺少 runtime/ollama/ollama.exe，无法自动启动", sink)
         return False
     env = dict(os.environ)
-    env["OLLAMA_HOST"] = "127.0.0.1:11434"
+    env["OLLAMA_HOST"] = endpoints.ollama_netloc()
     env["OLLAMA_MODELS"] = str(ROOT / "runtime" / "ollama_models")
     env["OLLAMA_KEEP_ALIVE"] = "30m"
     env.setdefault("OLLAMA_ORIGINS", "http://127.0.0.1,http://localhost")
@@ -427,7 +429,7 @@ def _start_ollama(sink=None) -> bool:
         _log(f"Ollama 启动失败：{e}", sink)
         return False
     for _ in range(60):
-        if _http_json("http://127.0.0.1:11434/api/tags", 1.5).get("models") is not None:
+        if _http_json(f"{endpoints.ollama_base()}/api/tags", 1.5).get("models") is not None:
             _log("Ollama 已自动拉起", sink)
             return True
         time.sleep(0.5)
@@ -440,7 +442,7 @@ def _pull_model(model: str, sink=None, timeout: int = 1800) -> bool:
     if not exe.exists():
         return False
     env = dict(os.environ)
-    env["OLLAMA_HOST"] = "127.0.0.1:11434"
+    env["OLLAMA_HOST"] = endpoints.ollama_netloc()
     env["OLLAMA_MODELS"] = str(ROOT / "runtime" / "ollama_models")
     _log(f"尝试补齐模型 {model}（首次约 3GB，可能需要几分钟）", sink)
     try:
@@ -481,7 +483,7 @@ def _run_selfcheck(fix: bool, sink=None, timeout: int = 900) -> bool:
 def _reset_ollama_model(model: str, sink=None) -> None:
     """让 Ollama 卸载卡住的模型；下一次调用会重新加载。"""
     try:
-        _http_post("http://127.0.0.1:11434/api/generate",
+        _http_post(f"{endpoints.ollama_base()}/api/generate",
                    {"model": model, "prompt": "", "keep_alive": 0}, timeout=8)
         _log(f"已请求卸载模型 {model}，下次会自动重载", sink)
     except Exception:
@@ -517,22 +519,22 @@ def quick_repair_model(root: Optional[Path] = None, reset: bool = False,
                     "changed": changed}
 
         names = [str(m.get("name") or "") for m in
-                 (_http_json("http://127.0.0.1:11434/api/tags", 2).get("models") or [])
+                 (_http_json(f"{endpoints.ollama_base()}/api/tags", 2).get("models") or [])
                  if isinstance(m, dict)]
         if not any(n == model or n.split(":")[0] == model.split(":")[0] for n in names):
             return {"ok": False, "message": f"模型 {model} 缺失，请运行「一键自检修复」补齐",
                     "changed": changed}
 
         # 端点不是 11434、或 A 档 8081 不通：直接拉回本机 Ollama
-        if base.startswith(("http://127.0.0.1", "http://localhost")) and "11434" not in base:
+        if endpoints.is_loopback(base) and str(endpoints.ollama_port()) not in base:
             try:
                 llm = cfg.setdefault("llm", {})
-                llm["base_url"] = "http://127.0.0.1:11434/v1"
+                llm["base_url"] = endpoints.ollama_v1()
                 llm["api_key"] = "local"
                 llm["model"] = model
                 eps = llm.setdefault("endpoints", {})
                 for k in ("ground", "vision", "chat"):
-                    eps.setdefault(k, {})["base_url"] = "http://127.0.0.1:11434/v1"
+                    eps.setdefault(k, {})["base_url"] = endpoints.ollama_v1()
                     eps[k]["api_key"] = "local"
                     eps[k]["model"] = model
                 cfg["active_profile"] = "B8"
@@ -540,11 +542,11 @@ def quick_repair_model(root: Optional[Path] = None, reset: bool = False,
                 tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
                 os.replace(tmp, cfg_path)
                 changed = True
-                _log("端点不通，已自动切回 Ollama 11434", sink)
+                _log(f"端点不通，已自动切回 Ollama {endpoints.ollama_netloc()}", sink)
             except Exception as e:
                 _log(f"切回 Ollama 失败：{e}", sink)
 
-        if not _http_json("http://127.0.0.1:11434/v1/models", 2.5).get("data"):
+        if not _http_json(f"{endpoints.ollama_v1()}/models", 2.5).get("data"):
             return {"ok": False, "message": "Ollama 已在跑，但 /v1 接口还没就绪，请再试一次",
                     "changed": changed}
         return {"ok": True, "message": "模型服务已恢复", "changed": changed}
@@ -574,7 +576,7 @@ def repair_all(sink=None, pull_model: bool = True) -> Dict[str, Any]:
     # 3) 模型缺失：拉取（只有磁盘够、网络通才做）
     cfg = load_cfg()
     model = _cfg_model(cfg)
-    tags = _http_json("http://127.0.0.1:11434/api/tags", 2.5)
+    tags = _http_json(f"{endpoints.ollama_base()}/api/tags", 2.5)
     names = [str(m.get("name") or "") for m in (tags.get("models") or []) if isinstance(m, dict)]
     if pull_model and tags.get("models") is not None and \
             not any(n == model or n.split(":")[0] == model.split(":")[0] for n in names):

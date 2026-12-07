@@ -88,6 +88,8 @@ class CosmicFlow:
         self.lower = bool(lower)
         self._rng = random.Random(seed if seed is not None else int(time.time() * 1000))
         self._alive = True
+        self._paused = False
+        self._pause_n = 0
         self._phase = self._rng.random() * math.tau
         self._tick = 0
         self._job = None
@@ -121,6 +123,23 @@ class CosmicFlow:
             self.canvas.tag_raise(self.tag, item)
         except Exception:
             pass
+
+    def pause(self) -> None:
+        """暂停重绘但保留调度链：滚动/拖拽这类连续操作期间把主线程让出来。
+
+        用计数而不是布尔：滚动节流会 pause→resume，网页层盖满窗口时也会
+        pause，两者嵌套时后发生的那次 resume 不能把前者的暂停解开。
+        """
+        self._pause_n += 1
+        self._paused = True
+
+    def resume(self) -> None:
+        """恢复绘制。重置时间基准，避免暂停期间累积的 dt 让星点瞬移。"""
+        self._pause_n = max(0, self._pause_n - 1)
+        if self._pause_n:
+            return
+        self._paused = False
+        self._last_t = 0.0
 
     # -------------------------------------------------------------- lifecycle
     def _on_destroy(self, event=None) -> None:
@@ -269,6 +288,10 @@ class CosmicFlow:
         self._job = None
         if not self._alive:
             return
+        if self._paused:
+            # 滚动时让位：只续调度，不移动任何图元，也不重绘画布
+            self._schedule()
+            return
         try:
             if not self.canvas.winfo_exists():
                 self.stop()
@@ -361,6 +384,8 @@ class AuroraStrip(tk.Canvas):
         self._phase = 0.0
         self._job = None
         self._alive = True
+        self._paused = False
+        self._pause_n = 0
         self.bind("<Destroy>", self._on_destroy, add="+")
         if LIGHT_THEME:
             # 浅色模式：静态浅灰分隔线，不跑 45ms 起伏动画。
@@ -396,9 +421,21 @@ class AuroraStrip(tk.Canvas):
                 return
         except Exception:
             return
+        if self._paused:
+            # 滚动期间停笔：不重画极光，只保住调度链
+            self._schedule()
+            return
         self._phase += 0.055
         self._paint()
         self._schedule()
+
+    def pause(self) -> None:
+        self._pause_n += 1
+        self._paused = True
+
+    def resume(self) -> None:
+        self._pause_n = max(0, self._pause_n - 1)
+        self._paused = self._pause_n > 0
 
     def _paint(self) -> None:
         self.delete("aurora")

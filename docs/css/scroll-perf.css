@@ -1,0 +1,19 @@
+/* 滚动期这一层现在只保留一条：不要二次平滑。
+ *
+ * 历史：这里曾经在滚动时把全页毛玻璃（backdrop-filter）、卡片投影、噪点层、以及
+ * `*` 上的所有动画临时下线，想法是"滚动时省掉重特效"。真窗口实测把这个想法否了：
+ *   · 开/关 backdrop-filter，静止帧时都是 13.3 / 13.4ms，一样（见 docs/架构说明.md 7.1）；
+ *   · 而"下线/恢复"这个动作本身，一次就是整页重新算样式 + 整页重绘，
+ *     滚轮密集时一秒能触发二十几次，p95 直接冲到 40ms、最长 133ms —— 越滚越顿。
+ * 结论：滚动期不换视觉，只让 canvas 那边跳过重画（`window.__xyScrolling`，纯 JS 布尔量）。
+ */
+html {
+  scroll-behavior: auto; /* 交给系统原生滚动，别做二次平滑 */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

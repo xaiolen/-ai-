@@ -331,6 +331,16 @@ if __name__ == "__main__":
             threading.excepthook = _thread_hook
         except Exception:
             pass
+        # 统一日志落盘 + 全局异常钩子（含子线程）。
+        # 注意顺序：必须在上面挂完 _thread_hook 之后再 setup——logsetup 会接管
+        # sys/threading.excepthook，并把「原来的钩子」串在自己后面调用，
+        # 顺序反了 _thread_hook 就会被覆盖掉。
+        try:
+            from xiaoying.logsetup import setup as _setup_log, log_path as _log_path
+            _setup_log()
+            print(f"[日志] {_log_path()}")
+        except Exception:
+            pass
 
         # 运行资源（models / ollama / webview2 / playwright）不再在这里同步等待：
         # 以前缺资源就弹模态进度窗，窗口不关主界面永远出不来（首装要盯着 5GB 下载）。

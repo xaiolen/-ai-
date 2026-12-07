@@ -3,34 +3,31 @@
 <head>
 <script>
 /* __XY_FPS_GOVERNOR__ */
-/* 全界面帧率上限 120：180Hz 面板实测能跑到 181 帧，这里把 rAF 钉在 120（操作时）、
-   3 秒没人碰就降到 60，省 GPU 但不影响看着的流畅度。
+/* 统一 rAF 队列（只做"一帧判一次、一次全执行"，不做限帧）。
+   为什么不再限帧：限帧的档位必须能整除屏幕刷新率，否则节奏会变成
+   "13ms、27ms、13ms、27ms"——数值上还是 60 帧，看着一顿一顿
+   （75Hz 屏实测 p50 13.4 / p95 26.7，这就是"卡卡的"最直接来源）。
+   省 GPU 改成不制造顿感的办法：静置时漏斗半频重绘（间隔恒定）、
+   持续掉帧时由 perf-guard 摘掉装饰。
    实现要点：所有回调排进同一个队列，一帧只判一次节拍、一次性全部执行。
    旧版给每个回调各挂一条 rAF 链、共用同一个 last 时间戳，两条链互相把对方的
    节拍吃成 0，最后谁都不再被调用——页面看着就是卡死（实测 1 秒 0 帧）。 */
 (function () {
-  var CAP_ACTIVE = 120, CAP_IDLE = 90, IDLE_MS = 3000, EPS = 1.0;
+  var IDLE_MS = 3000;
   var nativeRaf = window.requestAnimationFrame.bind(window);
-  var seq = 1, jobs = {}, running = false, nextDue = 0;
+  var seq = 1, jobs = {}, running = false;
   var lastActive = performance.now();
   ['pointerdown','pointermove','wheel','keydown','touchstart','scroll'].forEach(function (ev) {
     window.addEventListener(ev, function () { lastActive = performance.now(); }, { passive: true });
   });
-  function capNow() { return performance.now() - lastActive < IDLE_MS ? CAP_ACTIVE : CAP_IDLE; }
+  // 给页面自己用：静置判定（漏斗靠它决定要不要半频）
+  window.__xyIdle = function () { return performance.now() - lastActive >= IDLE_MS; };
+
   function schedule() {
     if (!running) { running = true; nativeRaf(frame); }
   }
   function frame(ts) {
     running = false;
-    var period = 1000 / capNow();
-    // 按"下一帧该到的时间"排队，而不是简单隔帧跳。
-    // 180Hz 面板上，隔一帧跳过只能得到 180→90 两档；按时间预算三帧里放两帧，
-    // 才能真正落在 120 帧（实测 89.9 → 120）。
-    if (ts < nextDue - EPS) {
-      schedule();
-      return;
-    }
-    nextDue = Math.max(nextDue + period, ts);
     var batch = jobs;
     jobs = {};
     for (var id in batch) {
@@ -236,6 +233,11 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 .gaxis .ax{display:flex;justify-content:space-between}
 </style>
 <link rel="stylesheet" href="../css/apple.css">
+<link rel="stylesheet" href="../css/scroll-perf.css">
+<script src="../js/scroll-perf.js" defer></script>
+<link rel="stylesheet" href="../css/polish.css">
+<link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
+<script src="../js/perf-hud.js" defer></script>
 </head>
 <body>
 <div id="viewport"><div id="stage">
@@ -988,8 +990,17 @@ reg('chartFunnel2', funnelOpt(function(p,d){
 
   function loop(){
     raf=requestAnimationFrame(loop);
+    // 滚动的那一百多毫秒里不重画漏斗：canvas 是全页最贵的一层，
+    // 跟滚动抢主线程就是"手指在动、画面一顿一顿"的来源。人手一停就自然恢复。
+    // 读 JS 布尔量，不做 class 查询：查 class 会强制读一次样式树，滚动期每帧都查是白花。
+    if(window.__xyScrolling) return;
+    if(window.__xyLow) return;
+    // 静置时半频重绘：节奏仍是均匀的（间隔恒定），但 GPU 少画一半。
+    // 注意不能靠"压帧率"省电——那会造成 13/27 交替帧，反而更顿。
+    if(window.__xyIdle && window.__xyIdle() && (funnelSkip++ & 1)) return;
     draw(performance.now());
   }
+  var funnelSkip = 0;
 
   function sync(){
     var sec=canvas.closest?canvas.closest('.page'):null;
@@ -1442,6 +1453,16 @@ window.addEventListener('resize', function(){
   }, 120);
 });
 var INIT_PAGE = 'overview';
+
+/* perf-guard（docs/js/perf-guard.js）判定这台机器持续掉帧时会抛 xy-perf。
+   降级期间停掉漏斗的逐帧重绘：它一帧要画渐变+描边+文字，是整页最贵的一层。 */
+window.__xyLow = false;
+window.addEventListener('xy-perf', function (e) {
+  window.__xyLow = !!(e.detail && e.detail.low);
+  if (!window.__xyLow && window.CVFunnel && window.CVFunnel.resize) {
+    try { window.CVFunnel.resize(); } catch (err) { window.__xyLow = false; }
+  }
+});
 tick(); setInterval(tick, 1000); fitStage();
 if(window.CVFunnel) window.CVFunnel.init();
 setPlatform('dy');

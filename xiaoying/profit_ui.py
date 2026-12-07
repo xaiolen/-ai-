@@ -11,6 +11,7 @@ from tkinter import ttk, font as tkfont
 from typing import Any, Dict, List, Tuple
 
 from . import theme
+from . import smooth_scroll as smooth
 
 C = theme.C
 FAM = theme.pick_family()
@@ -367,6 +368,7 @@ class ProfitPage(tk.Frame):
         self.canvas = tk.Canvas(wrap, bg=C["panel"], highlightthickness=0, bd=0)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=sb.set)
+        smooth.bind_scrollbar(self.canvas, sb)
         sb.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
         self.body = tk.Frame(self.canvas, bg=C["panel"])
@@ -407,6 +409,8 @@ class ProfitPage(tk.Frame):
                 if d == 0:
                     return "break"
                 steps = -3 if d > 0 else 3
+            if smooth.scroll(self.canvas, steps):
+                return "break"
             self.canvas.yview_scroll(steps, "units")
             return "break"
         except Exception:

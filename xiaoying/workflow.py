@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .ops import OP_MAP, Ctx, Result, run_op, substitute_vars
 from . import step_guard
+from . import swallow
 from . import backoff
 
 
@@ -215,8 +216,8 @@ class Runner:
         if p.get("retries") not in (None, ""):
             try:
                 return max(0, int(float(p.get("retries"))))
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("workflow:218", e, level=swallow.MANUAL)
         rt = (self.ctx.cfg or {}).get("runtime") or {}
         try:
             return max(0, int(float(rt.get("step_retries", 1))))
@@ -243,8 +244,8 @@ class Runner:
                                      "step_name": step.display(), "type": step.type,
                                      "risk": step_guard.risk_level(step),
                                      "params": step_guard.redact(step.params or {})}
-        except Exception:
-            pass
+        except Exception as e:
+            swallow.note("workflow:246", e, level=swallow.MANUAL)
         t_start = time.time()
         key = ""
         if self.store is not None and self.idem:
@@ -393,8 +394,8 @@ class Runner:
                 b = int(float(p.get("loop_end_index", 0) or 0))
                 if b > 0:
                     frame["values"] = frame["values"][a:b]
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("workflow:396", e, level=swallow.MANUAL)
         elif bid == "workflow.loop_dict":
             frame["values"] = list((r.data or {}).get("items") or [])
         elif bid == "workflow.while":
@@ -526,8 +527,8 @@ class Runner:
             try:
                 if getattr(self.debug, "wf", None) is not wf:
                     self.debug.bind(wf, self.ctx, enabled=bool(getattr(self.debug, "enabled", True)))
-            except Exception:
-                pass
+            except Exception as e:
+                swallow.note("workflow:529", e, level=swallow.MANUAL)
         try:
             return self._run_impl(wf, resume_state)
         except Exception as e:
