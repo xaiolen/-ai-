@@ -1370,6 +1370,60 @@ def latest_rows(platform: str, limit: int = 0, country: str = "",
         conn.close()
 
 
+def set_purchase_price(platform: str, key: str, price: float, source: str = "1688手动录入",
+                       note: str = "") -> Dict[str, Any]:
+    """人工从 1688 拿到真实采购价后回填。
+
+    为什么单独一个入口：链条到你手动以图搜款就结束，采购价只有你能给。
+    这个价一进库，利润页的「估算单件净利」才算真账；在此之前它一直是估的。
+    只改 payload_json 里的采购价三个字段，不动销量/佣金等平台数据。
+    """
+    init_db()
+    out: Dict[str, Any] = {"ok": False, "reason": "", "商品ID": "", "标题": "",
+                           "1688采购价": None, "采购价来源": ""}
+    try:
+        value = float(price)
+    except (TypeError, ValueError):
+        out["reason"] = "价格不是数字：%s" % price
+        return out
+    if value <= 0:
+        out["reason"] = "价格必须大于 0"
+        return out
+    want = str(key or "").strip()
+    if not want:
+        out["reason"] = "没有给商品ID或商品键"
+        return out
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM products WHERE platform=? AND (product_id=? OR product_key=?) "
+            "ORDER BY last_seen DESC LIMIT 1", (platform, want, want)).fetchone()
+        if row is None:
+            out["reason"] = "本机库里没有这个商品（平台=%s，ID=%s）" % (platform, want)
+            return out
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except Exception:
+            payload = {}
+        label = "%s%s" % (source, ("｜" + note) if note else "")
+        payload["1688采购价"] = round(value, 2)
+        payload["采购价来源"] = label
+        payload["采购价录入时间"] = _now()
+        conn.execute("UPDATE products SET payload_json=? WHERE platform=? AND product_key=?",
+                     (json.dumps(payload, ensure_ascii=False), platform, row["product_key"]))
+        conn.commit()
+        out.update({"ok": True, "商品ID": str(row["product_id"] or ""),
+                    "标题": str(row["title"] or ""), "1688采购价": round(value, 2),
+                    "采购价来源": label})
+        return out
+    except Exception as exc:
+        out["reason"] = "%s: %s" % (type(exc).__name__, exc)
+        app_log.warn("selection-store", "回填采购价失败：%s" % out["reason"])
+        return out
+    finally:
+        conn.close()
+
+
 def delete_products(items: List[Tuple[str, str]]) -> int:
     """按 (platform, product_key) 从本机商品库删除，返回实际处理的条数。
 
