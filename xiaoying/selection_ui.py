@@ -3747,12 +3747,15 @@ class Workbench(tk.Toplevel):
                 b.show()
                 # 等上传控件就绪（约 8 秒，0.5 秒轮询一次），避免页面没加载完就注入。
                 ready = False
-                for _ in range(16):
-                    chk = b.call("eval", {"js": js_find}, timeout=10)
+                # 退避轮询：页面通常 0.2–0.5 秒就绪，固定 0.5 秒×16 次要白等最多 8 秒。
+                delay = 0.15
+                for _ in range(12):
+                    chk = b.call("eval", {"js": js_find}, timeout=4)
                     if chk.get("result") in (True, "yes"):
                         ready = True
                         break
-                    time.sleep(0.5)
+                    time.sleep(delay)
+                    delay = min(delay * 1.6, 1.2)
                 if ready:
                     up = b.call("upload_files", {"files": [local]}, timeout=10)
                     click = b.call("eval", {"js": js_click}, timeout=10)
@@ -3828,7 +3831,7 @@ class Workbench(tk.Toplevel):
                   "$i=[System.Drawing.Image]::FromFile('" + path.replace("'", "''") + "');"
                   "[System.Windows.Forms.Clipboard]::SetImage($i)")
             r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
-                               capture_output=True, timeout=20,
+                               capture_output=True, timeout=10,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return r.returncode == 0
         except Exception as exc:
@@ -6960,12 +6963,12 @@ class Workbench(tk.Toplevel):
             try:
                 from PIL import Image, ImageTk
                 import io
-                import urllib.request as _ur
                 if path.lower().startswith("http"):
-                    req = _ur.Request(path, headers={"User-Agent": "Mozilla/5.0",
-                                                     "Referer": "https://www.fastmoss.com/"})
-                    with _ur.urlopen(req, timeout=15) as resp:
-                        data = resp.read(8 * 1024 * 1024)
+                    # 统一走 imagefetch：curl 优先、magic 校验、6 秒超时、8MB 上限，
+                    # 不再各处各写一份 urlopen（超时/UA/Referer 不一致）。
+                    data = imagefetch.fetch_bytes(path, timeout=6, max_bytes=8 * 1024 * 1024)
+                    if not data:
+                        raise RuntimeError("图片下载失败或不是有效图片")
                     im = Image.open(io.BytesIO(data)).convert("RGB")
                 else:
                     im = Image.open(path).convert("RGB")
@@ -7570,12 +7573,10 @@ class Workbench(tk.Toplevel):
             try:
                 from PIL import Image, ImageTk
                 import io
-                import urllib.request as _ur
                 if path.lower().startswith("http"):
-                    req = _ur.Request(path, headers={"User-Agent": "Mozilla/5.0",
-                                                     "Referer": "https://www.fastmoss.com/"})
-                    with _ur.urlopen(req, timeout=12) as resp:
-                        data = resp.read(8 * 1024 * 1024)
+                    data = imagefetch.fetch_bytes(path, timeout=6, max_bytes=8 * 1024 * 1024)
+                    if not data:
+                        raise RuntimeError("图片下载失败或不是有效图片")
                     im = Image.open(io.BytesIO(data)).convert("RGB")
                 else:
                     im = Image.open(path).convert("RGB")
