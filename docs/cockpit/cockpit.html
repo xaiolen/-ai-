@@ -1773,6 +1773,7 @@ function __pullReset(){
 }
 
 var __live = false;
+    var __proof = null;
   window.XY = {
     platform: function(k){ try{ setPlatform(k); return true; }catch(e){ return false; } },
     page: function(k){ try{ setPage(k); return true; }catch(e){ return false; } },
@@ -1784,11 +1785,27 @@ var __live = false;
         return true;
       }catch(e){ return false; }
     },
-    goLive: function(label){
+    goLive: function(label, proof){
+      // 真实数据必须有出处：来源 + 抓取时间 + 条数，缺一个就不许把标签写成"实时"
+      if(!proof || !proof.source || !proof.fetched_at || !(Number(proof.rows) > 0)) return false;
       __live = true;
+      __proof = proof;
       try{
         var tag = document.getElementById('pf-tag');
-        if(tag){ tag.className = 'tag'; tag.textContent = label || '实时数据'; }
+        if(tag){
+          tag.className = 'tag';
+          tag.textContent = (label || '实时数据') + ' · ' + proof.source + ' · ' + proof.rows + ' 条';
+          tag.title = '抓取时间 ' + proof.fetched_at;
+        }
+        return true;
+      }catch(e){ return false; }
+    },
+    proof: function(){ return __proof || null; },
+    backToDemo: function(label){
+      __live = false; __proof = null;
+      try{
+        var tag = document.getElementById('pf-tag');
+        if(tag){ tag.className = 'tag gy'; tag.textContent = label || '示例数据'; }
         return true;
       }catch(e){ return false; }
     },
