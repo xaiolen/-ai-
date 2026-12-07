@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import os
 import threading
 import time
 from pathlib import Path
@@ -24,28 +25,65 @@ _BACKUP_COUNT = 7
 _lock = threading.Lock()
 _logger: Optional[logging.Logger] = None
 _log_path: Optional[Path] = None
+_dir: Optional[Path] = None
+_our_handler: Optional[logging.Handler] = None
+
+
+def _target_dir() -> Path:
+    """日志目录：默认 runtime/logs，环境变量 XIAOYING_LOG_DIR 可改写。
+
+    支持改写是为了跑测试时不往真实日志里塞假错误——之前的测试就把
+    「测试点: ValueError」写进了 app 日志，体检时被当成真实故障统计。
+    """
+    env = os.environ.get("XIAOYING_LOG_DIR", "").strip()
+    return Path(env) if env else LOG_DIR
 
 
 def _ensure_logger() -> logging.Logger:
-    global _logger, _log_path
-    if _logger is not None:
+    global _logger, _log_path, _dir, _our_handler
+    want = _target_dir()
+    if _logger is not None and _dir == want:
         return _logger
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    _log_path = LOG_DIR / f"app_{time.strftime('%Y%m%d')}.log"
+    want.mkdir(parents=True, exist_ok=True)
     lg = logging.getLogger("xiaoying")
     lg.setLevel(logging.DEBUG)
     lg.propagate = False
-    # 避免重复挂 handler（模块被反复 import / 进程内重建）。
-    for h in list(lg.handlers):
-        lg.removeHandler(h)
+    # 只摘掉本模块自己挂的 handler；别把别人（如 logsetup）挂的也一起清了，
+    # 否则日志会悄悄跳到另一个目录，排查时对不上号。
+    if _our_handler is not None:
+        try:
+            lg.removeHandler(_our_handler)
+            _our_handler.close()
+        except Exception:
+            pass
+        _our_handler = None
+    _log_path = want / f"app_{time.strftime('%Y%m%d')}.log"
     handler = logging.handlers.RotatingFileHandler(
         str(_log_path), maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT,
         encoding="utf-8", delay=True)
     handler.setFormatter(logging.Formatter(
         "%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S"))
     lg.addHandler(handler)
+    _our_handler = handler
+    _dir = want
     _logger = lg
     return lg
+
+
+def reset() -> None:
+    """丢掉本模块的 handler 与缓存，下一次写日志时按当前目录重建。"""
+    global _logger, _log_path, _dir, _our_handler
+    with _lock:
+        if _our_handler is not None:
+            try:
+                logging.getLogger("xiaoying").removeHandler(_our_handler)
+                _our_handler.close()
+            except Exception:
+                pass
+        _our_handler = None
+        _logger = None
+        _log_path = None
+        _dir = None
 
 
 def _safe_str(value: Any) -> str:
@@ -96,7 +134,7 @@ def error(where: str, exc: Any = None, msg: str = "") -> None:
 
 
 def log_dir() -> Path:
-    return LOG_DIR
+    return _log_path.parent if _log_path else _target_dir()
 
 
 def current_log_path() -> Optional[Path]:
