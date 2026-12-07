@@ -457,6 +457,16 @@ _JS_NEXT_PAGE = r"""
 })()
 """
 
+# 表格指纹：翻页后页码读不到时，用它判断"内容到底变没变"。
+# 只取行数 + 头两行的前 40 字，够区分页与页，又不把整页数据搬进内存。
+_JS_TABLE_SIG = r"""
+(() => {
+ const rows=[...document.querySelectorAll('table tbody tr')];
+ const cell=r=>String(r.innerText||'').replace(/\s+/g,' ').trim().slice(0,40);
+ return {ok:true, n:rows.length, sig:rows.slice(0,2).map(cell).join('|')};
+})()
+"""
+
 _JS_PAGE_STATE = r"""
 (() => {
  const act=document.querySelector('.ant-pagination-item-active');
@@ -1966,18 +1976,44 @@ class SelectionPipeline:
             _settle(browser(), 1.2)
         return res if isinstance(res, dict) else {}
 
+    def _table_sig(self) -> str:
+        """当前榜单表格的指纹（行数 + 头两行文本）。读不到返回空串。"""
+        try:
+            res = _safe_eval(browser(), _JS_TABLE_SIG, {}) or {}
+        except Exception as exc:
+            app_log.warn("selection-pipeline:table_sig", exc)
+            return ""
+        if isinstance(res, dict) and res.get("ok"):
+            return "%s#%s" % (res.get("n"), res.get("sig"))
+        return ""
+
     def _goto_page(self, page: int) -> bool:
         b = browser()
         if self.platform == "fastmoss":
             for attempt in range(3):
+                before = self._table_sig()
                 res = _safe_eval(b, _js(_JS_GOTO_FASTMOSS, page=page), {})
+                jumped = isinstance(res, dict) and res.get("ok")
+                if not jumped:
+                    # 跳页框没了（改版/未登录/虚拟滚动）就退回点「下一页」，
+                    # 比直接判失败多一条活路。
+                    nxt = _safe_eval(b, _JS_NEXT_PAGE, {})
+                    if not (isinstance(nxt, dict) and nxt.get("ok")):
+                        self.log(f"第 {page} 页：跳页框和下一页都点不到（{attempt + 1}/3）。", "warn")
+                        time.sleep(0.6)
+                        continue
+                    self.log(f"跳页框不可用，改用「下一页」尝试到第 {page} 页。", "warn")
                 actual = self._wait_page(page, 2.2)
-                if not (isinstance(res, dict) and res.get("ok")):
-                    continue
                 if actual == page:
                     return True
+                # 页码元素读不到时，用表格内容变化做第二证据：
+                # 以前这种情况直接判失败，导致明明翻过去了也停在上一页。
+                after = self._table_sig()
+                if actual == 0 and before and after and before != after:
+                    self.log(f"页码读不到，但表格内容已变化，按已到第 {page} 页继续。", "warn")
+                    return True
                 if actual == 0:
-                    self.log(f"翻页校验读不到当前页码（目标第 {page} 页），不能当成功，重试。", "error")
+                    self.log(f"翻页校验读不到当前页码，表格内容也没变（目标第 {page} 页），重试。", "error")
                 else:
                     self.log(f"翻页校验失败：目标第 {page} 页，实际第 {actual} 页，重试。", "warn")
                 time.sleep(0.8)
