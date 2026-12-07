@@ -27,6 +27,23 @@ _logger: Optional[logging.Logger] = None
 _log_path: Optional[Path] = None
 _dir: Optional[Path] = None
 _our_handler: Optional[logging.Handler] = None
+# 日志模块自己出错不能抛、也不能往自己身上写（会递归），
+# 所以留一小圈「最近出错」记录，供诊断时查看，而不是无声吞掉。
+_SWALLOWED: list = []
+
+
+def _note(where: str, exc: Any) -> None:
+    if len(_SWALLOWED) >= 20:
+        del _SWALLOWED[0]
+    try:
+        _SWALLOWED.append((where, "%s: %s" % (type(exc).__name__, exc)))
+    except Exception as inner:
+        _SWALLOWED.append((where, "记录失败: %s" % type(inner).__name__))
+
+
+def swallowed() -> list:
+    """最近 20 条日志模块内部错误，给体检/排查用。"""
+    return list(_SWALLOWED)
 
 
 def _target_dir() -> Path:
@@ -54,8 +71,8 @@ def _ensure_logger() -> logging.Logger:
         try:
             lg.removeHandler(_our_handler)
             _our_handler.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            _note("ensure_logger:remove_handler", exc)
         _our_handler = None
     _log_path = want / f"app_{time.strftime('%Y%m%d')}.log"
     handler = logging.handlers.RotatingFileHandler(
@@ -78,8 +95,8 @@ def reset() -> None:
             try:
                 logging.getLogger("xiaoying").removeHandler(_our_handler)
                 _our_handler.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                _note("reset:remove_handler", exc)
         _our_handler = None
         _logger = None
         _log_path = None
@@ -116,9 +133,9 @@ def record(level: str, where: str, exc: Any = None, msg: str = "") -> None:
         lvl = {"warn": logging.WARNING, "error": logging.ERROR,
                "info": logging.INFO}.get(level, logging.INFO)
         lg.log(lvl, text)
-    except Exception:
-        # 日志写入失败绝不能反噬主流程。
-        pass
+    except Exception as exc:
+        # 日志写入失败绝不能反噬主流程，但也不能无声——记进内部错误环。
+        _note("record", exc)
 
 
 def info(where: str, msg: str = "") -> None:
