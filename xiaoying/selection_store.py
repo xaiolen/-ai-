@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .selection_data import FIELDS, OUTPUT_DIR, csv_cell, num
+from . import data_source
+from . import app_log
 
 DB_PATH = OUTPUT_DIR / "selection_store.db"
 
@@ -1073,6 +1075,14 @@ class SelectionStore:
         new = dict(row)
         key = product_key(self.platform, new)
         now = _now()
+        # 出处闸门只做标注、不拦截：缺平台/商品ID/采集时间的行照旧写，
+        # 但要留一句「出处缺:xxx」，免得以后有人把这条数字当硬数据用。
+        gap = data_source.provenance_gap({**new, "平台": new.get("平台") or self.platform,
+                                          "采集时间": now})
+        if gap:
+            new["数据校验"] = data_source.stamp_provenance(new, gap)
+            app_log.warn("selection-store", "写入缺出处的行：%s（榜单=%s）"
+                         % ("/".join(gap), new.get("榜单") or "-"))
         # 兼容旧库：旧 key 里混入了类目，同一个商品会被当成新商品。
         # 优先按 product_id + 国家 + 榜单 找旧行，找到就沿用旧 key，避免拆行。
         old = None

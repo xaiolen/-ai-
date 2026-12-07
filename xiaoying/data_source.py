@@ -286,6 +286,42 @@ def can_show_numbers(key: str) -> Tuple[bool, str]:
 
 _REQUIRED = ("平台", "商品ID", "抓取时间")
 
+# 同一件事在不同层叫不同的名字：抓取层写「抓取时间」，选品库列叫「采集时间」，
+# 所以闸门必须认别名，否则一条真数据也会被当成没出处剔掉。
+_PROVENANCE_ALIASES = {
+    "平台": ("平台", "platform"),
+    "商品ID": ("商品ID", "商品id", "product_id", "product_key"),
+    "抓取时间": ("抓取时间", "采集时间", "最近采集时间", "observed_at", "fetched_at"),
+    "来源": ("来源", "source", "采集方式", "采集来源"),
+}
+
+
+def _pick(row: Dict[str, Any], field: str) -> str:
+    for name in _PROVENANCE_ALIASES.get(field, (field,)):
+        value = row.get(name)
+        if value is not None and str(value).strip() and str(value).strip() != "0":
+            return str(value).strip()
+    return ""
+
+
+def provenance_gap(row: Dict[str, Any]) -> List[str]:
+    """这条数据缺哪些出处字段。空列表＝出处齐全。不抛异常。"""
+    if not isinstance(row, dict):
+        return ["平台", "商品ID", "抓取时间"]
+    return [f for f in ("平台", "商品ID", "抓取时间") if not _pick(row, f)]
+
+
+def stamp_provenance(row: Dict[str, Any], gap: List[str] | None = None) -> str:
+    """把缺失项写进「数据校验」，让人一眼看到这条数字缺什么，而不是悄悄补 0。"""
+    gaps = provenance_gap(row) if gap is None else list(gap)
+    if not gaps:
+        return str(row.get("数据校验") or "")
+    note = "出处缺:" + "/".join(gaps)
+    old = str(row.get("数据校验") or "").strip().strip("；;")
+    if note in old:
+        return old
+    return (old + "；" + note).strip("；; ") if old else note
+
 
 def require_valid_rows(rows: Iterable[Dict[str, Any]], key: str = "") -> Tuple[List[Dict[str, Any]], int]:
     """只留「有出处」的行：平台、商品 ID、抓取时间缺一不可。返回 (保留, 剔掉数)。"""
@@ -295,10 +331,10 @@ def require_valid_rows(rows: Iterable[Dict[str, Any]], key: str = "") -> Tuple[L
         if not isinstance(row, dict):
             dropped += 1
             continue
-        if any(not str(row.get(f) or "").strip() for f in _REQUIRED):
+        if provenance_gap(row):
             dropped += 1
             continue
-        if key and not str(row.get("来源") or row.get("source") or "").strip():
+        if key and not _pick(row, "来源"):
             dropped += 1
             continue
         kept.append(row)
