@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .selection_data import FIELDS, OUTPUT_DIR, csv_cell, num
+from .selection_data import FIELDS, OUTPUT_DIR, csv_cell, num, estimate_profit
 from . import data_source
 from . import app_log
 
@@ -1409,6 +1409,12 @@ def set_purchase_price(platform: str, key: str, price: float, source: str = "168
         payload["1688采购价"] = round(value, 2)
         payload["采购价来源"] = label
         payload["采购价录入时间"] = _now()
+        # 采购价一改，利润必须当场重算：不然刷新页面看到的还是按成本率假设估的旧值，
+        # 等于你把真价填了、界面还在用假的。
+        recomputed = estimate_profit(payload)
+        for key in ("估算单件净利", "估算净利率", "利润口径", "可估算"):
+            if key in recomputed:
+                payload[key] = recomputed[key]
         conn.execute("UPDATE products SET payload_json=? WHERE platform=? AND product_key=?",
                      (json.dumps(payload, ensure_ascii=False), platform, row["product_key"]))
         conn.commit()

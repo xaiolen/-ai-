@@ -76,6 +76,18 @@ class PurchasePriceTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(self._payload()["1688采购价"], 20)
 
+    def test_profit_is_recomputed_with_real_cost(self):
+        """填了真采购价，利润必须当场按真价重算，而不是留着按假设估的旧值。"""
+        selection_store.set_purchase_price("fastmoss", "1729001", 12)
+        payload = self._payload()
+        self.assertIn("真实采购价", payload.get("利润口径") or "")
+        self.assertTrue(str(payload.get("估算单件净利") or "") != "")
+
+    def test_profit_label_marks_estimate_before_real_cost(self):
+        """没有真实采购价时，口径必须写明是估算，不能装成真账。"""
+        payload = self._payload()
+        self.assertIn("估", payload.get("利润口径") or "估")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2029,6 +2029,7 @@ class SelectionPipeline:
                 return False
             attempts = 0
             while current < page and attempts < page + 2:
+                before = self._table_sig()
                 res = _safe_eval(b, _JS_NEXT_PAGE, {})
                 self._wait_page(current + 1, 2.0)
                 if not (isinstance(res, dict) and res.get("ok")):
@@ -2036,6 +2037,14 @@ class SelectionPipeline:
                     return False
                 state = _safe_eval(b, _JS_PAGE_STATE_FEIGUA, {}) or {}
                 nxt = int(state.get("page") or 0) if isinstance(state, dict) else 0
+                if nxt == 0:
+                    # 页码元素读不到（改版常见），用表格内容变化判断是否真的翻过去了。
+                    after = self._table_sig()
+                    if before and after and before != after:
+                        self.log("飞瓜页码读不到，但表格内容已变化，按已翻页继续。", "warn")
+                        current += 1
+                        attempts += 1
+                        continue
                 if nxt == 0 or nxt <= current:
                     self.log(f"飞瓜翻页没有前进：当前第 {current} 页，目标第 {page} 页。", "error")
                     return False
@@ -2052,12 +2061,21 @@ class SelectionPipeline:
             return False
         attempts = 0
         while current < page and attempts < page + 2:
+            before = self._table_sig()
             res = _safe_eval(b, _JS_NEXT_PAGE, {})
             self._wait_page(current + 1, 2.0)
             if not (isinstance(res, dict) and res.get("ok")):
                 return False
             state = _safe_eval(b, _JS_PAGE_STATE, {}) or {}
             nxt = int(state.get("page") or 0) if isinstance(state, dict) else 0
+            if nxt == 0:
+                # 同飞瓜：页码读不到时用表格内容变化兜底，没变仍旧判失败。
+                after = self._table_sig()
+                if before and after and before != after:
+                    self.log("郑和页码读不到，但表格内容已变化，按已翻页继续。", "warn")
+                    current += 1
+                    attempts += 1
+                    continue
             if nxt == 0 or nxt <= current:
                 self.log(f"郑和翻页没有前进：当前第 {current} 页，目标第 {page} 页。", "error")
                 return False

@@ -82,5 +82,47 @@ class GotoPageFastmossTests(unittest.TestCase):
             self.assertFalse(obj._goto_page(5))
 
 
+class GotoPageSequentialTests(unittest.TestCase):
+    """飞瓜/郑和是逐页点「下一页」，页码读不到时也要能用内容变化兜底。"""
+
+    def _obj(self, platform, sig_values):
+        obj = _pipe(platform)
+        obj.pipe.sig_values = list(sig_values)
+        return obj
+
+    def test_feigua_accepts_when_rows_changed_but_page_unreadable(self):
+        obj = self._obj("feigua", ["10#第1页", "10#第2页"])
+        states = [{"page": 1}, {"page": 0}]
+        with mock.patch.object(SP, "_safe_eval",
+                               side_effect=[states[0], {"ok": True}, states[1]]), \
+                mock.patch.object(SP, "browser", return_value=object()), \
+                mock.patch.object(obj, "_wait_page", return_value=0):
+            self.assertTrue(obj._goto_page(2))
+
+    def test_feigua_rejects_when_rows_unchanged(self):
+        obj = self._obj("feigua", ["10#同上", "10#同上"])
+        with mock.patch.object(SP, "_safe_eval",
+                               side_effect=[{"page": 1}, {"ok": True}, {"page": 0}]), \
+                mock.patch.object(SP, "browser", return_value=object()), \
+                mock.patch.object(obj, "_wait_page", return_value=0):
+            self.assertFalse(obj._goto_page(2))
+
+    def test_zhenghe_accepts_when_rows_changed_but_page_unreadable(self):
+        obj = self._obj("zhenghe", ["10#第1页", "10#第2页"])
+        with mock.patch.object(SP, "_safe_eval",
+                               side_effect=[{"page": 1}, {"ok": True}, {"page": 0}]), \
+                mock.patch.object(SP, "browser", return_value=object()), \
+                mock.patch.object(obj, "_wait_page", return_value=0):
+            self.assertTrue(obj._goto_page(2))
+
+    def test_zhenghe_rejects_when_rows_unchanged(self):
+        obj = self._obj("zhenghe", ["10#同上", "10#同上"])
+        with mock.patch.object(SP, "_safe_eval",
+                               side_effect=[{"page": 1}, {"ok": True}, {"page": 0}]), \
+                mock.patch.object(SP, "browser", return_value=object()), \
+                mock.patch.object(obj, "_wait_page", return_value=0):
+            self.assertFalse(obj._goto_page(2))
+
+
 if __name__ == "__main__":
     unittest.main()
