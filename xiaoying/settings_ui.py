@@ -162,10 +162,19 @@ class ScrollBox(tk.Frame):
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
 
     def _wheel(self, e):
+        # 同一个事件会从控件一路冒泡到窗口，两级都绑着这只处理一次，否则一格滚动跑两次
+        if getattr(self, "_last_evt", None) is e:
+            return
+        self._last_evt = e
         first, last = self.canvas.yview()
         if first <= 0.001 and last >= 0.999:
             return
-        steps = int(-1 * (e.delta / 120)) * 2
+        delta = getattr(e, "delta", 0) or 0
+        if not delta:                       # X11 / 部分触控板发 Button-4、Button-5
+            delta = 120 if int(getattr(e, "num", 0) or 0) == 4 else -120
+        steps = int(-1 * (delta / 120)) * 2
+        if steps == 0:
+            return
         if smooth.scroll(self.canvas, steps):
             return
         self.canvas.yview_scroll(steps, "units")
@@ -296,6 +305,12 @@ class SettingsWindow(tk.Toplevel):
         self._build(W, H)
         self._show("model")
         self.bind("<Escape>", lambda _e: self.destroy())
+        # 兜底：滚轮落在任何子控件上都能滚当前页。
+        # 只靠给每个行控件绑 <MouseWheel> 靠不住——行是动态重建的，漏绑一个就"滚不动"，
+        # 而且用户根本不知道该把指针放到哪。绑在窗口上，靠 Tk 的 bindtags 传播接住。
+        self.bind("<MouseWheel>", self._wheel_anywhere, add="+")
+        self.bind("<Button-4>", self._wheel_anywhere, add="+")
+        self.bind("<Button-5>", self._wheel_anywhere, add="+")
 
     def _read_profile_into_vars(self):
         prof = self._mp.get(self.cfg, self.active)
@@ -377,6 +392,7 @@ class SettingsWindow(tk.Toplevel):
             w.destroy()
         box = ScrollBox(self.right)
         box.pack(fill="both", expand=True)
+        self._box = box          # 窗口级滚轮兜底用：滚哪都滚当前这页
         page = tk.Frame(box.body, bg=C["panel"])
         page.pack(fill="both", expand=True, pady=(0, 12))
         meta = dict((n[0], n) for n in self.NAV)[key]
@@ -386,6 +402,17 @@ class SettingsWindow(tk.Toplevel):
                  anchor="w").pack(fill="x", padx=24, pady=(0, 6))
         getattr(self, f"_page_{key}")(page)
         self.after(60, box.bind_wheel_all)
+
+    def _wheel_anywhere(self, e):
+        """窗口级兜底：指针落在行标题、开关、胶囊上都照样滚当前页。"""
+        box = getattr(self, "_box", None)
+        if box is None:
+            return
+        try:
+            box._wheel(e)
+        except Exception as exc:
+            from . import swallow
+            swallow.note("settings.wheel", exc)
 
     # -------------------------------------------------- 各页
     def _page_model(self, page):
