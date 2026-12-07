@@ -226,6 +226,7 @@ class SettingsWindow(tk.Toplevel):
     NAV = (
         ("model", "◈", "模型与端点", "AI 走哪台机器、用哪个模型"),
         ("ui", "◐", "界面与体验", "外观、鼠标、启动方式"),
+        ("keys", "⌘", "快捷键", "常用动作一键到手，都能改"),
         ("data", "▦", "数据与采集", "什么时候才真的去抓数据"),
         ("profit", "％", "利润口径", "成本假设、净利率下限"),
         ("tool", "⚒", "连接与工具", "浏览器、Excel、缓存"),
@@ -279,6 +280,18 @@ class SettingsWindow(tk.Toplevel):
                                        and not sel.get("locked", False))
         self.portable = tk.BooleanVar(value=bool((self.cfg.get("llm") or {})
                                                  .get("secret_portable", False)))
+        # 快捷键：改完先在内存里，点保存才落盘并重绑。
+        from . import hotkeys
+        self._keys = hotkeys.keys_of(self.cfg)
+        try:
+            self.report_days = int((self.cfg.get("reports") or {}).get("days") or 7)
+        except Exception:
+            self.report_days = 7
+        try:
+            from .data_source import strict_gate
+            self.strict = tk.BooleanVar(value=bool(strict_gate()))
+        except Exception:
+            self.strict = tk.BooleanVar(value=False)
 
         self._build(W, H)
         self._show("model")
@@ -443,7 +456,7 @@ class SettingsWindow(tk.Toplevel):
     def _page_data(self, page):
         group(page, "工作边界")
         Row(page, "☾", "不点「开始选品」就什么都不做",
-            "关掉后台预登录、预热、自动采集；按下开始才真的去抓数据",
+            "关掉预登录、预热、自动采集，按下才开始抓",
             control=lambda r: Switch(r, self.quiet))
         sep(page)
         group(page, "数据来源")
@@ -457,6 +470,53 @@ class SettingsWindow(tk.Toplevel):
         wrap.pack(fill="x", pady=8)
         button(wrap, "清理缓存",
                lambda: self.app._open_cache_cleaner(self)).pack(side="left", padx=24)
+
+        sep(page)
+        group(page, "数据出处")
+        Row(page, "⚖", "严格出处模式",
+            "缺出处的照进只标注；连 ID 和标题都没有才拦",
+            control=lambda r: Switch(r, self.strict))
+
+        sep(page)
+        group(page, "报告")
+        Row(page, "✓", "一键体检",
+            "库 / 日志 / 数据源 / 版本 / 配置 / 磁盘",
+            control=lambda r: button(r, "运行", self._run_doctor))
+        Row(page, "▤", "选品周报",
+            "跑了什么、进了多少、跟了多少",
+            control=lambda r: button(r, "生成", self._run_weekly))
+        Row(page, "⏱", "报告天数",
+            "体检扫日志、周报统计都按它",
+            control=lambda r: pill(r, f"{self.report_days} 天  ▾",
+                                   lambda: self._edit_report_days()))
+
+        sep(page)
+        group(page, "采购价")
+        Row(page, "¥", "回填 1688 采购价",
+            "商品ID + 单价（元），填完当场重算利润",
+            control=lambda r: button(r, "回填", self._backfill_cost))
+
+    def _page_keys(self, page):
+        from . import hotkeys
+        group(page, "全局快捷键")
+        tk.Label(page, text="点右侧键位即可重录；Backspace 清空＝关掉。",
+                 bg=C["panel"], fg=C["sub"], font=F(9), justify="left", anchor="w",
+                 wraplength=640).pack(fill="x", padx=24, pady=(2, 6))
+        for aid, name, sub, _dft in hotkeys.ACTIONS:
+            cur = self._keys.get(aid) or ""
+            Row(page, "⌘", name, sub,
+                control=lambda r, a=aid, c=cur: pill(
+                    r, (c or "未绑定") + "  ▾", lambda: self._record_key(a)))
+            sep(page)
+        wrap = tk.Frame(page, bg=C["panel"])
+        wrap.pack(fill="x", pady=10)
+        button(wrap, "恢复默认键位", self._reset_keys).pack(side="left", padx=(24, 10))
+        dup = [k for k in hotkeys.conflicts_of({"hotkeys": self._keys})]
+        if dup:
+            tk.Label(page, text="有重复键位：" + "、".join(sorted(set(dup))) +
+                                "（同一键只会触发排在前面的那个动作）",
+                     bg=C["panel"], fg=C["warn"], font=F(9), anchor="w",
+                     justify="left", wraplength=640).pack(fill="x", padx=24)
 
     def _page_profit(self, page):
         group(page, "成本假设")
@@ -537,6 +597,160 @@ class SettingsWindow(tk.Toplevel):
                 self.hint.configure(text=f"启动失败：{e}", fg=C["warn"])
             except Exception:
                 pass
+
+    def _record_key(self, aid):
+        """录一次组合键：在框里直接按，比让人手打「Ctrl+Alt+D」可靠。"""
+        from . import hotkeys
+        name = dict((a[0], a[1]) for a in hotkeys.ACTIONS).get(aid, aid)
+        win = _Dialog(self, f"快捷键 · {name}")
+        tk.Label(win.body, text="在下面框里按一次组合键，会自动记下（要带 Ctrl / Alt）。"
+                                "按 Backspace 清空 = 不绑。",
+                 bg=C["panel"], fg=C["sub"], font=F(9), anchor="w",
+                 justify="left", wraplength=470).pack(fill="x", padx=20, pady=(10, 6))
+        v = tk.StringVar(value=self._keys.get(aid) or "")
+        ent = tk.Entry(win.body, textvariable=v, bg=C["panel2"], fg=C["text"],
+                       relief="flat", insertbackground=C["text"], font=F(12),
+                       highlightthickness=1, highlightbackground=C["line"],
+                       justify="center")
+        ent.pack(fill="x", padx=20, ipady=9)
+
+        def on_key(e):
+            if str(e.keysym) in ("BackSpace", "Delete"):
+                v.set("")
+                return "break"
+            spec = hotkeys.event_to_spec(e)
+            if spec:
+                v.set(spec)
+            return "break"
+
+        ent.bind("<KeyPress>", on_key)
+        try:
+            ent.focus_force()
+        except Exception as e:
+            from . import swallow
+            swallow.note("settings.focus_key_entry", e)
+
+        def ok():
+            raw = v.get().strip()
+            spec = hotkeys.parse(raw)
+            if spec is None:
+                self.hint.configure(text=f"「{raw}」认不出来，要像 Ctrl+Alt+K 这样",
+                                    fg=C["warn"])
+                return
+            if spec:
+                for a, n, _s, _d in hotkeys.ACTIONS:
+                    if a != aid and (self._keys.get(a) or "") == spec:
+                        self.hint.configure(text=f"这个键已经被「{n}」占了", fg=C["warn"])
+                        return
+            self._keys[aid] = spec
+            win.destroy()
+            self._show("keys")
+
+        win.actions(ok)
+
+    def _reset_keys(self):
+        from . import hotkeys
+        self._keys = hotkeys.defaults()
+        self.hint.configure(text="已恢复默认键位，点保存并应用才生效", fg=C["ok"])
+        self._show("keys")
+
+    def _run_doctor(self):
+        fn = getattr(self.app, "act_doctor_report", None)
+        if not callable(fn):
+            self.hint.configure(text="体检入口没接上", fg=C["warn"])
+            return
+        try:
+            fn(self.report_days)
+            self.hint.configure(text="体检在后台跑，日志里会写报告路径", fg=C["ok"])
+        except Exception as e:
+            self.hint.configure(text=f"体检没跑起来：{e}", fg=C["warn"])
+
+    def _run_weekly(self):
+        fn = getattr(self.app, "act_weekly_report", None)
+        if not callable(fn):
+            self.hint.configure(text="周报入口没接上", fg=C["warn"])
+            return
+        try:
+            fn(self.report_days)
+            self.hint.configure(text="周报在后台生成，完成后落 runtime\\reports", fg=C["ok"])
+        except Exception as e:
+            self.hint.configure(text=f"周报没跑起来：{e}", fg=C["warn"])
+
+    def _edit_report_days(self):
+        win = _Dialog(self, "报告天数")
+        tk.Label(win.body, text="体检扫日志、周报统计都用这个天数，1~90。",
+                 bg=C["panel"], fg=C["sub"], font=F(9)).pack(anchor="w",
+                                                            padx=20, pady=(12, 4))
+        v = tk.StringVar(value=str(self.report_days))
+        tk.Entry(win.body, textvariable=v, bg=C["panel2"], fg=C["text"], relief="flat",
+                 insertbackground=C["text"], font=F(10), highlightthickness=1,
+                 highlightbackground=C["line"]).pack(fill="x", padx=20, ipady=7)
+
+        def ok():
+            t = v.get().strip()
+            if t.isdigit() and 1 <= int(t) <= 90:
+                self.report_days = int(t)
+            win.destroy()
+            self._show("data")
+        win.actions(ok)
+
+    def _backfill_cost(self):
+        """把 1688 手工核到的价填进库：只有这一个入口能产生真成本。"""
+        win = _Dialog(self, "回填 1688 采购价")
+        rows = tk.Frame(win.body, bg=C["panel"])
+        rows.pack(fill="x", padx=20, pady=(6, 0))
+        plat_names = {"fastmoss": "FastMoss", "feigua": "飞瓜", "zhenghe": "郑和"}
+        v_plat = tk.StringVar(value="fastmoss")
+        v_key = tk.StringVar(value="")
+        v_price = tk.StringVar(value="")
+
+        tk.Label(rows, text="平台", bg=C["panel"], fg=C["text"], font=F(10),
+                 anchor="w").pack(fill="x", pady=(4, 2))
+        pk = pill(rows, plat_names[v_plat.get()] + "  ▾")
+        pk.pack(anchor="w")
+
+        def pick(label, val):
+            v_plat.set(val)
+            pk.configure(text=label + "  ▾")
+
+        pk.bind("<Button-1>", lambda _e: Menu.open(
+            pk, [(n, k) for k, n in plat_names.items()], pick, current=v_plat.get()))
+
+        for label, var, tip in (
+            ("商品ID", v_key, "榜单里的商品ID，或库里的商品键"),
+            ("1688 采购价（元 · CNY）", v_price, "填你实际下单的价，含运费更准"),
+        ):
+            tk.Label(rows, text=label, bg=C["panel"], fg=C["text"], font=F(10),
+                     anchor="w").pack(fill="x", pady=(8, 2))
+            tk.Entry(rows, textvariable=var, bg=C["panel2"], fg=C["text"], relief="flat",
+                     insertbackground=C["text"], font=F(10), highlightthickness=1,
+                     highlightbackground=C["line"]).pack(fill="x", ipady=6)
+            tk.Label(rows, text=tip, bg=C["panel"], fg=C["sub"], font=F(8),
+                     anchor="w").pack(fill="x")
+
+        def ok():
+            key = v_key.get().strip()
+            try:
+                price = float(v_price.get().strip())
+            except ValueError:
+                self.hint.configure(text="价格要填数字", fg=C["warn"])
+                return
+            try:
+                from .selection_store import set_purchase_price
+                res = set_purchase_price(v_plat.get(), key, price)
+            except Exception as e:
+                self.hint.configure(text=f"写库失败：{e}", fg=C["warn"])
+                return
+            if res.get("ok"):
+                self.hint.configure(
+                    text=f"已回填：{str(res.get('标题') or key)[:18]} · "
+                         f"¥{res.get('1688采购价')}", fg=C["ok"])
+                win.destroy()
+            else:
+                self.hint.configure(text="没写进去：" + str(res.get("reason") or ""),
+                                    fg=C["warn"])
+
+        win.actions(ok)
 
     def _page_about(self, page):
         try:
@@ -687,7 +901,21 @@ class SettingsWindow(tk.Toplevel):
             sel["auto"] = bool(self.auto_pick.get())
             sel["locked"] = not bool(self.auto_pick.get())
             sel["last_profile"] = name
+            # 快捷键与报告口径：只存用户真改过的，默认值留在代码里，
+            # 以后调默认键不用改每个用户的 config.json。
+            from . import hotkeys as _hk
+            _dft = _hk.defaults()
+            self.cfg["hotkeys"] = {a: (self._keys.get(a) or "") for a in _hk.ACTION_IDS
+                                   if (self._keys.get(a) or "") != _dft.get(a, "")}
+            self.cfg.setdefault("reports", {})["days"] = int(self.report_days)
+            self.cfg.setdefault("data_source", {})["strict_gate"] = bool(self.strict.get())
             save_config(self.cfg)
+            # 存完立刻重绑：不然改了键要重启才生效。
+            try:
+                _hk.install(self.app, self.cfg)
+            except Exception as e:
+                from . import swallow
+                swallow.note("settings.rebind_hotkeys", e, level=swallow.MANUAL)
 
             try:
                 from .llm import LLM

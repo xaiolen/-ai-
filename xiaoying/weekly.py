@@ -145,6 +145,38 @@ def save_text(text: str, name: str = "") -> str:
         return ""
 
 
+def latest() -> str:
+    """最近一份周报的路径；没有返回空串。"""
+    try:
+        files = sorted(REPORT_DIR.glob("weekly-*.md"),
+                       key=lambda p: p.stat().st_mtime)
+    except Exception as exc:
+        app_log.warn("weekly", "读周报目录失败：%s" % exc)
+        return ""
+    return str(files[-1]) if files else ""
+
+
+def stale(days: int = 7) -> bool:
+    """报告周期内没有新的周报就算过期。
+
+    启动时用这个判断要不要补一份。读不到目录/读不到时间一律当成过期——
+    宁可多重一份，也别让周报悄悄断更。
+    """
+    try:
+        d = max(1, int(days or 7))
+    except Exception:
+        d = 7
+    try:
+        files = sorted(REPORT_DIR.glob("weekly-*.md"),
+                       key=lambda p: p.stat().st_mtime)
+        if not files:
+            return True
+        return files[-1].stat().st_mtime < (time.time() - d * 86400)
+    except Exception as exc:
+        app_log.warn("weekly", "判断周报是否过期失败：%s" % exc)
+        return True
+
+
 def write(days: int = 7, platform: str = "") -> str:
     """一条命令出周报，返回文件路径（失败返回空串）。"""
     text = render(collect(days=days, platform=platform))

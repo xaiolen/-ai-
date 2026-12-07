@@ -53,5 +53,60 @@ class WeeklyRenderTests(unittest.TestCase):
         self.assertEqual(weekly._day(None), "")
 
 
+class StaleTests(unittest.TestCase):
+    """启动时判"该不该补一份"，判错的两个方向都不好：不补会断更，乱补会淹掉真报告。"""
+
+    def _with_dir(self, func):
+        import tempfile
+        from pathlib import Path
+        tmp = tempfile.mkdtemp()
+        old = weekly.REPORT_DIR
+        weekly.REPORT_DIR = Path(tmp)
+        try:
+            return func(Path(tmp))
+        finally:
+            weekly.REPORT_DIR = old
+
+    def test_missing_dir_counts_as_stale(self):
+        self.assertTrue(self._with_dir(lambda d: weekly.stale(7)))
+
+    def test_fresh_report_is_not_stale(self):
+        def run(d):
+            (d / "weekly-20261207-7d.md").write_text("x", encoding="utf-8")
+            return weekly.stale(7)
+        self.assertFalse(self._with_dir(run))
+
+    def test_old_report_is_stale(self):
+        import os
+        import time
+
+        def run(d):
+            p = d / "weekly-20260801-7d.md"
+            p.write_text("x", encoding="utf-8")
+            old = time.time() - 30 * 86400
+            os.utime(p, (old, old))
+            return weekly.stale(7)
+        self.assertTrue(self._with_dir(run))
+
+    def test_latest_of_several_is_used(self):
+        import os
+        import time
+
+        def run(d):
+            old = d / "weekly-20260801-7d.md"
+            old.write_text("x", encoding="utf-8")
+            stamp = time.time() - 30 * 86400
+            os.utime(old, (stamp, stamp))
+            (d / "weekly-20261207-7d.md").write_text("y", encoding="utf-8")
+            return weekly.stale(7)
+        self.assertFalse(self._with_dir(run))
+
+    def test_latest_returns_path(self):
+        def run(d):
+            (d / "weekly-20261207-7d.md").write_text("x", encoding="utf-8")
+            return weekly.latest()
+        self.assertTrue(self._with_dir(run).endswith("weekly-20261207-7d.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

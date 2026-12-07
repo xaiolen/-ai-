@@ -352,6 +352,18 @@ DEFAULTS: Dict[str, Any] = {
     "cache": {
         "keep_days": 15,
     },
+    # 全局快捷键：动作 id → 键位字符串（"Ctrl+Alt+D"）；写成 "" = 不绑这个动作。
+    # 留空 {} 就全用 xiaoying.hotkeys 里的默认键；用户在设置里改完写这里。
+    "hotkeys": {},
+    # 报告口径：体检看近几天日志、周报统计近几天。
+    "reports": {
+        "days": 7,
+    },
+    # 数据出处闸门：strict_gate=true 时，既没商品ID又没标题的行直接不写入；
+    # 默认只标注不拦（缺出处的行仍保留，只记一句「数据校验=出处缺:…」）。
+    "data_source": {
+        "strict_gate": False,
+    },
     # 安装包瘦身后的大件运行资源（Ollama 本体与模型、WebView2、Playwright、便携 Python、
     # MiniMind 权重）不再随包，由客户端按清单从公开仓库按需下载；仓库地址可替换，
     # token 留空即以公开方式访问，换电脑无需再配置。

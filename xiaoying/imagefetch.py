@@ -32,8 +32,10 @@ try:
 except Exception:  # 独立脚本运行时兜底
     ROOT = Path.cwd()
 
-BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+from . import net
+
+# UA 只有一份：改浏览器指纹改 net.BROWSER_UA，别再各写各的
+BROWSER_UA = net.BROWSER_UA
 _MAGIC = (b"\xff\xd8\xff", b"\x89PNG", b"RIFF", b"GIF8", b"BM")
 # ISO-BMFF（avif/heic 等）：第 5..8 字节为 "ftyp"，紧随四字符品牌标识。
 _BMFF_BRANDS = (b"avif", b"avis", b"heic", b"heis", b"mif1", b"msf1")

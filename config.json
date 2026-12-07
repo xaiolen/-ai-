@@ -459,6 +459,13 @@
   "cache": {
     "keep_days": 15
   },
+  "hotkeys": {},
+  "reports": {
+    "days": 7
+  },
+  "data_source": {
+    "strict_gate": false
+  },
   "remote_assets": {
     "enabled": true,
     "repo": "xaiolen/xiaoying-assets",

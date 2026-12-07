@@ -3392,6 +3392,47 @@ class App(tk.Tk):
             except Exception:
                 pass
             messagebox.showerror("设置", f"打开失败：{e}")
+
+    def act_doctor_report(self, days: int = 0) -> None:
+        """一键体检：只读检查，报告落 runtime/reports/doctor-*.md。
+
+        全放后台线程：库里做 integrity_check、日志要扫几万行，直接在主线程跑
+        会让窗口僵住一秒多——那个卡顿用户能看见。这里只负责「发出去」。
+        """
+        import threading
+        try:
+            d = int(days or ((self.cfg.get("reports") or {}).get("days") or 1))
+        except Exception:
+            d = 1
+        self.log(f"体检开始 · 日志近 {d} 天", "info")
+
+        def worker():
+            try:
+                from . import doctor
+                out = doctor.write(days=d)
+                self.log(f"体检完成：{out}", "ok")
+            except Exception as e:
+                self.log(f"体检失败：{e}", "error")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def act_weekly_report(self, days: int = 0) -> None:
+        """生成选品周报：天数默认取配置 reports.days，报告落 runtime/reports。"""
+        import threading
+        try:
+            d = int(days or ((self.cfg.get("reports") or {}).get("days") or 7))
+        except Exception:
+            d = 7
+        self.log(f"周报生成中 · 近 {d} 天", "info")
+
+        def worker():
+            try:
+                from . import weekly
+                out = weekly.write(days=d)
+                self.log(f"周报完成：{out}", "ok")
+            except Exception as e:
+                self.log(f"周报失败：{e}", "error")
+        threading.Thread(target=worker, daemon=True).start()
+
     def _refresh_model_catalog(self) -> Optional[str]:
         """生成“设置同名档位”的模型库目录，返回路径。"""
         try:
@@ -4705,6 +4746,14 @@ def main():
             app.destroy()
         except Exception:
             pass
+    # 全局快捷键：绑定挂在根窗口上，工作台/设置弹窗都吃得到；设置里改完再 install 一次热重载。
+    try:
+        from . import hotkeys
+        hotkeys.install(app, app.cfg)
+        boot(hotkeys.summary())
+    except Exception as exc:
+        boot("hotkeys failed: " + repr(exc))
+
     def _audit_buttons() -> None:
         """启动后体检一遍按钮：没人接线的接上兜底，点了至少有一声反馈 + 一条日志。"""
         try:
@@ -4719,6 +4768,30 @@ def main():
         app.after(2200, _audit_buttons)
     except Exception as exc:
         boot("button audit schedule failed: " + repr(exc))
+
+    def _auto_weekly() -> None:
+        """报告周期到了就补一份周报。
+
+        以前周报要人记得点，实际上没人记得——断更三个月也不会有提示。
+        这里只在「本周期内还没生成过」时补一次，后台线程写盘，不拖慢启动。
+        """
+        try:
+            from . import weekly
+
+            days = int((app.cfg.get("reports") or {}).get("days") or 7)
+            if not weekly.stale(days):
+                return
+            out = weekly.write(days=days)
+            app.log(f"周报已自动补生成 · 近 {days} 天：{out}" if out
+                    else "周报自动生成失败：写盘没成功", "info" if out else "warn")
+        except Exception as exc:
+            boot("auto weekly failed: " + repr(exc))
+
+    try:
+        import threading
+        threading.Thread(target=_auto_weekly, daemon=True, name="auto-weekly").start()
+    except Exception as exc:
+        boot("auto weekly schedule failed: " + repr(exc))
     boot("mainloop enter")
     app.mainloop()
 

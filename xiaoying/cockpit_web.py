@@ -151,6 +151,36 @@ def _create(ui):
             except Exception:
                 pass
             return
+        # 网页里的组合键：焦点在 WebView2 上时 Tk 收不到按键，由网页报上来，
+        # 这里按当前配置判一次再执行（键位只有 config.json 一份）。
+        if text.startswith("hot:"):
+            spec = text[len("hot:"):]
+            app = getattr(ui, "app", None)
+            if app is None:
+                return
+            try:
+                from . import hotkeys
+                aid = hotkeys.spec_to_action(spec)
+                # 走宿主的日志口：这一路出问题时能一眼看出「键到了没 / 绑了没」
+                from .cockpit_host import _log as _hlog
+                _hlog(f"hot {spec} -> {aid or '未绑定'}")
+            except Exception as e:
+                from . import swallow
+                swallow.note("cockpit_web.hotkey", e)
+                return
+            if aid:
+                try:
+                    ui.after(0, lambda a=aid: hotkeys.run_action(app, a))
+                except Exception as e:
+                    from . import swallow
+                    swallow.note("cockpit_web.hotkey_run", e, level=swallow.MANUAL)
+            else:
+                try:
+                    app.log(f"网页按键 {spec} 未绑定动作", "info")
+                except Exception as e:
+                    from . import swallow
+                    swallow.note("cockpit_web.hotkey_log", e)
+            return
         fn = _OPEN_MAP.get(text)
         if not fn:
             return

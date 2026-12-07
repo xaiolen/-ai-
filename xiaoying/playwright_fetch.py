@@ -18,9 +18,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-              "AppleWebKit/537.36 (KHTML, like Gecko) "
-              "Chrome/131.0.0.0 Safari/537.36")
+try:
+    from . import net
+except ImportError:              # 被当独立脚本跑时（调试用）
+    import net  # type: ignore
+
+DEFAULT_UA = net.BROWSER_UA       # 统一在 net 里维护，别再写第二份
 
 
 def _clean(s: str) -> str:
