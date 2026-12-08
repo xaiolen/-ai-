@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """数据源能力表：没探测过的平台不许显示数字。"""
+import shutil
 import tempfile
 import time
 import unittest
@@ -17,6 +18,7 @@ class TestCapability(unittest.TestCase):
 
     def tearDown(self):
         self.patch.stop()
+        shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_unprobed_cannot_show(self):
         ok, why = data_source.can_show_numbers("fastmoss")
@@ -91,6 +93,7 @@ class TestTable(unittest.TestCase):
 
     def tearDown(self):
         self.patch.stop()
+        shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_summary_mentions_both_sides(self):
         text = data_source.summary()

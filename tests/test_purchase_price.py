@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """采购价回填：只有人工给的真价能进库，乱填要挡住。"""
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,7 @@ class PurchasePriceTests(unittest.TestCase):
     def tearDown(self):
         selection_store.DB_PATH = self._old_path
         selection_store._DB_INIT_DONE = self._old_done
+        shutil.rmtree(self.tmp.parent, ignore_errors=True)
 
     def _payload(self, pid="1729001"):
         conn = selection_store._connect()

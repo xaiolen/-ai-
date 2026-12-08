@@ -718,6 +718,8 @@ def test_backup_restore() -> None:
         assert len(selection_store.latest_rows("fastmoss")) == 1, "恢复后数据丢失"
     finally:
         selection_store.DB_PATH, selection_store.BACKUP_DIR = old_db, old_bak
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
     print("[ok] 选品库：备份/列备份/恢复/体积 接口就位，隔离目录读写正常")
 
 
@@ -754,6 +756,8 @@ def test_corrupt_db_rebuild() -> None:
     finally:
         selection_store.DB_PATH, selection_store._DB_INIT_DONE = old_db, old_done
         selection_store.OUTPUT_DIR, selection_data.OUTPUT_DIR = old_out
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
     print("[ok] 选品库：损坏库归档重建不阻断启动")
 
 
@@ -909,6 +913,8 @@ def test_selection_adaptive() -> None:
 
     rules.reset("feigua")
     assert rules.aliases("feigua") == {}, "reset 后自适应别名应清空"
+    import shutil
+    shutil.rmtree(tmp.parent, ignore_errors=True)
     print("[ok] 自适应规则库：回跑校验/采纳门槛/改版检测/失败历史/大脑映射对接/回滚就位")
 
 

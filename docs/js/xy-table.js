@@ -104,17 +104,26 @@
     }
   };
 
-  /* 列宽：colgroup 承载各列宽度，宽表按固定布局严格对齐 */
+  /* 列宽：colgroup 承载各列宽度，宽表按固定布局严格对齐。
+     没拖过、也没有本地宽度偏好时，取该列表头自己的 CSS 宽度——
+     以前这里对第 1 列硬写 220px，商品库第 1 列是复选框（CSS 38px），
+     被撑成 220 再被拉伸到 274，主图前面就空出一大块白。 */
   XYTable.prototype._buildColgroup = function(){
     if(!this.table) return;
     var old = this.table.querySelector('colgroup');
     if(old) old.remove();
     var colg = document.createElement('colgroup');
+    var ths = this.table.tHead ? this.table.tHead.querySelectorAll('th') : [];
     for(var c = 0; c < this.head.length; c++){
       var col = document.createElement('col');
       var w = this.widths[c];
-      if(w) col.style.width = w + 'px';
-      else if(c === 0) col.style.width = '220px';
+      if(w){
+        col.style.width = w + 'px';
+      } else if(ths[c]){
+        var cw = 0;
+        try{ cw = parseFloat(window.getComputedStyle(ths[c]).width) || 0; }catch(e){ cw = 0; }
+        if(cw > 0) col.style.width = cw + 'px';
+      }
       colg.appendChild(col);
     }
     this.table.insertBefore(colg, this.table.tHead);

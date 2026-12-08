@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """体检报告：坏要说坏，好要说好，没数据不能说坏。"""
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -23,19 +24,29 @@ def _make_db(path: Path, ok: bool = True) -> None:
 
 
 class DatabaseCheckTests(unittest.TestCase):
+    def setUp(self):
+        self._dirs = []
+
+    def tearDown(self):
+        for d in self._dirs:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_missing_db_is_not_a_failure(self):
-        tmp = Path(tempfile.mkdtemp()) / "nope.db"
+        d = Path(tempfile.mkdtemp()); self._dirs.append(d)
+        tmp = d / "nope.db"
         item = doctor.check_databases([tmp])
         self.assertEqual(item["级别"], "ok")
         self.assertIn("首次运行", item["说明"])
 
     def test_good_db_passes(self):
-        tmp = Path(tempfile.mkdtemp()) / "good.db"
+        d = Path(tempfile.mkdtemp()); self._dirs.append(d)
+        tmp = d / "good.db"
         _make_db(tmp)
         self.assertEqual(doctor.check_databases([tmp])["级别"], "ok")
 
     def test_corrupt_db_fails_with_advice(self):
-        tmp = Path(tempfile.mkdtemp()) / "bad.db"
+        d = Path(tempfile.mkdtemp()); self._dirs.append(d)
+        tmp = d / "bad.db"
         _make_db(tmp, ok=False)
         item = doctor.check_databases([tmp])
         self.assertEqual(item["级别"], "fail")
@@ -43,8 +54,15 @@ class DatabaseCheckTests(unittest.TestCase):
 
 
 class LogScanTests(unittest.TestCase):
+    def setUp(self):
+        self._dirs = []
+
+    def tearDown(self):
+        for d in self._dirs:
+            shutil.rmtree(d, ignore_errors=True)
+
     def _dir(self, lines):
-        tmp = Path(tempfile.mkdtemp())
+        tmp = Path(tempfile.mkdtemp()); self._dirs.append(tmp)
         (tmp / "app_20991231.log").write_text("\n".join(lines), encoding="utf-8")
         return tmp
 
@@ -66,13 +84,21 @@ class LogScanTests(unittest.TestCase):
         self.assertEqual(doctor.scan_logs(1, tmp)["级别"], "ok")
 
     def test_missing_dir_is_ok(self):
-        item = doctor.scan_logs(1, Path(tempfile.mkdtemp()) / "nope")
+        d = Path(tempfile.mkdtemp()); self._dirs.append(d)
+        item = doctor.scan_logs(1, d / "nope")
         self.assertEqual(item["级别"], "ok")
 
 
 class VersionTests(unittest.TestCase):
+    def setUp(self):
+        self._dirs = []
+
+    def tearDown(self):
+        for d in self._dirs:
+            shutil.rmtree(d, ignore_errors=True)
+
     def _root(self, init_ver, proj_ver):
-        tmp = Path(tempfile.mkdtemp())
+        tmp = Path(tempfile.mkdtemp()); self._dirs.append(tmp)
         (tmp / "xiaoying").mkdir()
         (tmp / "xiaoying" / "__init__.py").write_text(
             '__version__ = "%s"\n' % init_ver, encoding="utf-8")
@@ -89,7 +115,8 @@ class VersionTests(unittest.TestCase):
         self.assertIn("不一致", item["说明"])
 
     def test_unreadable_is_warn(self):
-        self.assertEqual(doctor.check_version(Path(tempfile.mkdtemp()))["级别"], "warn")
+        d = Path(tempfile.mkdtemp()); self._dirs.append(d)
+        self.assertEqual(doctor.check_version(d)["级别"], "warn")
 
 
 class VerdictTests(unittest.TestCase):

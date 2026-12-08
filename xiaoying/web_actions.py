@@ -663,12 +663,58 @@ def _pick_platform(ui: Any, payload: Dict[str, Any]) -> None:
     _push_meta(ui)
 
 
+def _want_platforms(payload: Dict[str, Any]) -> List[str]:
+    """取出前端勾选的平台顺序（第一个是主平台）。只有一个时返回空表，走老逻辑。"""
+    raw = payload.get("platforms")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    for k in raw:
+        k = str(k or "").strip()
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
+def _watch_platform_queue(ui: Any, plats: List[str]) -> None:
+    """多平台连跑：把「后面还要跑哪几个」挂到窗口上，由流水线收尾时自己接下一个。
+
+    不在这里轮询 worker：引擎的线程在跑完一轮后仍然活着，轮询会永远等下去
+    （实测：郑和跑完 20 条后状态停在「本轮完成」，飞瓜一直没开始）。
+    串行而不是并行，是因为三个平台共用同一个内置浏览器，并行会互相抢页面。
+    """
+    rest = list(plats[1:])
+    try:
+        ui._xy_plat_rest = rest
+    except Exception as exc:
+        app_log.error("web-platq-set", exc)
+        return
+    _forward(ui, {"type": "log", "level": "info",
+                  "text": "已排队：%s，跑完一个自动接下一个。" % " → ".join(plats)})
+
+
 def _pick_start(ui: Any, payload: Dict[str, Any]) -> None:
-    """开始选品：后台引擎 + 网页就地跑，不再跳旧工作台。"""
+    """开始选品：后台引擎 + 网页就地跑，不再跳旧工作台。
+
+    勾了多个平台时，跑完一个自动切下一个，串行复用同一个浏览器。
+    """
+    plats = _want_platforms(payload)
+    payload = dict(payload)
+    payload.pop("platforms", None)
     _apply_filters(ui, payload)
 
     def go() -> None:
-        toast(ui, "开始选品：网页模式下采集，进度与结果会实时回填到本页。", "info")
+        if len(plats) > 1:
+            toast(ui, "连跑 %d 个平台：%s，跑完一个自动接下一个。"
+                  % (len(plats), " → ".join(plats)), "info")
+            _watch_platform_queue(ui, plats)
+        else:
+            toast(ui, "开始选品：网页模式下采集，进度与结果会实时回填到本页。", "info")
         _ensure_engine(ui, "selection", then="_start_pipeline")
 
     _after(ui, 0, go)

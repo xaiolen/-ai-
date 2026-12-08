@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """自愈智能体：界面改了要能认出来并找回来，不能抛异常。"""
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -100,6 +101,9 @@ class TestAgentMemory(unittest.TestCase):
         self.agent = self_heal.Agent(
             path=Path(self.dir) / "mem.json", log_path=Path(self.dir) / "log.jsonl"
         )
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_learn_then_hit_by_memory(self):
         page = _page("以图搜款", [{"text": "以图搜款", "sel": "#pic"}])

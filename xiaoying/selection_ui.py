@@ -6008,6 +6008,29 @@ class Workbench(tk.Toplevel):
             self.last_updated = int(ev.get("updated") or 0)
             self._finish()
 
+    def _advance_platform_queue(self) -> None:
+        """多平台连跑：本轮收尾后，切到队列里的下一个平台再开一轮。
+
+        只在本轮正常跑完时接着跑；用户点过停止、或者这一轮报错，就清空队列，
+        免得停不下来或者在报错的平台上反复重试。
+        """
+        rest = list(getattr(self, "_xy_plat_rest", None) or [])
+        if not rest:
+            return
+        if self.stop_event.is_set() or self._run_error:
+            self._xy_plat_rest = []
+            self._log_both("多平台连跑已中止：后面的平台不再接着跑。", "warn")
+            return
+        plat = rest.pop(0)
+        self._xy_plat_rest = rest
+        try:
+            from . import web_actions
+            web_actions._set_platform(self, plat)
+        except Exception as exc:
+            app_log.error("多平台连跑-切平台", exc, plat)
+        self._log_both("上一个平台跑完，接着跑：%s（还剩 %d 个）" % (plat, len(rest)), "info")
+        self.after(900, self._start_pipeline)
+
     def _finish(self) -> None:
         self._set_filter_locked(False)
         status = "failed" if self._run_error else ("stopped" if self.stop_event.is_set() else "done")
@@ -6039,6 +6062,11 @@ class Workbench(tk.Toplevel):
             web_shell.refresh_hydrate(self)
         except Exception as exc:
             app_log.warn("结果回灌", exc)
+        # 多平台连跑：这一轮收尾了，队列里还有下一个就切平台接着跑。
+        try:
+            self._advance_platform_queue()
+        except Exception as exc:
+            app_log.error("多平台连跑", exc)
         if self.rows:
             self._auto_export()
             self.status_var.set(

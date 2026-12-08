@@ -283,12 +283,12 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 .dupe-row{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:13px}
 .dupe-row .clamp{flex:1;min-width:0}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.85">
-<script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.85"></script>
-<link rel="stylesheet" href="../css/scroll-perf.css">
-<script src="../js/scroll-perf.js" defer></script>
-<link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
+<link rel="stylesheet" href="../css/app.css?v=3.24.87">
+<script src="../js/xy-table.js?v=3.24.87"></script>
+<script src="../js/xy-extra.js?v=3.24.87"></script>
+<link rel="stylesheet" href="../css/scroll-perf.css?v=3.24.87">
+<script src="../js/scroll-perf.js?v=3.24.87" defer></script>
+<link rel="stylesheet" href="../css/perf-guard.css?v=3.24.87"><script src="../js/perf-guard.js?v=3.24.87" defer></script>
 </head>
 <body class="xy">
 <!--
@@ -389,7 +389,7 @@ function renderTables(){
     daren: '关联达人', video: '关联视频', live: '关联直播', total: '总销量',
     gmvAll: '总销售额', launch: '上架时间', trend: '销量趋势', act: '操作'};
   var SCHEMAS = {
-    all: ['chk', 'img', 'title', 'src', 'shop', 'cat', 'com', 'sale', 'gmv', 'total', 'launch', 'act'],
+    all: ['chk', 'img', 'title', 'src', 'shop', 'cat', 'com', 'sale', 'gmv', 'total', 'trend', 'launch', 'act'],
     zhenghe: ['chk', 'img', 'title', 'shop', 'sale', 'gmv', 'price', 'imp', 'cvr', 'daren',
       'video', 'live', 'com', 'total', 'launch', 'trend', 'act'],
     fastmoss: ['chk', 'img', 'title', 'shop', 'cat', 'com', 'sale', 'gmv', 'price', 'total', 'gmvAll', 'act']
@@ -409,6 +409,25 @@ function renderTables(){
       '关联达人','关联视频','关联直播','售价'].indexOf(t.replace(/^#?/, '')) >= 0 ? t : t) : t; });
   }
   var libHead = headOf(src);
+  /* 各来源列数不同（「全部」13 列、郑和 17 列、FastMoss 12 列），
+     nth-child 写死的宽度会随切来源整体串位。这里按列 id 现算位置，
+     只钉住三列关键宽度：趋势小图 96、上架时间 105、操作 128。 */
+  (function pinColWidths(){
+    var st = document.getElementById('lib-colw-dyn');
+    if(!st){
+      st = document.createElement('style');
+      st.id = 'lib-colw-dyn';
+      document.head.appendChild(st);
+    }
+    var css = '';
+    [['trend', 96], ['launch', 105], ['act', 128]].forEach(function(pair){
+      var i = colIds.indexOf(pair[0]) + 1;
+      if(i > 0){
+        css += '#lib-table th:nth-child(' + i + '),#lib-table td:nth-child(' + i + '){width:' + pair[1] + 'px}\n';
+      }
+    });
+    st.textContent = css;
+  })();
   /* 当前来源下的行（保留原表下标：删除/双击都还按 __LIB_ROWS 的下标走） */
   var VIEW = [], vMap = [];
   var FILT = window.__LIB_FILTER || '';
@@ -1070,9 +1089,9 @@ renderTables();
 applyView();
 setPage(INIT_PAGE);
 </script>
-<script src="../js/apple-motion.js" defer></script>
-<script src="../js/item.js?v=3.24.85" defer></script>
-<script src="../js/xy-keys.js?v=3.24.85" defer></script>
+<script src="../js/apple-motion.js?v=3.24.87" defer></script>
+<script src="../js/item.js?v=3.24.87" defer></script>
+<script src="../js/xy-keys.js?v=3.24.87" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){

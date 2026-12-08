@@ -66,6 +66,8 @@ class StaleTests(unittest.TestCase):
             return func(Path(tmp))
         finally:
             weekly.REPORT_DIR = old
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_missing_dir_counts_as_stale(self):
         self.assertTrue(self._with_dir(lambda d: weekly.stale(7)))

@@ -84,6 +84,8 @@ h1 s{text-decoration:none;font-size:12px;font-weight:400;color:var(--ink3);lette
 .frow{display:grid;grid-template-columns:96px 1fr;gap:14px;align-items:start;padding:9px 0;border-bottom:1px solid var(--line2)}
 .frow:last-child{border-bottom:0}
 .frow .k{font-size:12px;color:var(--ink3);padding-top:3px;letter-spacing:.2px}
+/* 数据源那行可能展开多选菜单，行高变大时标签要跟第一行对齐，不能飘到中间 */
+.frow[data-k="platform"]{align-items:flex-start}
 /* 列显示设置会把「达人/运费/佣金/7天/状态/操作」收成 0 宽，表头底色跟着断在半截，
    所以底色和分隔线画在整行上，不画在 th 上。 */
 #pick-table thead tr{background:var(--paper2);box-shadow:inset 0 -1px 0 var(--line)}
@@ -95,6 +97,20 @@ h1 s{text-decoration:none;font-size:12px;font-weight:400;color:var(--ink3);lette
 .chip:hover{color:var(--ink);border-color:var(--line3)}
 .chip.on{background:linear-gradient(180deg,#ff9b52,#e5732a);color:#fff;border-color:#c85f1c;box-shadow:inset 0 1px 0 rgba(255,255,255,.16)}
 .chip.more{color:var(--ink3);border-style:dashed;background:transparent;box-shadow:none}
+/* 多平台：连跑下拉 */
+.chip.plat-pick{border-style:dashed;background:transparent;box-shadow:none;color:var(--ink2);gap:4px}
+.chip.plat-pick b{font-weight:500}
+.plat-menu{position:relative;z-index:30;flex-basis:100%;margin-top:2px;padding:8px;border-radius:14px;
+  background:var(--paper);border:1px solid var(--line);box-shadow:0 8px 24px rgba(0,0,0,.08)}
+.pm-h{font-size:11px;color:var(--ink3);padding:2px 8px 6px}
+.pm-row{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:9px;cursor:pointer;font-size:12.5px;color:var(--ink2)}
+.pm-row:hover{background:var(--paper3);color:var(--ink)}
+.pm-chk{width:15px;height:15px;border-radius:4px;border:1px solid var(--line3);flex:none;position:relative}
+.pm-chk.on{background:var(--accent);border-color:var(--accent)}
+.pm-chk.on::after{content:"";position:absolute;left:4px;top:1px;width:5px;height:9px;
+  border:2px solid #fff;border-top:0;border-left:0;transform:rotate(42deg)}
+.pm-name{flex:1}
+.pm-sub{font-size:11px;color:var(--ink3)}
 .status-bar{display:flex;flex-wrap:wrap;gap:6px;padding:2px 0 10px;min-height:0}
 .status-bar:empty{display:none}
 .status-pill{font-size:12px;line-height:1;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:var(--paper);color:var(--ink2)}
@@ -182,12 +198,12 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .xy-toast.error .bar{background:var(--bad)}
 @keyframes xytoast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.85">
-<script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.85"></script>
-<link rel="stylesheet" href="../css/scroll-perf.css">
-<script src="../js/scroll-perf.js" defer></script>
-<link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
+<link rel="stylesheet" href="../css/app.css?v=3.24.87">
+<script src="../js/xy-table.js?v=3.24.87"></script>
+<script src="../js/xy-extra.js?v=3.24.87"></script>
+<link rel="stylesheet" href="../css/scroll-perf.css?v=3.24.87">
+<script src="../js/scroll-perf.js?v=3.24.87" defer></script>
+<link rel="stylesheet" href="../css/perf-guard.css?v=3.24.87"><script src="../js/perf-guard.js?v=3.24.87" defer></script>
 </head>
 <body class="xy">
 <!--
@@ -288,6 +304,8 @@ var PLATS = [
 ];
 var F = {
   plat: 'fastmoss',
+  /* 多平台连跑：plats 里第一个是主平台（决定筛选体系），其余跑完一个接下一个 */
+  plats: ['fastmoss'],
   periods: [],
   list: [
     ['销量榜','新品榜','热销榜','商品搜索榜','店铺销量榜','店铺热销榜','店铺搜索榜'], ['销量榜']
@@ -302,13 +320,56 @@ var LOGS = [];
 /* ═════════ 渲染与交互 ═════════ */
 function el(id){ return document.getElementById(id); }
 
+/* 平台多选：勾中的按顺序连跑，第一个＝主平台（决定国家/类目体系） */
+function platNameOf(k){
+  var m = PLATS.filter(function(p){ return p.key === k; })[0];
+  return m ? m.name : k;
+}
+function togglePlat(k){
+  if(F.plats.indexOf(k) >= 0 && F.plats.length > 1){
+    F.plats = F.plats.filter(function(x){ return x !== k; });
+  } else if(F.plats.indexOf(k) >= 0){
+    return;
+  } else {
+    F.plats = F.plats.concat([k]);
+  }
+  var primary = F.plats[0] || 'fastmoss';
+  if(primary !== F.plat){
+    if(window.__xyPost) window.__xyPost('act:pick_platform:' + JSON.stringify({ platform: primary }));
+    F.plat = primary;
+    window.__chipOpen = {};
+  }
+  renderFilters();
+  if(F.plats.length > 1){
+    window.__xyToast && window.__xyToast('已选 ' + F.plats.length + ' 个平台：点开始选品会按顺序连着跑', 'info');
+  }
+}
+function platMenuHTML(){
+  if(!window.__platOpen) return '';
+  var rows = PLATS.map(function(p){
+    var on = F.plats.indexOf(p.key) >= 0;
+    return '<div class="pm-row" data-toggle="' + p.key + '">'
+      + '<span class="pm-chk' + (on ? ' on' : '') + '"></span>'
+      + '<span class="pm-name">' + p.name + '</span>'
+      + '<span class="pm-sub">' + (p.market || '') + '</span></div>';
+  }).join('');
+  return '<div class="plat-menu">'
+    + '<div class="pm-h">勾选要跑的平台，按勾选顺序连着跑</div>' + rows + '</div>';
+}
 /* 筛选区 */
 function renderFilters(){
   var h = '';
   var plats = PLATS.map(function(p){
-    return '<span class="chip' + (p.key === F.plat ? ' on' : '') + '" data-plat="' + p.key + '">' + p.name + '</span>';
+    var on = F.plats.indexOf(p.key) >= 0;
+    return '<span class="chip' + (on ? ' on' : '') + '" data-plat="' + p.key + '">' + p.name + '</span>';
   }).join('');
-  h += '<div class="frow" data-k="platform"><div class="k">数据源</div><div class="chips">' + plats + '</div></div>';
+  var names = F.plats.map(platNameOf);
+  h += '<div class="frow" data-k="platform"><div class="k">数据源</div>'
+    + '<div class="chips">' + plats
+    + '<span class="chip plat-pick" id="plat-pick"><b>'
+    + (names.length > 1 ? ('连跑 ' + names.length + ' 个平台') : (names[0] || '选择平台'))
+    + '</b> ▾</span>' + platMenuHTML()
+    + '</div></div>';
   var groups = [
     ['rank', '榜单', F.list[0], F.list[1]],
     ['country', '国家 / 地区', F.region[0], F.region[1]],
@@ -370,18 +431,18 @@ window.__chipOpen = {};
       renderFilters();
       return;
     }
+    var prow = e.target.closest('.pm-row');
+    if(prow){ togglePlat(prow.getAttribute('data-toggle')); return; }
     var c = e.target.closest('.chip'); if(!c) return;
-    /* 数据源：换平台要整体换筛选体系，不能只在本地改个高亮 */
-    var plat = c.getAttribute('data-plat');
-    if(plat){
-      if(plat === F.plat) return;
-      if(window.__xyPost) window.__xyPost('act:pick_platform:' + JSON.stringify({ platform: plat }));
-      F.plat = plat;
-      window.__chipOpen = {};
+    /* 平台多选菜单开关 */
+    if(c.id === 'plat-pick'){
+      window.__platOpen = !window.__platOpen;
       renderFilters();
-      window.__xyToast && window.__xyToast('已切到' + ((PLATS.filter(function(p){return p.key===plat;})[0]||{}).name || plat), 'info');
       return;
     }
+    /* 数据源：换平台要整体换筛选体系，不能只在本地改个高亮 */
+    var plat = c.getAttribute('data-plat');
+    if(plat){ togglePlat(plat); return; }
     var wrap = c.parentNode, on = c.classList.contains('on');
     if(!on) wrap.querySelectorAll('.chip.on').forEach(function(x){ x.classList.remove('on'); });
     c.classList.toggle('on', !on);
@@ -626,6 +687,8 @@ window.__xyToast = function(msg, kind){
    开始选品时把网页上选中的筛选条件一起送过去，参数口径与老页面一致 */
 function pickFilters(){
   var out = { platform: F.plat || 'fastmoss' };
+  /* 多平台连跑：platforms 按勾选顺序，第一个是主平台；只勾一个时跟以前完全一致 */
+  out.platforms = (F.plats && F.plats.length ? F.plats.slice() : [out.platform]);
   document.querySelectorAll('#filters .frow').forEach(function(r){
     var k = r.getAttribute('data-k');
     if(!k || k === 'platform' || k === 'mode') return;
@@ -971,8 +1034,8 @@ document.addEventListener('keydown', function(e){
 renderFilters(); renderTables(); renderLogs();
 setPage(INIT_PAGE);
 </script>
-<script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.85" defer></script>
+<script src="../js/apple-motion.js?v=3.24.87" defer></script>
+<script src="../js/xy-keys.js?v=3.24.87" defer></script>
 </body></html>
 
 

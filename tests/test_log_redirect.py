@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """日志目录可重定向：跑测试不能往真实日志里塞假错误。"""
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +22,8 @@ class LogRedirectTests(unittest.TestCase):
         else:
             os.environ["XIAOYING_LOG_DIR"] = self._env
         app_log.reset()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        shutil.rmtree(getattr(self, "_other", ""), ignore_errors=True)
 
     def _flush(self):
         for handler in app_log._ensure_logger().handlers:
@@ -42,7 +45,8 @@ class LogRedirectTests(unittest.TestCase):
     def test_switch_dir_rebuilds_handler(self):
         app_log.info("unit-test", "第一处")
         self._flush()
-        other = tempfile.mkdtemp(prefix="xy_log2_")
+        self._other = tempfile.mkdtemp(prefix="xy_log2_")
+        other = self._other
         os.environ["XIAOYING_LOG_DIR"] = other
         app_log.info("unit-test", "第二处")
         self._flush()
