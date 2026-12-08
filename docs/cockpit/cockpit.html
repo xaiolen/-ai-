@@ -749,12 +749,22 @@ function buildAll(instant){
     c.setOption(opt, true);
   }
   _buildGen++;
-  if(instant){ list.forEach(draw); _firstBuild = false; return; }
   var gen = _buildGen, i = 0;
+  /* 换平台以前是同步一口气画完 17 张：主线程被占 200ms 以上，屏幕上就是卡一下。
+     现在照样不带补间（视觉上仍是瞬间换数），但按 6ms 预算分批跨帧画，
+     单帧不再超时，数据在 4~6 帧内全部落位。 */
+  var budget = instant ? 6 : 0;
   (function step(){
     if(gen !== _buildGen) return;          // 数据已变，新批次接管
-    var n = 0;
-    while(i < list.length && n < 2){ draw(list[i++]); n++; }
+    if(budget > 0){
+      var t0 = performance.now();
+      while(i < list.length && (i === 0 || performance.now() - t0 < budget)){
+        draw(list[i++]);
+      }
+    } else {
+      var n = 0;
+      while(i < list.length && n < 2){ draw(list[i++]); n++; }
+    }
     if(i < list.length) requestAnimationFrame(step);
     else _firstBuild = false;
   })();
@@ -1857,16 +1867,19 @@ var __live = false;
 </script>
 
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.62" defer></script>
+<script src="../js/xy-keys.js?v=3.24.63" defer></script>
 <style>
 /* 业务页视图：半自动选品 / 商品库 / 利润测算 全部预载在这个文档里，各占一个全尺寸 iframe，
    切换只切 visibility——不换文档、不重新加载、不重排，所以不会出现任何黑屏或空白过渡。
    用 visibility 而不是 display:none：隐藏的页面照样有布局，图表 init 时就能算对尺寸，
    露出来就是画好的，不需要再等一次 resize。 */
-#appview{position:fixed;inset:0;z-index:99998;background:#04080b;visibility:hidden;pointer-events:none}
-#appview.on{visibility:visible;pointer-events:auto}
-#appview .appframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#04080b;visibility:hidden}
-#appview .appframe.on{visibility:visible}
+#appview{position:fixed;inset:0;z-index:99998;background:transparent;pointer-events:none}
+#appview.on{pointer-events:auto}
+/* 用 opacity 而不是 visibility：visibility:hidden 的 iframe 不参与光栅，
+   第一次露出来要现场把整页画一遍（实测卡 66ms）。opacity:0 的层仍然在合成树里，
+   栅格是热的，切过去当帧就有画。 */
+#appview .appframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#04080b;opacity:0;pointer-events:none}
+#appview .appframe.on{opacity:1;pointer-events:auto}
 </style>
 <div id="appview">
   <iframe class="appframe" data-k="selection" title="半自动选品"></iframe>

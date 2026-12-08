@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $repo = 'D:\小莹AI'
 $stage = 'D:\_xy_pack_stage'
-$out = 'D:\小莹AI-源码-3.24.62.zip'
+$out = 'D:\小莹AI-源码-3.24.63.zip'
 
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage | Out-Null
