@@ -730,25 +730,31 @@ function reg(id, fn){ BUILDERS.push({id:id, fn:fn}); }
 var _buildGen = 0;
 /* 一次性把 4 个页面的图表全部建好（首屏分批，每帧 2 张），切页只切显示、不再重建。
    以前是「离页销毁、回页重建」，切过去要等图重画，镜头里就是先空一片再长出来；
-   17 张 2D canvas 常驻的内存开销可以忽略，流畅优先。 */
-function buildAll(){
+   17 张 2D canvas 常驻的内存开销可以忽略，流畅优先。
+   instant=true：同步一次画完且不带补间（换平台用，避免整屏数据各跑 1 秒动画）。 */
+function buildAll(instant){
   var p = P(), d = D(p);
   var list = BUILDERS.filter(function(b){ return !!document.getElementById(b.id); });
-  var gen = ++_buildGen, i = 0;
+  function draw(b){
+    var c = ec(b.id);
+    if(!c) return;
+    var opt = b.fn(p, d);
+    if(!opt) return;
+    if(instant) opt.animation = false;
+    else {
+      var sec = c.getDom() && c.getDom().closest ? c.getDom().closest('.page') : null;
+      // 首屏与隐藏页都不跑动画：十几张同时补间会把首屏帧率压下去，隐藏页也看不见。
+      if(_firstBuild || (sec && !sec.classList.contains('on'))) opt.animation = false;
+    }
+    c.setOption(opt, true);
+  }
+  _buildGen++;
+  if(instant){ list.forEach(draw); _firstBuild = false; return; }
+  var gen = _buildGen, i = 0;
   (function step(){
     if(gen !== _buildGen) return;          // 数据已变，新批次接管
     var n = 0;
-    while(i < list.length && n < 2){
-      var b = list[i++]; n++;
-      var c = ec(b.id);
-      if(!c) continue;
-      var opt = b.fn(p, d);
-      // 首屏十几张表同时跑 1 秒入场动画，会把主线程占满、一进页面就滚必然掉帧；
-      // 隐藏页的图表也看不见，动画一并关掉，只让当前页有过渡。
-      var sec = c.getDom() && c.getDom().closest ? c.getDom().closest('.page') : null;
-      if(opt && (_firstBuild || (sec && !sec.classList.contains('on')))) opt.animation = false;
-      c.setOption(opt, true);
-    }
+    while(i < list.length && n < 2){ draw(list[i++]); n++; }
     if(i < list.length) requestAnimationFrame(step);
     else _firstBuild = false;
   })();
@@ -1407,7 +1413,9 @@ function setPlatform(key){
   document.getElementById('in-price').value = p.defaultPrice;
   var d = D(p);
   renderKpis(d); renderText(d); optiCards('opti-cards', d); optiCards('opti-cards2', d); renderGantt();
-  buildAll(); PL.live();
+  // 换平台是一次"整页换数"，图表不该各跑 1 秒入场动画：十几张同时补间，
+  // 屏幕上就是一整屏数据在跳；这里直接定格成新数据，视觉上是瞬间换掉。
+  buildAll(true); PL.live();
   if(window.__afterPlatform){ try{ window.__afterPlatform(key); }catch(e){} }
 }
 function _chartsIn(pageKey){
@@ -1429,8 +1437,19 @@ function setPage(key){
   // 图表全部常驻，切页只切显示；这里只做一次尺寸校正（切页那一帧就完成，不会有空白期）。
   var list = _chartsIn(key);
   if(!list.length){
-    // 首屏还没建到这一页的图：立刻补建，保证切过去就是画好的。
-    buildAll();
+    // 首屏还没轮到这一页（分批构建进行中）：只补这一页，且不带动画，
+    // 不能让 buildAll() 从头再来一遍，否则刚切过去整页会重画一次。
+    BUILDERS.forEach(function(b){
+      var el = document.getElementById(b.id);
+      if(!el) return;
+      var sec = el.closest ? el.closest('.page') : null;
+      if(!sec || sec.id !== 'p-'+key) return;
+      var c = ec(b.id); if(!c) return;
+      var opt = b.fn(P(), D(P()));
+      if(opt) opt.animation = false;
+      try{ c.setOption(opt, true); }catch(e){}
+    });
+    list = _chartsIn(key);
   }
   list.forEach(function(c){ try{ c.resize(); }catch(e){} });
   if(window.CVFunnel) window.CVFunnel.sync();
@@ -1827,7 +1846,7 @@ var __live = false;
 </script>
 
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.58" defer></script>
+<script src="../js/xy-keys.js?v=3.24.59" defer></script>
 </body>
 </html>
 
