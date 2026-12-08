@@ -867,10 +867,44 @@ def _lib_alerts(ui: Any, payload: Dict[str, Any]) -> None:
             alert = "连续 %d 条都读到同一处变化：%s" % (esc.get("hit", 0), esc.get("detail", ""))
         elif esc.get("level") == "watch":
             alert = "发现变化（第 %d 条）：%s" % (esc.get("hit", 0), esc.get("detail", ""))
-    ui.eval("window.__XY_ALERT=%s;" % json.dumps({
+    host = _host(ui)
+    if host is None:
+        return
+    # 以前写的是 ui.eval(...)，Workbench 上根本没有 eval 方法（日志里连报 9 次
+    # AttributeError），所以改版告警从来没显示过。改走网页层的 xyPageCall。
+    payload_js = json.dumps({
         "at": last.get("t"), "diff": last.get("diff") or [], "text": alert,
         "history": len(rows),
-    }, ensure_ascii=False))
+    }, ensure_ascii=False)
+    try:
+        host.js("window.xyPageCall&&window.xyPageCall('__xyAlert',[%s])" % payload_js)
+    except Exception as exc:  # noqa: BLE001
+        swallow.note("web_actions:lib_alerts:js", exc)
+
+
+def _lib_health(ui: Any, payload: Dict[str, Any]) -> None:
+    """一键体检：只修可逆、无害、不改功能的项；商品数据与配置一律不动。"""
+    from . import health_check
+
+    def work() -> None:
+        try:
+            res = health_check.run(auto_fix=True)
+        except Exception as exc:  # noqa: BLE001
+            app_log.error("web-lib-health", exc)
+
+            def bad() -> None:
+                toast(ui, "体检没跑起来：%s" % exc, "error")
+
+            _after(ui, 0, bad)
+            return
+
+        def done() -> None:
+            toast(ui, health_check.brief(res), "ok" if res.get("ok") else "warn")
+            app_log.info("web-lib-health", res.get("summary", ""))
+
+        _after(ui, 0, done)
+
+    threading.Thread(target=work, daemon=True, name="web-lib-health").start()
 
 
 def _lib_restore(ui: Any, payload: Dict[str, Any]) -> None:
@@ -1160,6 +1194,7 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     "lib_delete": lambda ui, p: _lib_delete(ui, p),
     "lib_undo": lambda ui, p: _lib_undo(ui, p),
     "lib_issues": lambda ui, p: _lib_issues(ui, p),
+    "lib_health": lambda ui, p: _lib_health(ui, p),
     "lib_alerts": lambda ui, p: _lib_alerts(ui, p),
     "lib_restore": lambda ui, p: _lib_restore(ui, p),
     # 1688 以图搜款

@@ -256,9 +256,9 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 #lib-alert.on{display:block}
 #lib-alert b{font-weight:600}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.81">
+<link rel="stylesheet" href="../css/app.css?v=3.24.82">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.81"></script>
+<script src="../js/xy-extra.js?v=3.24.82"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -303,6 +303,7 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
         <label class="chk" style="cursor:pointer"><input type="checkbox" id="lib-check-all" style="width:14px;height:14px;accent-color:var(--sel)"> 全选</label>
         <button class="btn sm gh" style="color:var(--bad)" id="lib-del-btn">删除选中</button>
 <button class="btn sm gh" id="lib-restore-btn" title="放回上次删掉的商品">恢复删除</button>
+<button class="btn sm gh" id="lib-health-btn" title="检查目录/依赖/数据库/临时文件/磁盘，能安全修的自动修好；不动商品数据">运行体检</button>
         <div class="sp">
           <span class="fld"><label>来源</label><span class="src-tabs" id="lib-src"></span></span>
           <span class="fld"><input class="inp" style="width:210px" placeholder="搜索标题 / 类目 / 达人"></span>
@@ -651,6 +652,12 @@ document.addEventListener('click', function(e){
       if(window.__xyPost) window.__xyPost('act:lib_restore');
     });
   }
+  var hp = document.getElementById('lib-health-btn');
+  if(hp){
+    hp.addEventListener('click', function(){
+      if(window.__xyPost) window.__xyPost('act:lib_health:' + JSON.stringify({}));
+    });
+  }
   if(del){
     del.addEventListener('click', function(){
       var sel = window.__LIB_SEL || {};
@@ -742,6 +749,10 @@ function showUndo(){
       + (rows || '') + (a.history ? '<span style="opacity:.7">　（历史 ' + a.history + ' 次）</span>' : '');
     box.classList.add('on');
   }
+  /* 宿主推新告警时直接调这个（以前后端用 ui.eval 注入，宿主对象上没有 eval，
+     告警永远落不下来；现在走 xyPageCall → __xyAlert 这条路） */
+  window.__xyAlert = function(a){ window.__XY_ALERT = a || null; paint(); };
+  window.__xyAlertPaint = paint;
   setTimeout(function(){
     if(window.__xyPost) window.__xyPost('act:lib_alerts:' + JSON.stringify({source: 'zhenghe'}));
     setTimeout(paint, 900);
@@ -812,8 +823,8 @@ renderTables();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/item.js?v=3.24.81" defer></script>
-<script src="../js/xy-keys.js?v=3.24.81" defer></script>
+<script src="../js/item.js?v=3.24.82" defer></script>
+<script src="../js/xy-keys.js?v=3.24.82" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){

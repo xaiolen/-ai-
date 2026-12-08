@@ -64,6 +64,14 @@ def _is_dead(w: Any) -> bool:
         return False
     if cls not in ("Button", "TButton", "Menubutton", "TMenubutton"):
         return False
+    if cls in ("Menubutton", "TMenubutton"):
+        # 下拉菜单类按钮真正的接线是 menu，不是 command；
+        # 只要挂了菜单就算活的（以前把「更多 ⌄」误报成未接线）。
+        try:
+            if str(w.cget("menu") or "").strip():
+                return False
+        except Exception as e:
+            swallow.note("button_audit:_is_dead:menu", e)
     try:
         cmd = str(w.cget("command") or "").strip()
     except Exception as e:
@@ -113,7 +121,9 @@ def wire(root: Any, on_hit: Any = None) -> List[Dict[str, str]]:
         except Exception as e:
             swallow.note("button_audit:wire", e)
     if dead:
-        app_log.info("button-audit", "发现 %d 个未接线按钮，已接兜底提示" % len(dead))
+        # 只写数量没法定位，把按钮文字一起记下来，方便回查是哪颗漏接了
+        names = "、".join(sorted({(i.get("text") or "?") for i in dead}))
+        app_log.info("button-audit", "发现 %d 个未接线按钮，已接兜底提示：%s" % (len(dead), names))
     return dead
 
 

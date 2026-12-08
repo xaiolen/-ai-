@@ -74,6 +74,7 @@ def _cfg_digest(cfg: Dict[str, Any]) -> List[str]:
 def _sh(cmd: List[str], timeout: int = 6) -> str:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           encoding="utf-8", errors="replace",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
                            if os.name == "nt" else 0)
         return (r.stdout or r.stderr or "").strip()

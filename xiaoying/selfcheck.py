@@ -91,8 +91,11 @@ def _json(url: str, timeout: float = 3.0) -> Dict[str, Any]:
 
 def _run(cmd: List[str], timeout: int = 30, cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    # 必须钉死编码：中文 Windows 上 nvidia-smi / wmic / tasklist 都吐 GBK，
+    # 交给默认解码会在读线程里抛 UnicodeDecodeError，整条自检线程直接死。
     return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True,
-                          text=True, timeout=timeout, creationflags=flags)
+                          text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout, creationflags=flags)
 
 
 class SelfCheck:

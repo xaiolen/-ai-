@@ -731,8 +731,28 @@ class App(tk.Tk):
                 for it in rep.get("items") or []:
                     if it.get("ok") is False and it.get("fix"):
                         self.log(f"  · {it.get('title')}：{it.get('detail')} → {it['fix']}", "warn")
+            self._startup_health()
         except Exception as e:
             self.log(f"启动自检失败（不影响使用）：{e}", "warn")
+
+    def _startup_health(self) -> None:
+        """运维体检（目录/依赖/数据库/临时文件/锁/指纹/磁盘/备份/残留进程）。
+
+        和上面的自检分工：自检管“该装的东西装没装”，体检管“跑起来会不会越跑越脏”。
+        只对可逆、无副作用的项动手；商品数据/采集配置/账号/系统设置只报告不改。
+        修了什么写一行日志，没修就完全不吭声，不打扰。
+        """
+        try:
+            from . import health_check
+            res = health_check.run(auto_fix=not self._idle_work_off())
+        except Exception as e:  # noqa: BLE001
+            self.log(f"体检跳过（不影响使用）：{e}", "warn")
+            return
+        if res.get("fixed"):
+            self.log("体检自动修复 %d 项：%s" % (res["fixed"], res.get("summary", "")), "ok")
+        if not res.get("ok"):
+            names = "、".join(i["name"] for i in res["items"] if not i["ok"])
+            self.log(f"体检有 {res['bad']} 项要人工看一眼：{names}（详见 runtime/reports/体检_最新.md）", "warn")
 
     def _trim_logs_boot(self) -> None:
         """启动后清一次超限的追加型日志，别让 stack_hang.log 这类无限长大。"""

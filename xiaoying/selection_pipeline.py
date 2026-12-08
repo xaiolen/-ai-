@@ -1388,7 +1388,10 @@ class SelectionPipeline:
             if not str(r.get("店铺") or "").strip():
                 miss_shop += 1
         bad = miss_img + miss_com + zero_sales + miss_link + miss_shop
-        level = "ok" if bad == 0 else ("warn" if bad < total * 0.5 else "error")
+        # 这是采集质量的诊断信息，不是程序出错：最高只到 warn。
+        # 以前缺字段过半就写 ERROR，日志里 158 条 ERROR 有 132 条是它，
+        # 真正的故障全被淹了。
+        level = "ok" if bad == 0 else "warn"
         self.log(
             f"数据自检（共 {total} 行）：缺主图 {miss_img}、缺佣金 {miss_com}、"
             f"7天销量为 0/缺 {zero_sales}、缺链接 {miss_link}、缺店铺 {miss_shop}。"

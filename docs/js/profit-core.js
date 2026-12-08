@@ -555,6 +555,16 @@
       S.plat = last.plat;
       S.country = (last.country && byId[last.plat].cs.some(function (c) { return c.n === last.country; })) ? last.country : '';
     }
+    /* 第一次打开（或换了浏览器档案）没有任何记忆：默认落到第一个跨境平台 + 它第一个国家。
+       以前这里留着空平台，扣项、汇率全是 0，点「填充示例」也直接 return，
+       新装的人会以为这页坏了。 */
+    if (!S.plat || !byId[S.plat]) {
+      var first = PLAT.filter(function (p) { return p.group === '跨境'; })[0] || PLAT[0];
+      S.plat = first ? first.id : '';
+    }
+    if (!S.country && byId[S.plat] && byId[S.plat].cs && byId[S.plat].cs.length) {
+      S.country = byId[S.plat].cs[0].n;
+    }
     fillPlatforms();
     fillCountries();
     if (S.country) {
