@@ -476,6 +476,215 @@ def _migrate_v4(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version=4")
 
 
+def _migrate_v5(conn: sqlite3.Connection) -> None:
+    """v5：详情页要用的两张长表 —— 趋势序列、商品评论。
+
+    为什么不塞进 products.payload_json：
+    - 趋势是按天的几十上百个点，塞进每行 payload 会让 latest_rows() 每次多读几百 KB；
+    - 评论动辄上百条，且要按好评/差评筛选统计，放 JSON 里没法建索引。
+
+    趋势用长表 (metric, day, value) 而不是宽表，是因为郑和的指标会变：
+    今天给销量+销售额，明天可能加曝光和转化率，加指标不用改表结构。
+    """
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS product_trends (
+            platform TEXT DEFAULT '',
+            product_key TEXT DEFAULT '',
+            metric TEXT DEFAULT '',
+            day TEXT DEFAULT '',
+            value REAL,
+            fetched_at TEXT DEFAULT '',
+            PRIMARY KEY (platform, product_key, metric, day)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pt_key ON product_trends(platform, product_key);
+
+        CREATE TABLE IF NOT EXISTS product_reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            platform TEXT DEFAULT '',
+            product_key TEXT DEFAULT '',
+            review_id TEXT DEFAULT '',
+            rating REAL,
+            sku TEXT DEFAULT '',
+            body TEXT DEFAULT '',
+            country TEXT DEFAULT '',
+            created_at TEXT DEFAULT '',
+            fetched_at TEXT DEFAULT '',
+            sentiment TEXT DEFAULT ''
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_review
+            ON product_reviews(platform, product_key, review_id);
+        CREATE INDEX IF NOT EXISTS idx_pr_key
+            ON product_reviews(platform, product_key, sentiment);
+    """)
+    conn.execute("PRAGMA user_version=5")
+
+
+def get_product(platform: str, product_key_: str) -> Dict[str, Any]:
+    """按 key 取单条商品的完整 payload（详情页用）。找不到返回空 dict。"""
+    if not product_key_:
+        return {}
+    init_db()
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT payload_json FROM products WHERE platform=? AND product_key=?",
+                           (platform, product_key_)).fetchone()
+        if not row:
+            return {}
+        try:
+            payload = json.loads(row[0] or "{}")
+        except Exception:
+            payload = {}
+        payload["_key"] = product_key_
+        payload["_platform_key"] = platform
+        return payload
+    finally:
+        conn.close()
+
+
+def merge_payload(platform: str, product_key_: str, fields: Dict[str, Any]) -> bool:
+    """按 key 把字段并进 payload_json，返回是否有这一行。
+
+    按需抓详情用：不进 upsert，因为 upsert 要重新算 key（需要国家/榜单），
+    而调用方手上只有一个 key；也不该因为「补详情」把采集次数 +1。
+    """
+    if not product_key_ or not fields:
+        return False
+    init_db()
+    conn = _connect()
+    try:
+        cur = conn.execute("SELECT payload_json FROM products WHERE platform=? AND product_key=?",
+                           (platform, product_key_))
+        row = cur.fetchone()
+        if not row:
+            return False
+        try:
+            payload = json.loads(row[0] or "{}")
+        except Exception:
+            payload = {}
+        for k, v in fields.items():
+            if _blank(v):
+                continue
+            payload[k] = v
+        payload["最近详情时间"] = _now()
+        conn.execute("UPDATE products SET payload_json=? WHERE platform=? AND product_key=?",
+                     (json.dumps(payload, ensure_ascii=False), platform, product_key_))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def save_trends(platform: str, product_key: str, series: Dict[str, Any]) -> int:
+    """写趋势序列。series 形如 {"sales": [["2026-11-08", 1234.0], ...]}。
+
+    同一商品同一指标整段替换：郑和每次给的是完整区间，留着旧点会和新点打架。
+    """
+    if not product_key or not isinstance(series, dict):
+        return 0
+    init_db()
+    now = _now()
+    n = 0
+    conn = _connect()
+    try:
+        for metric, points in series.items():
+            if not isinstance(points, (list, tuple)):
+                continue
+            conn.execute("DELETE FROM product_trends WHERE platform=? AND product_key=? AND metric=?",
+                         (platform, product_key, str(metric)))
+            rows = []
+            for p in points:
+                try:
+                    day, value = str(p[0])[:10], float(p[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if not day or day[:2] != "20":
+                    continue
+                rows.append((platform, product_key, str(metric), day, value, now))
+            if rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO product_trends"
+                    "(platform, product_key, metric, day, value, fetched_at)"
+                    " VALUES(?,?,?,?,?,?)", rows)
+                n += len(rows)
+        conn.commit()
+    finally:
+        conn.close()
+    return n
+
+
+def load_trends(platform: str, product_key: str) -> Dict[str, List[List[Any]]]:
+    """读趋势序列，按 metric 分组、按天升序。没有就返回空 dict，不造点。"""
+    out: Dict[str, List[List[Any]]] = {}
+    if not product_key:
+        return out
+    init_db()
+    conn = _connect()
+    try:
+        for metric, day, value in conn.execute(
+                "SELECT metric, day, value FROM product_trends"
+                " WHERE platform=? AND product_key=? ORDER BY day",
+                (platform, product_key)):
+            out.setdefault(str(metric), []).append([day, value])
+    finally:
+        conn.close()
+    return out
+
+
+def save_reviews(platform: str, product_key: str, rows: List[Dict[str, Any]]) -> int:
+    """写评论。按 review_id 去重覆盖，重复抓不会翻倍。"""
+    if not product_key or not rows:
+        return 0
+    init_db()
+    now = _now()
+    n = 0
+    conn = _connect()
+    try:
+        for r in rows:
+            rid = str(r.get("review_id") or "").strip()
+            body = str(r.get("body") or "").strip()
+            if not rid or not body:
+                continue
+            conn.execute(
+                "INSERT INTO product_reviews"
+                "(platform, product_key, review_id, rating, sku, body, country,"
+                " created_at, fetched_at, sentiment) VALUES(?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(platform, product_key, review_id) DO UPDATE SET"
+                " rating=excluded.rating, sku=excluded.sku, body=excluded.body,"
+                " country=excluded.country, created_at=excluded.created_at,"
+                " fetched_at=excluded.fetched_at, sentiment=excluded.sentiment",
+                (platform, product_key, rid, r.get("rating"), str(r.get("sku") or ""),
+                 body, str(r.get("country") or ""), str(r.get("created_at") or ""),
+                 now, str(r.get("sentiment") or "")))
+            n += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return n
+
+
+def load_reviews(platform: str, product_key: str, sentiment: str = "",
+                 limit: int = 500) -> List[Dict[str, Any]]:
+    """读评论；sentiment 给 good/bad 就只取那类，空则全取。"""
+    if not product_key:
+        return []
+    init_db()
+    sql = ("SELECT review_id, rating, sku, body, country, created_at, sentiment"
+           " FROM product_reviews WHERE platform=? AND product_key=?")
+    args: List[Any] = [platform, product_key]
+    if sentiment:
+        sql += " AND sentiment=?"
+        args.append(sentiment)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(max(1, int(limit)))
+    conn = _connect()
+    try:
+        cur = conn.execute(sql, args)
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
 def health_check(limit_errors: int = 1) -> Dict[str, Any]:
     """库自检：完整性 + 三张主表行数 + 最近一次采集时间 + 文件大小。
 
@@ -522,6 +731,10 @@ def init_db() -> None:
                 _migrate_v3(conn)
             if version < 4:
                 _migrate_v4(conn)
+            if version < 5:
+                _migrate_v5(conn)
+            if version < 6:
+                _migrate_v6(conn)
         except Exception:
             # 迁移失败不能挡住正常采集；下次启动再试。
             pass
@@ -1455,6 +1668,25 @@ def set_purchase_price(platform: str, key: str, price: float, source: str = "168
         conn.close()
 
 
+def _migrate_v6(conn: sqlite3.Connection) -> None:
+    """v6：商品删除进回收站。
+
+    起因是真实事故：商品库里 26 条被一次「删除选中」清空，而 products 删了
+    就没有第二份完整行（history 只有发生过字段变化的那些），恢复要翻导出文件。
+    以后删除先归档整行 payload，后悔了能一键放回去。
+    """
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS deleted_products (
+            platform TEXT DEFAULT '',
+            product_key TEXT DEFAULT '',
+            payload_json TEXT DEFAULT '{}',
+            deleted_at TEXT DEFAULT '',
+            PRIMARY KEY (platform, product_key)
+        );
+    """)
+    conn.execute("PRAGMA user_version=6")
+
+
 def delete_products(items: List[Tuple[str, str]]) -> int:
     """按 (platform, product_key) 从本机商品库删除，返回实际处理的条数。
 
@@ -1466,12 +1698,79 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
         return 0
     conn = _connect()
     try:
+        now = _now()
+        for p, k in todo:
+            row = conn.execute(
+                "SELECT payload_json FROM products WHERE platform=? AND product_key=?",
+                (p, k)).fetchone()
+            if not row:
+                continue
+            conn.execute(
+                "INSERT INTO deleted_products(platform, product_key, payload_json, deleted_at)"
+                " VALUES(?,?,?,?) ON CONFLICT(platform, product_key) DO UPDATE SET"
+                " payload_json=excluded.payload_json, deleted_at=excluded.deleted_at",
+                (p, k, row[0], now))
         conn.executemany(
             "DELETE FROM products WHERE platform=? AND product_key=?", todo)
         conn.commit()
         return len(todo)
     finally:
         conn.close()
+
+
+def restore_deleted(limit: int = 0) -> int:
+    """把回收站里的商品放回 products，返回恢复条数。
+
+    不用 INSERT 直塞：payload 里的 key 与列值要靠 upsert 重新对齐，
+    否则改过 key 规则之后恢复出来的行会跟商品库查询对不上。
+    """
+    init_db()
+    conn = _connect()
+    try:
+        sql = ("SELECT platform, product_key, payload_json FROM deleted_products"
+               " ORDER BY deleted_at DESC")
+        if limit and int(limit) > 0:
+            sql += " LIMIT %d" % int(limit)
+        rows = conn.execute(sql).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        return 0
+    by_plat: Dict[str, List[Dict[str, Any]]] = {}
+    for p, _k, payload in rows:
+        try:
+            d = json.loads(payload or "{}")
+        except Exception:
+            continue
+        if not d.get("标题"):
+            continue
+        by_plat.setdefault(str(p), []).append(d)
+    n = 0
+    done: List[Tuple[str, str]] = []
+    for plat, items in by_plat.items():
+        st = SelectionStore(plat, "restore-trash")
+        try:
+            for d in items:
+                d = dict(d)
+                d.pop("_key", None)
+                try:
+                    st.upsert(d, commit=False)
+                    n += 1
+                    done.append((plat, product_key(plat, d)))
+                except Exception as e:
+                    swallow.note("selection_store:restore_deleted", e)
+            st.commit()
+        finally:
+            st.close()
+    if done:
+        conn = _connect()
+        try:
+            conn.executemany(
+                "DELETE FROM deleted_products WHERE platform=? AND product_key=?", done)
+            conn.commit()
+        finally:
+            conn.close()
+    return n
 
 
 def export_latest(platform: str, stamp: str = "", country: str = "",

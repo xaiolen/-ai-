@@ -783,6 +783,17 @@ class WebHost:
                 CoreWebView2HostResourceAccessKind.Allow)
         except Exception:
             _log("vhost map failed " + traceback.format_exc()[-300:])
+        # 商品主图存在 runtime/selection/images（采集时落盘的本地文件）。
+        # 页面跑在 xiaoying.web 这个虚拟域名下，直接塞 D:\... 路径浏览器不认，
+        # 所以再挂一个域名指过去，主图列才有得显示。
+        try:
+            img_dir = Path(self.docs_dir).resolve().parent / "runtime" / "selection" / "images"
+            if img_dir.is_dir():
+                core.SetVirtualHostNameToFolderMapping(
+                    "xiaoying.img", str(img_dir),
+                    CoreWebView2HostResourceAccessKind.Allow)
+        except Exception:
+            _log("img vhost map failed " + traceback.format_exc()[-300:])
 
     def _embed_child(self, form, wv) -> None:
         """把 WinForm 窗口 SetParent 进 Tk 画布，并先消化排队中的挂父/尺寸命令。

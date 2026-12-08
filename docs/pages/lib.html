@@ -122,6 +122,35 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
   border:1px solid var(--line);background:linear-gradient(145deg,#0e161e,#16202a)}
 .prod-img.ph{cursor:default}
 .lib-chk{width:14px;height:14px;accent-color:var(--sel);cursor:pointer}
+/* 模板列：店铺两行、售价划线、迷你折线 */
+.shop-c{display:block;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);font-size:12.5px}
+td .sub{display:block;font-size:11px;color:var(--ink3);line-height:1.5}
+s.cut{display:block;font-size:10.5px;color:var(--ink3);text-decoration:line-through;font-weight:400}
+.spark{display:block;width:88px;height:24px;overflow:visible}
+.spark.ph{color:var(--ink3);font-size:11px;line-height:24px}
+tbody tr{cursor:default}
+tbody tr:hover td{background:var(--paper2)}
+/* 模板列有 17 列（含趋势小图），按容器 100% 摊会挤成一撮字。
+   这里钉死列宽、给表格一个最小宽度，超出就横向滚。 */
+body.xy #lib-table{overflow-x:auto}
+body.xy #lib-table table.xy-t{width:auto;min-width:1820px;table-layout:auto}
+#lib-table th:nth-child(1),#lib-table td:nth-child(1){width:42px}
+#lib-table th:nth-child(2),#lib-table td:nth-child(2){width:76px}
+#lib-table th:nth-child(3),#lib-table td:nth-child(3){width:250px}
+#lib-table th:nth-child(4),#lib-table td:nth-child(4){width:160px}
+#lib-table th:nth-child(5),#lib-table td:nth-child(5){width:96px}
+#lib-table th:nth-child(6),#lib-table td:nth-child(6){width:112px}
+#lib-table th:nth-child(7),#lib-table td:nth-child(7){width:96px}
+#lib-table th:nth-child(8),#lib-table td:nth-child(8){width:104px}
+#lib-table th:nth-child(9),#lib-table td:nth-child(9){width:92px}
+#lib-table th:nth-child(10),#lib-table td:nth-child(10){width:120px}
+#lib-table th:nth-child(11),#lib-table td:nth-child(11){width:120px}
+#lib-table th:nth-child(12),#lib-table td:nth-child(12){width:120px}
+#lib-table th:nth-child(13),#lib-table td:nth-child(13){width:86px}
+#lib-table th:nth-child(14),#lib-table td:nth-child(14){width:104px}
+#lib-table th:nth-child(15),#lib-table td:nth-child(15){width:112px}
+#lib-table th:nth-child(16),#lib-table td:nth-child(16){width:112px}
+#lib-table th:nth-child(17),#lib-table td:nth-child(17){width:84px}
 #lib-lightbox{position:fixed;inset:0;z-index:9998;display:none;align-items:center;justify-content:center;
   background:rgba(232,240,244,.78);cursor:zoom-out}
 #lib-lightbox.on{display:flex}
@@ -176,9 +205,9 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .lib-empty-s{font-size:12.5px;color:var(--ink3,#86868b);line-height:1.7;max-width:420px;white-space:normal;overflow-wrap:anywhere}
 .lib-empty-a{display:flex;gap:10px;margin-top:8px}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.70">
+<link rel="stylesheet" href="../css/app.css?v=3.24.71">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.70"></script>
+<script src="../js/xy-extra.js?v=3.24.71"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -221,6 +250,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       <div class="ch">
         <label class="chk" style="cursor:pointer"><input type="checkbox" id="lib-check-all" style="width:14px;height:14px;accent-color:var(--sel)"> 全选</label>
         <button class="btn sm gh" style="color:var(--bad)" id="lib-del-btn">删除选中</button>
+<button class="btn sm gh" id="lib-restore-btn" title="放回上次删掉的商品">恢复删除</button>
         <div class="sp">
           <span class="fld"><label>平台</label><select class="inp" style="width:118px"><option>全部平台</option><option>TikTok 马来西亚</option><option>TikTok 泰国</option><option>抖音</option></select></span>
           <span class="fld"><input class="inp" style="width:210px" placeholder="搜索标题 / 类目 / 达人"></span>
@@ -252,30 +282,57 @@ function libKey(r, i){
 function renderTables(){
   var LIB_ROWS = Array.isArray(window.__LIB_ROWS) ? window.__LIB_ROWS : [];
   window.__LIB_ROWS = LIB_ROWS;
-  var libHead = ['','主图','站点','#排名','商品标题','类目','#售价','#运费','#佣金','#总销量','#近 7 天','#人气','达人','物流','#AI 分','#首次采集','搜同款'];
+  var libHead = ['','主图','商品标题','店铺','#销量','#销售额','#售价','#曝光量','#转化率','关联达人','关联视频','关联直播','#佣金','#总销量','#上架时间','销量趋势','操作'];
   function build(i){
     var r = LIB_ROWS[i] || {}, k = libKey(r, i), on = !!window.__LIB_SEL[k];
     var img = r.img || '';
     var imgCell = img
       ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="" onerror="this.style.visibility=\'hidden\'">'
       : '<span class="prod-img ph"></span>';
+    var shop = r.shop
+      ? '<span class="clamp shop-c">' + r.shop + '</span><span class="sub">' + (r.site||'') + '</span>'
+      : '<span class="sub">' + (r.site||'') + '</span>';
+    var priceCell = r.price
+      ? ('<span class="num">' + r.price + (r.price2 && parseFloat(r.price2) > parseFloat(r.price) ? '<s class="cut">' + r.price2 + '</s>' : '') + '</span>')
+      : '<span class="num">—</span>';
     return ['<input type="checkbox" class="lib-chk" data-i="' + i + '" data-k="' + k + '"' + (on ? ' checked' : '') + '>',
       imgCell,
-      '<span class="n">' + (r.site||'') + '</span>', rankCell(r.rank),
       '<span class="clamp">' + (r.title||'') + '</span>',
-      '<span class="n">' + (r.cat||'') + '</span>','<span class="num">' + blank(r.price) + '</span>',
-      '<span class="n">' + (r.ship||'') + '</span>','<span class="num">' + blank(r.com) + '</span>',
-      '<span class="n">' + (r.sale||'') + '</span>','<span class="num">' + blank(r.s7) + '</span>',
-      '<span class="n">' + (r.pop||'') + '</span>','<span class="n">' + blank(r.daren) + '</span>',
-      '<span class="n">' + (r.mode||'') + '</span>',
-      '<span class="n" style="font-weight:500">' + (r.ai||'') + '</span>','<span class="num">' + blank(r.first) + '</span>',
+      shop,
+      '<span class="num" title="' + (r.saleTag ? '近 ' + r.saleTag : '暂无销量数据') + '">' + blank(r.sale) + '</span>',
+      '<span class="num" title="' + (r.gmvTag ? '近 ' + r.gmvTag : '暂无销售额数据') + '">' + blank(r.gmv30) + '</span>',
+      priceCell,
+      '<span class="num">' + blank(r.imp) + '</span>',
+      '<span class="num">' + (r.cvr ? (isFinite(parseFloat(r.cvr)) ? parseFloat(r.cvr).toFixed(2) + '%' : r.cvr) : '—') + '</span>',
+      '<span class="num">' + (r.daren ? (r.darenNew ? r.darenNew + '/' + r.daren : r.daren) : '—') + '</span>',
+      '<span class="num">' + (r.video ? (r.videoNew ? r.videoNew + '/' + r.video : r.video) : '—') + '</span>',
+      '<span class="num">' + (r.live ? (r.liveNew ? r.liveNew + '/' + r.live : r.live) : '—') + '</span>',
+      '<span class="num">' + blank(r.com) + '</span>',
+      '<span class="num">' + blank(r.total) + '</span>',
+      '<span class="num">' + blank(String(r.launch||'').slice(0,10)) + '</span>',
+      spark(r.trend),
       '<a class="lnk" href="javascript:void(0)" data-act="lib_img_search" data-i="' + i + '">搜同款</a>'];
   }
   function blank(v){ return (v === undefined || v === null || v === '') ? '—' : v; }
-  function rankCell(v){
-    var n = parseInt(String(v || '').replace(/[^0-9]/g, ''), 10);
-    var top = (n >= 1 && n <= 3) ? ' top' : '';
-    return '<span class="num rank' + top + '">' + blank(v) + '</span>';
+  /* 迷你折线：只用抓到的趋势点，没有就给一条灰线，不画假波动 */
+  function spark(pts){
+    if(!Array.isArray(pts) || pts.length < 2){
+      return '<span class="spark ph">—</span>';
+    }
+    var vals = pts.map(function(p){ return Number(p[1]) || 0; });
+    var mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals);
+    if(mx === mn) mx = mn + 1;
+    var W = 88, Hh = 24, step = W / (vals.length - 1);
+    var d = vals.map(function(v, i){
+      var x = (i * step).toFixed(1);
+      var y = (Hh - 3 - (v - mn) / (mx - mn) * (Hh - 6)).toFixed(1);
+      return (i ? 'L' : 'M') + x + ' ' + y;
+    }).join(' ');
+    var up = vals[vals.length - 1] >= vals[0];
+    var color = up ? '#0071e3' : '#ff375f';
+    return '<svg class="spark" viewBox="0 0 ' + W + ' ' + Hh + '" width="88" height="24" preserveAspectRatio="none">'
+      + '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="1.6" '
+      + 'stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
   var emptyHTML = ''
     + '<div class="lib-empty">'
@@ -295,7 +352,7 @@ function renderTables(){
   try {
     if(window.xyApplyCols && window.__libVT && window.__libVT.table){
       window.xyApplyCols(window.__libVT.table, 'xy.lib.cols.v2',
-        ['列1','主图','商品标题','站点','售价','总销量','AI分']);
+        ['列1','主图','商品标题','店铺','销量','销售额','售价','曝光量','转化率','关联达人','关联视频','关联直播','佣金','总销量','上架时间','销量趋势','操作']);
     }
   } catch(e){}
 
@@ -415,6 +472,12 @@ document.addEventListener('click', function(e){
     if(im){ lbImg.src = im.getAttribute('data-full'); lb.classList.add('on'); }
   });
   var del = document.getElementById('lib-del-btn');
+  var res = document.getElementById('lib-restore-btn');
+  if(res){
+    res.addEventListener('click', function(){
+      if(window.__xyPost) window.__xyPost('act:lib_restore');
+    });
+  }
   if(del){
     del.addEventListener('click', function(){
       var sel = window.__LIB_SEL || {};
@@ -430,7 +493,7 @@ document.addEventListener('click', function(e){
       if(!removed){ window.__xyToast('还没有勾选要删除的商品。', 'warn'); return; }
       window.xyConfirm({
         title: '删除选中的 ' + removed + ' 件商品？',
-        text: '只从本机商品库移除，观测历史与结果台账不动。删掉的商品下一轮采集还会回来。',
+        text: '只从本机商品库移除，观测历史与结果台账不动。删错了可以点工具栏「恢复删除」放回来。',
         ok: '删除', cancel: '先不删', danger: true,
         onOk: function(){
           window.__LIB_ROWS = rows;
@@ -469,36 +532,50 @@ document.addEventListener('click', function(e){
     e.stopPropagation();
     var tb = window.__libVT && window.__libVT.table;
     if(tb) window.xyCols(tb, 'xy.lib.cols.v2', btn,
-      ['列1','主图','商品标题','站点','售价','总销量','AI分']);
+      ['列1','主图','商品标题','店铺','销量','销售额','售价','曝光量','转化率','关联达人','关联视频','关联直播','佣金','总销量','上架时间','销量趋势','操作']);
   });
 })();
 
-/* 双击单元格复制文本（商品标题/数字都常用） */
+/* 双击行 → 右侧抽屉打开商品详情（照着郑和详情页的段落做）。
+   原来双击是复制单元格文本，现在复制让位给「打开详情」这条路：
+   想复制就去详情页里选，双击整行只有一个含义。 */
 (function(){
   var host = document.getElementById('lib-table');
   if(!host) return;
   host.addEventListener('dblclick', function(e){
-    var td = e.target.closest('td');
-    if(!td || td.classList.contains('xy-empty')) return;
-    var txt = (td.innerText || '').trim();
-    if(!txt) return;
-    try{
-      if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt);
-      else {
-        var ta = document.createElement('textarea');
-        ta.value = txt; document.body.appendChild(ta); ta.select();
-        document.execCommand('copy'); ta.remove();
-      }
-      window.__xyToast && window.__xyToast('已复制：' + (txt.length > 28 ? txt.slice(0, 28) + '…' : txt), 'info');
-    }catch(err){}
+    var tr = e.target.closest('tr.xy-row') || e.target.closest('tr');
+    if(!tr) return;
+    if(e.target.closest('.lib-chk') || e.target.closest('[data-act]')) return;
+    /* 虚拟表的行本身不带索引，索引挂在行首复选框的 data-i 上 */
+    var chk = tr.querySelector('.lib-chk');
+    var idx = tr.getAttribute('data-i') || (chk && chk.getAttribute('data-i'));
+    if(idx === null || idx === undefined) return;
+    var r = (window.__LIB_ROWS || [])[Number(idx)] || null;
+    if(!r) return;
+    openItem(r);
   });
+  function openItem(r){
+    if(!window.xyItem){ window.__xyToast && window.__xyToast('详情模块没加载，刷新一下页面。', 'warn'); return; }
+    window.xyItem.open({
+      key: r.key || '',
+      platform: r.platform || '',
+      pid: r.pid || '',
+      title: r.title || ''
+    });
+  }
+  window.__xyLibOpenItem = openItem;
 })();
+/* 宿主推回详情数据（web_actions._item_bundle） */
+window.__xyItem = function(data){
+  if(window.xyItem) window.xyItem.receive(data);
+};
 /* 启动（流式布局：不再按 1920×1080 缩放） */
 renderTables();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.70" defer></script>
+<script src="../js/item.js?v=3.24.71" defer></script>
+<script src="../js/xy-keys.js?v=3.24.71" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){
@@ -508,3 +585,6 @@ document.addEventListener('click', function(e){
 });
 </script>
 </body></html>
+
+
+

@@ -801,7 +801,64 @@ def _apply_zhenghe(d: Dict[str, Any], lines_all: List[str], full: str,
         d["share_shop"] = _zh_share(lines_all, "自营账号", ana, end)
         d["share_creator"] = _zh_share(lines_all, "带货达人", ana, end)
         d["share_card"] = _zh_share(lines_all, "商品卡", ana, end)
+    _zh_overview(d, full)
     return title, category, price, currency
+
+
+# 概览卡片：销量 / 销售额 / 最低售价 / 曝光量 / 转化率 / 关联达人 / 关联视频 / 关联直播
+# 页签里也有「关联视频」四个字，所以不能只搜第一次；这里逐处往后试，第一处能接上
+# 11 个值的才是卡片。
+_ZH_N = r"\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*[万亿]?"
+_ZH_MONEY = r"(?:RM|Rp|USD|THB|₫|฿|\$)\s*" + _ZH_N
+
+_RE_ZH_TAIL = re.compile(
+    r"\s*(" + _ZH_N + r")\s*"
+    r"(" + _ZH_MONEY + r")\s*"
+    r"((?:RM|Rp|USD|THB|₫|฿|\$)\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)\s*"
+    r"(" + _ZH_N + r")\s*"
+    r"(\d{1,3}(?:\.\d+)?%)\s*"
+    r"(" + _ZH_N + r")\s*/\s*(" + _ZH_N + r")\s*"
+    r"(" + _ZH_N + r")\s*/\s*(" + _ZH_N + r")\s*"
+    r"(" + _ZH_N + r")\s*/\s*(" + _ZH_N + r")"
+)
+
+# 投流分析：视频播放量 / 素材数 / 销量 / 销售额 / 预估广告消耗 / ROAS
+_RE_ZH_AD = re.compile(
+    r"视频播放量\s*([\d\.,]+\s*[万亿]?)\s*"
+    r"素材数\s*([\d\.,]+)\s*"
+    r"销量\s*([\d\.,]+\s*[万亿]?)\s*"
+    r"销售额\s*((?:RM|Rp|USD|THB|₫|฿|\$)\s*[\d\.,]+)\s*"
+    r"预估广告消耗\s*((?:RM|Rp|USD|THB|₫|฿|\$)\s*[\d\.,]+)\s*"
+    r"ROAS\s*([\d\.,]+)"
+)
+
+
+def _zh_overview(d: Dict[str, Any], full: str) -> None:
+    """补齐郑和「商品概览 / 投流分析」里的指标。
+
+    这两个区块在页签里，正文文本只有登录后才带得出来；取不到就全留空，
+    绝不用总销量去顶 30 天销量 —— 两个口径差着 2 倍以上。
+    """
+    text = _RE_SPACES.sub(" ", str(full or ""))
+    for hit in re.finditer(r"关联视频", text):
+        m = _RE_ZH_TAIL.match(text[hit.end():hit.end() + 260])
+        if not m:
+            continue
+        d["sales30"] = m.group(1).strip()
+        d["gmv30"] = m.group(2).strip()
+        d["low_price"] = m.group(3).strip()
+        d["impressions"] = m.group(4).strip()
+        d["cvr"] = m.group(5).strip()
+        d["creators_new"], d["creators"] = m.group(6).strip(), m.group(7).strip()
+        d["videos_new"], d["videos"] = m.group(8).strip(), m.group(9).strip()
+        d["lives_new"], d["lives"] = m.group(10).strip(), m.group(11).strip()
+        break
+    m = _RE_ZH_AD.search(text)
+    if m:
+        d["ad_play"] = m.group(1)
+        d["ad_materials"] = m.group(2)
+        d["ad_spend"] = m.group(5)
+        d["ad_roi"] = m.group(6)
 
 
 def _parse_shares(lines_all: List[str]) -> Dict[str, float]:
@@ -927,7 +984,7 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
         shares = {k: 0.0 for k in shares}
     price_min, price_max = _split_price(price)
 
-    return {
+    row_out = {
         "排名": rank,
         "平台": PLATFORMS.get(platform, {}).get("name", platform),
         "榜单": rank_type,
@@ -981,6 +1038,25 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
         "数据可信度": "高" if (d["total_sales"] and d["sales7"]) else "中",
         "GMV校验": "",
     }
+    # 概览卡（曝光量/转化率/新增与总量）只有郑和有。别的站点不给这些键，
+    # 免得前端把「没有这个字段」显示成「真的是 0」。
+    if platform == "zhenghe":
+        row_out.update({
+            "达人新增": int(_num_or_blank(d.get("creators_new")) or 0),
+            "达人总数": int(_num_or_blank(d.get("creators")) or 0),
+            "视频新增": int(_num_or_blank(d.get("videos_new")) or 0),
+            "视频总数": int(_num_or_blank(d.get("videos")) or 0),
+            "直播新增": int(_num_or_blank(d.get("lives_new")) or 0),
+            "直播总数": int(_num_or_blank(d.get("lives")) or 0),
+            "曝光量": int(_num_or_blank(d.get("impressions")) or 0),
+            "转化率": round(pct(d["cvr"]), 2) if d.get("cvr") else 0.0,
+            "近30天销量": int(_num_or_blank(d.get("sales30")) or 0),
+            "近30天销售额": round(_num_or_blank(d.get("gmv30")) or 0.0, 2),
+            "最低售价": round(_num_or_blank(d.get("low_price")) or 0.0, 2),
+            "投流播放量": int(_num_or_blank(d.get("ad_play")) or 0),
+            "投流素材数": int(_num_or_blank(d.get("ad_materials")) or 0),
+        })
+    return row_out
 
 
 def _product_id(url: str, text: str) -> str:

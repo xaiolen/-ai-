@@ -574,6 +574,292 @@ _JS_ROW_KEYS_ZHENGHE = r"""
 })()
 """
 
+_JS_ECHARTS_TREND = r"""
+(() => {
+ // 趋势图只有 canvas，文本读不到；只能从 ECharts 实例里取 getOption()。
+ // 页面上可能有多个图（销售趋势、投流趋势、达人画像…），挑第一个带时间轴的。
+ const out = {ok:false, series:{}, nodes:0, urls:[]};
+ try {
+   const nodes = [...document.querySelectorAll('div[_echarts_instance_]')];
+   out.nodes = nodes.length;
+   const ec = window.echarts;
+   if (ec && ec.getInstanceByDom) {
+     for (const n of nodes) {
+       let op = null;
+       try { const inst = ec.getInstanceByDom(n); op = inst && inst.getOption(); } catch (e) {}
+       if (!op) continue;
+       const xs = op.xAxis && op.xAxis[0] && op.xAxis[0].data;
+       if (!xs || xs.length < 2) continue;
+       const sers = op.series || [];
+       const bag = {};
+       sers.forEach((s, i) => {
+         const name = String(s.name || ('series' + i));
+         const d = s.data || [];
+         if (!d.length) return;
+         bag[name] = d.map((v, j) => {
+           const val = (v && typeof v === 'object') ? (v.value != null ? v.value : null) : v;
+           return [String(xs[j] != null ? xs[j] : ''), val];
+         });
+       });
+       const keys = Object.keys(bag);
+       if (keys.length) {
+         out.series = bag;
+         out.ok = true;
+         out.xlen = xs.length;
+         break;
+       }
+     }
+   }
+ } catch (e) { out.err = String(e && e.message || e); }
+ try {
+   performance.getEntriesByType('resource').forEach(e => {
+     const u = String(e.name || '');
+     if (/trend|chart|statistic|analysis|overview|sale/i.test(u) && /api|\/v\d\//.test(u)) out.urls.push(u);
+   });
+ } catch (e) {}
+ out.urls = (out.urls || []).slice(0, 6);
+ return out;
+})()
+"""
+
+
+def _trend_metric(name: str) -> str:
+    """图表系列名 → 指标键。认不出就返回空，宁可不画也不乱对应。"""
+    s = str(name or "")
+    if "销售额" in s or "GMV" in s.upper():
+        return "gmv"
+    if "销量" in s:
+        return "sales"
+    if "曝光" in s:
+        return "impressions"
+    if "转化" in s:
+        return "cvr"
+    return ""
+
+
+def _trend_from_res(res: Any) -> Dict[str, List[List[Any]]]:
+    """把页面里读到的 ECharts 系列整理成 {指标: [[日期, 值], ...]}。"""
+    raw = (res or {}).get("series") if isinstance(res, dict) else None
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    out: Dict[str, List[List[Any]]] = {}
+    for name, points in raw.items():
+        key = _trend_metric(name)
+        if not key or not isinstance(points, (list, tuple)):
+            continue
+        clean: List[List[Any]] = []
+        for p in points:
+            try:
+                day, val = str(p[0])[:10], p[1]
+            except (TypeError, IndexError):
+                continue
+            if not day or day[:2] != "20":
+                continue
+            try:
+                val = float(val)
+            except (TypeError, ValueError):
+                continue
+            clean.append([day, val])
+        if len(clean) >= 2:
+            out[key] = clean
+    return out
+
+
+def fetch_zhenghe_detail(pid: str, title: str = "") -> Dict[str, Any]:
+    """单商品按需抓郑和详情（商品库双击 / 详情页「重新抓取」用）。
+
+    和流水线里那套的区别：这里不依赖榜单页行序，直接拿商品ID开详情，
+    所以商品库里的老数据也能事后补详情。失败一律带原因回来，不假装成功。
+    """
+    pid = re.sub(r"[^0-9A-Za-z]", "", str(pid or ""))
+    if not pid:
+        return {"ok": False, "row": {}, "trend": {}, "why": "没有商品ID，无法定位详情页"}
+    b = browser()
+    url = "%s/product/search/detail?id=%s" % (ZHENGHE_BASE, pid)
+    row: Dict[str, Any] = {}
+    why = ""
+    try:
+        for attempt in range(2):
+            try:
+                st = b.open(url, wait=5.0)
+                if not (st or {}).get("ok"):
+                    _settle(b, 2.0)
+            except Exception as e:  # noqa: BLE001
+                swallow.note("fetch_zhenghe_detail:open", e)
+            text = b.text(limit=18000).get("text") or ""
+            if len(text) >= 400 and "商品类目" in text:
+                row = parse_detail_text(text, "zhenghe", title=title, url=url,
+                                        rank=0, rank_type="", country="")
+                row["商品ID"] = pid
+                break
+            why = "详情页没内容：郑和未登录或页面被拦"
+            time.sleep(1.2)
+    except Exception as e:  # noqa: BLE001
+        why = "%s: %s" % (type(e).__name__, e)
+    trend: Dict[str, List[List[Any]]] = {}
+    if row:
+        try:
+            img = _result(b.eval(_JS_IMAGE)) or ""
+        except Exception as e:  # noqa: BLE001
+            swallow.note("fetch_zhenghe_detail:img", e)
+            img = ""
+        if img and str(img).lower().startswith("http"):
+            row["主图"] = img
+        try:
+            trend = _trend_from_res(_result(b.eval(_JS_ECHARTS_TREND)) or {})
+        except Exception as e:  # noqa: BLE001
+            swallow.note("fetch_zhenghe_detail:trend", e)
+        why = ""
+    return {"ok": bool(row), "row": row, "trend": trend, "why": why}
+
+
+_JS_TIKTOK_REVIEWS = r"""
+(() => {
+ // TikTok Shop 商品页的评论卡片没有稳定的公开类名，这里按「多种可能标记取命中最多的一种」，
+ // 并把每种选择器命中数带回给 Python 记日志 —— 抓不到时至少知道是页面没评论还是选择器失效。
+ const sels = ['[data-e2e="review-item"]', '[data-e2e*="review"]',
+               '[class*="review-item"]', '[class*="ReviewItem"]',
+               '[class*="reviewItem"]', '[class*="comment-item"]'];
+ const probe = {};
+ let nodes = [];
+ for (const s of sels) {
+   let n = [];
+   try { n = [...document.querySelectorAll(s)]; } catch (e) { n = []; }
+   probe[s] = n.length;
+   if (n.length > nodes.length) nodes = n;
+ }
+ const starOf = (el) => {
+   // 优先 aria-label / alt 里的 "5 star"，其次数实心星图标
+   const t = (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '');
+   const m = t.match(/([1-5])\s*(?:star|星)/i);
+   if (m) return Number(m[1]);
+   const imgs = el.querySelectorAll('img');
+   let solid = 0;
+   imgs.forEach(i => { if (/star/i.test(i.src || '') && !/empty|grey|gray|off/i.test(i.src || '')) solid++; });
+   if (solid >= 1 && solid <= 5) return solid;
+   const txt = el.innerText || '';
+   const m2 = txt.match(/([1-5])\s*(?:star|星|bintang)/i);
+   return m2 ? Number(m2[1]) : null;
+ };
+ const rows = nodes.slice(0, 400).map((el, i) => {
+   const txt = String(el.innerText || '').replace(/\s+/g, ' ').trim();
+   const t = (el.querySelector('time') || {}).textContent || '';
+   return {i: i, rating: starOf(el), body: txt.slice(0, 600), when: String(t).trim(),
+           id: el.getAttribute('data-review-id') || el.id || ('r' + i)};
+ }).filter(r => r.body && r.body.length >= 4);
+ const hasNext = !!document.querySelector('[data-e2e*="next"], [aria-label*="next" i]');
+ return {ok: rows.length > 0, rows, probe, url: location.href,
+         title: document.title, hasNext};
+})()
+"""
+
+# 好评/差评归类的关键词表。按“问题点”归并，中英马印尼混着写，
+# 因为马来站评论三种语言都有。命中即计数，一条评论可命中多个点。
+_REVIEW_TOPICS = (
+    ("气味", ("smell", "scent", "aroma", "fragrance", "bau", "wangi", "harum", "气味", "香味", "味道")),
+    ("持久度", ("last long", "long lasting", "lasting", "longlasting", "tahan lama", "持久", "留香", "keep")),
+    ("颜色/色差", ("colour", "color", "warna", "shade", "色差", "颜色", "色号")),
+    ("干裂/滋润", ("dry", "drying", "kering", "crack", "干", "干裂", "滋润", "moist")),
+    ("包装/密封", ("packaging", "package", "box", "sealed", "包装", "盒子", "漏")),
+    ("物流/发货", ("shipping", "delivery", "penghantaran", "courier", "物流", "发货", "快递", "slow")),
+    ("价格/性价比", ("price", "cheap", "murah", "worth", "value", "价格", "便宜", "划算", "贵")),
+    ("正品/真伪", ("original", "authentic", "ori", "asli", "fake", "palsu", "正品", "假货", "真伪")),
+    ("质地/触感", ("texture", "tekstur", "creamy", "sticky", "质地", "滋润度", "粘")),
+    ("客服/售后", ("seller", "service", "customer", "refund", "客服", "售后", "退货")),
+)
+
+
+def classify_reviews(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """把评论按星级分成好评/差评/中立，并按关键词点归类计数。
+
+    返回的每个结论都带条数和样例原文 —— 界面要能点开看原话，
+    不做「普遍反映」这种没有出处的概括。
+    """
+    good: List[Dict[str, Any]] = []
+    bad: List[Dict[str, Any]] = []
+    mid: List[Dict[str, Any]] = []
+    for r in rows:
+        rate = r.get("rating")
+        try:
+            rate = float(rate) if rate not in (None, "") else None
+        except (TypeError, ValueError):
+            rate = None
+        if rate is None:
+            mid.append(r)
+        elif rate >= 4:
+            good.append(r)
+        elif rate <= 2:
+            bad.append(r)
+        else:
+            mid.append(r)
+
+    def topics(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out = []
+        for name, keys in _REVIEW_TOPICS:
+            hits = []
+            for r in items:
+                low = str(r.get("body") or "").lower()
+                if any(k in low for k in keys):
+                    hits.append(r)
+            if hits:
+                out.append({"topic": name, "count": len(hits),
+                            "samples": [str(h.get("body") or "")[:120] for h in hits[:3]]})
+        out.sort(key=lambda x: -x["count"])
+        return out
+
+    return {
+        "good": len(good), "bad": len(bad), "mid": len(mid), "total": len(rows),
+        "good_topics": topics(good), "bad_topics": topics(bad),
+        "good_samples": [str(r.get("body") or "")[:200] for r in good[:5]],
+        "bad_samples": [str(r.get("body") or "")[:200] for r in bad[:5]],
+    }
+
+
+def fetch_tiktok_reviews(pid: str, max_scroll: int = 10) -> Dict[str, Any]:
+    """抓 TikTok 商城商品页的评论。抓不到就返回原因，不编内容。"""
+    pid = re.sub(r"[^0-9A-Za-z]", "", str(pid or ""))
+    if not pid:
+        return {"ok": False, "rows": [], "why": "没有商品ID"}
+    b = browser()
+    url = "https://shop.tiktok.com/view/product/%s" % pid
+    rows: List[Dict[str, Any]] = []
+    probe: Dict[str, Any] = {}
+    why = ""
+    try:
+        b.open(url, wait=6.0)
+        _settle(b, 2.0)
+        # 有的站点评论要手动切到 Reviews 页签
+        for kw in ("Reviews", "Ulasan", "评论", "Ulasan Pembeli"):
+            try:
+                b.click(text=kw, timeout=1.5)
+                _settle(b, 1.2)
+                break
+            except Exception as e:  # noqa: BLE001
+                swallow.note("fetch_tiktok_reviews:tab", e)
+        seen: Dict[str, Dict[str, Any]] = {}
+        for _ in range(max(1, int(max_scroll))):
+            res = _result(b.eval(_JS_TIKTOK_REVIEWS)) or {}
+            if isinstance(res, dict):
+                probe = res.get("probe") or probe
+                for r in res.get("rows") or []:
+                    rid = str(r.get("id") or "")
+                    if rid and rid not in seen:
+                        seen[rid] = r
+            if len(seen) >= 100:
+                break
+            try:
+                b.eval("(() => { window.scrollBy(0, 1400); return 1; })()")
+            except Exception as e:  # noqa: BLE001
+                swallow.note("fetch_tiktok_reviews:scroll", e)
+            _settle(b, 1.0)
+        rows = list(seen.values())
+        if not rows:
+            why = "页面上没读到评论卡片（可能未登录 TikTok、区域不对或该商品无评论）"
+    except Exception as e:  # noqa: BLE001
+        why = "%s: %s" % (type(e).__name__, e)
+    return {"ok": bool(rows), "rows": rows, "probe": probe, "why": why, "url": url}
+
+
 _JS_CLICK_ZHENGHE = r"""
 (() => {
  const links=[...document.querySelectorAll('span.link')].filter(e=>!String(e.className).includes('pointer') && e.getBoundingClientRect().width>0);
@@ -2239,6 +2525,7 @@ class SelectionPipeline:
                     self.detail_warned = True
 
         detail_text = ""
+        trend: Dict[str, List[List[Any]]] = {}
         row = dict(fallback)
         row["7天数据来源"] = fallback_source
         row["数据可信度"] = ("高" if fallback_source and num(fallback.get("售价下限"))
@@ -2246,6 +2533,7 @@ class SelectionPipeline:
         row["GMV校验"] = ""
         if detail:
             detail_text = str(detail.pop("__detail_text", "") or "")
+            trend = detail.pop("__trend", {}) or {}
             old_total = num(fallback.get("总销量"))
             new_total = num(detail.get("总销量"))
             old_gmv = num(fallback.get("总销售额"))
@@ -2303,6 +2591,17 @@ class SelectionPipeline:
         row["排名"] = rank
         row["国家/地区"] = self.country
         row["榜单"] = self.rank_type
+        if trend:
+            # 全量进 product_trends（详情页画图用），列表只带最近 30 天的销量/销售额
+            # 画迷你折线 —— 列表一次读 20+ 行，不能每行塞几十上百个点。
+            try:
+                key = selection_store.product_key(self.platform, row)
+                selection_store.save_trends(self.platform, key, trend)
+                mini = {m: trend[m][-30:] for m in ("sales", "gmv") if m in trend}
+                if mini:
+                    row["__trend"] = mini
+            except Exception as e:  # noqa: BLE001
+                swallow.note("_capture_one:save_trends", e)
         return row
 
     def _fastmoss_detail(self, url: str, rank: int, title: str) -> Optional[Dict[str, Any]]:
@@ -2409,6 +2708,20 @@ class SelectionPipeline:
             except Exception as e:
                 swallow.note("_feigua_detail:1857", e)
 
+    def _zhenghe_trends(self, b: Any) -> Dict[str, List[List[Any]]]:
+        """读郑和详情页「销售趋势」的序列。
+
+        页面是 ECharts，数据只活在实例里，DOM 上只有 canvas，文本读不到。
+        所以从 echarts 实例的 getOption() 里取 xAxis.data + series[].data。
+        取不到就返回空 dict —— 不拿总销量编一条线出来。
+
+        另外顺手记下疑似趋势接口的 URL，登录后方便直接补抓。
+        """
+        res = _result(b.eval(_JS_ECHARTS_TREND)) or {}
+        if isinstance(res, dict) and res.get("urls"):
+            self.log("郑和趋势接口（供补抓参考）：%s" % ", ".join(res["urls"][:3]), "info")
+        return _trend_from_res(res)
+
     def _zhenghe_detail(self, idx: int, rank: int, title: str) -> Optional[Dict[str, Any]]:
         """郑和详情：先拿行上的商品ID直开详情页，拿不到再退回点标题。
 
@@ -2466,6 +2779,13 @@ class SelectionPipeline:
                                 break
                         if img:
                             row["主图"] = self._download_image(rank, pid, img) or img
+                        try:
+                            trend = self._zhenghe_trends(b)
+                        except Exception as e:  # noqa: BLE001
+                            swallow.note("_zhenghe_detail:trend", e)
+                            trend = {}
+                        if trend:
+                            row["__trend"] = trend
                         break
                     # 详情没渲染出来（慢/网关抖动）：再来一次，第二次仍空才放弃
                     self.log(f"第 {rank} 名详情页未渲染，重试一次。", "warn")

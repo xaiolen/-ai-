@@ -16,9 +16,11 @@
 注意：后台线程一律不直接碰 Tk；需要回主线程的 UI 动作统一 ``ui.after(0, ...)``。
 """
 import json
+import re
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+import webbrowser
+from typing import Any, Callable, Dict, List, Optional
 
 from . import app_log
 from . import swallow
@@ -156,6 +158,61 @@ def _s(v: Any) -> str:
     return "" if v is None else str(v)
 
 
+def _img_url(raw: Any) -> str:
+    """本地落盘图 → 可显示 URL。
+
+    采集把主图存成 D:\\...\\runtime\\selection\\images\\rank001_xxx.jpg，页面在
+    xiaoying.web 域名下读不了绝对路径（上一版主图整列空白就是这个原因），
+    这里统一转成 xiaoying.img 虚拟域名。
+    """
+    p = str(raw or "").strip()
+    if not p:
+        return ""
+    if p.lower().startswith(("http://", "https://", "data:")):
+        return p
+    name = p.replace("\\", "/").rstrip("/").split("/")[-1]
+    return ("https://xiaoying.img/" + name) if name else ""
+
+
+def _trend_points(raw: Any) -> List[List[Any]]:
+    """payload 里的 __trend → 前端迷你折线用的点阵（只保留数字对）。"""
+    out: List[List[Any]] = []
+    if not isinstance(raw, dict):
+        return out
+    pts = raw.get("sales") or []
+    for p in pts if isinstance(pts, (list, tuple)) else []:
+        try:
+            out.append([str(p[0])[:10], float(p[1])])
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+_RE_LAUNCH_OK = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def _ok_launch(raw: Any) -> str:
+    """上架时间只认 YYYY-MM-DD 开头。
+
+    历史那批 FastMoss 行在这一列串过值（"4840"、"1.20万"、"0" 都是别的
+    列的数字），宁可空着让页面显示「—」，也不把销量当上架日期展示。
+    """
+    text = _s(raw).strip()
+    return text[:10] if _RE_LAUNCH_OK.match(text) else ""
+
+
+def _ok_pct(raw: Any) -> str:
+    """佣金比例只接受 0~100。串列会冒出 6000.0 这种，超出就留空。"""
+    text = _s(raw).strip()
+    if text in ("", "0"):
+        return text
+    try:
+        val = float(text)
+    except (TypeError, ValueError):
+        return text
+    return text if 0 < val <= 100 else ""
+
+
 def _lib_row(r: Dict[str, Any]) -> Dict[str, Any]:
     from . import selection_data
     pkey = str(r.get("_platform_key") or "")
@@ -164,19 +221,41 @@ def _lib_row(r: Dict[str, Any]) -> Dict[str, Any]:
         "site": pname,
         "rank": _s(r.get("排名")),
         "title": _s(r.get("标题")),
+        "shop": _s(r.get("店铺")),
         "cat": _s(r.get("类目")),
         "price": _s(r.get("售价下限")),
+        "price2": _s(r.get("售价上限")),
         "ship": _s(r.get("运费")),
-        "com": _s(r.get("佣金比例")),
-        "sale": _s(r.get("总销量")),
+        "com": _ok_pct(r.get("佣金比例")),
+        # 销量口径：郑和给 30 天，FastMoss 只有 7 天。空着不填会整列「—」，
+# 所以退回 7 天值，同时在 tag 里写清是哪个口径，不把两个数混成一个。
+        "sale": _s(r.get("近30天销量") or r.get("近7天销量")),
+        "saleTag": "30天" if _s(r.get("近30天销量")) not in ("", "0") else (
+            "7天" if _s(r.get("近7天销量")) not in ("", "0") else ""),
+        "gmv30": _s(r.get("近30天销售额") or r.get("近7天销售额")),
+        "gmvTag": "30天" if _s(r.get("近30天销售额")) not in ("", "0.0", "0") else (
+            "7天" if _s(r.get("近7天销售额")) not in ("", "0.0", "0") else ""),
+        "imp": _s(r.get("曝光量")),
+        "cvr": _s(r.get("转化率")),
+        "sale7": _s(r.get("近7天销量")),
         "s7": _s(r.get("近7天销量")),
         "pop": _s(r.get("人气指标")),
         "daren": _s(r.get("关联达人")),
+        "darenNew": _s(r.get("达人新增")),
+        "video": _s(r.get("视频数")),
+        "videoNew": _s(r.get("视频新增")),
+        "live": _s(r.get("直播总数")),
+        "liveNew": _s(r.get("直播新增")),
+        "total": _s(r.get("总销量")),
+        "gmv": _s(r.get("总销售额")),
+        "launch": _ok_launch(r.get("上架时间")),
         "mode": _s(r.get("物流类型")),
         "ai": _s(r.get("AI分")),
         "first": _s(r.get("首次采集时间"))[:16],
-        "img": _s(r.get("主图")),
+        "img": _img_url(r.get("主图")),
+        "trend": _trend_points(r.get("__trend")),
         "key": _s(r.get("_key")),
+        "pid": _s(r.get("商品ID")),
         "platform": pkey,
     }
 
@@ -654,6 +733,35 @@ def _lib_img_search(ui: Any, payload: Dict[str, Any]) -> None:
     _start_img_search(ui, img, "lib")
 
 
+def _lib_restore(ui: Any, payload: Dict[str, Any]) -> None:
+    """把上次删掉的商品放回商品库（删除时已归档整行，这里重放回去）。"""
+    from . import selection_store
+
+    def work() -> None:
+        try:
+            n = selection_store.restore_deleted(limit=int(payload.get("limit") or 0))
+        except Exception as exc:  # noqa: BLE001
+            app_log.error("web-lib-restore", exc)
+
+            def bad() -> None:
+                toast(ui, f"恢复失败：{exc}", "error")
+            _after(ui, 0, bad)
+            return
+
+        def done() -> None:
+            toast(ui, (f"已恢复 {n} 个商品。" if n else "回收站里没有可恢复的商品。"),
+                  "ok" if n else "warn")
+            if n:
+                try:
+                    ui._refresh_products()
+                except Exception as e:  # noqa: BLE001
+                    swallow.note("web_actions:lib_restore", e)
+
+        _after(ui, 0, done)
+
+    threading.Thread(target=work, daemon=True, name="web-lib-restore").start()
+
+
 def _img_search_latest(ui: Any, payload: Dict[str, Any]) -> None:
     """顶部「以图搜款」：取商品库最近一张有主图的商品去 1688 图搜。"""
     def go() -> None:
@@ -664,6 +772,184 @@ def _img_search_latest(ui: Any, payload: Dict[str, Any]) -> None:
             toast(ui, "打开 1688 图搜失败。", "error")
 
     _after(ui, 0, go)
+
+
+# ------------------------------------------------------------- 商品详情
+
+def _item_bundle(platform: str, key: str) -> Dict[str, Any]:
+    """详情页要的一整包：商品全字段 + 趋势序列 + 评论归类。"""
+    from . import selection_pipeline, selection_store
+
+    row = selection_store.get_product(platform, key)
+    if not row:
+        return {"ok": False, "why": "库里没有这个商品（可能已被删除）"}
+    # 详情和列表用同一套口径守卫：串过列的佣金/上架时间一律不往外发
+    row = dict(row)
+    row["佣金比例"] = _ok_pct(row.get("佣金比例"))
+    row["上架时间"] = _ok_launch(row.get("上架时间"))
+    trends = selection_store.load_trends(platform, key)
+    reviews = selection_store.load_reviews(platform, key, limit=500)
+    summary = selection_pipeline.classify_reviews(reviews) if reviews else {}
+    return {
+        "ok": True,
+        "platform": platform,
+        "key": key,
+        "item": row,
+        "trends": trends,
+        "reviews": reviews[:60],
+        "review_summary": summary,
+        "has_trend": bool(trends),
+        "img": _img_url(row.get("主图")),
+    }
+
+
+def _item_detail(ui: Any, payload: Dict[str, Any]) -> None:
+    """双击行/打开详情：只读本机库，不联网，几十毫秒。"""
+    platform = str(payload.get("platform") or "zhenghe")
+    key = str(payload.get("key") or "")
+    data = _item_bundle(platform, key)
+    host = _host(ui)
+    if host is None:
+        toast(ui, "详情页只在网页界面可用。", "warn")
+        return
+    try:
+        host.js("window.xyPageCall&&window.xyPageCall('__xyItem',%s)"
+                % json.dumps([data], ensure_ascii=False))
+    except Exception as exc:
+        app_log.error("web-item-detail", exc)
+
+
+def _item_fetch(ui: Any, payload: Dict[str, Any]) -> None:
+    """按需去郑和抓这一条商品的详情（曝光/转化/投流/趋势都在这页）。"""
+    from . import selection_pipeline, selection_store
+
+    platform = str(payload.get("platform") or "zhenghe")
+    key = str(payload.get("key") or "")
+    pid = str(payload.get("pid") or "")
+    title = str(payload.get("title") or "")
+    if not key:
+        toast(ui, "缺少商品标识，无法抓取。", "warn")
+        return
+    if platform != "zhenghe":
+        toast(ui, "按需抓详情目前只接了郑和，%s 的详情页还是老数据。" % platform, "warn")
+        return
+    if _worker_alive(ui):
+        toast(ui, "正在跑采集，先等这一轮结束再抓详情。", "warn")
+        return
+    toast(ui, "开始抓详情，约 8–15 秒。", "info")
+
+    def work() -> None:
+        res: Dict[str, Any] = {}
+        try:
+            res = selection_pipeline.fetch_zhenghe_detail(pid, title)
+            if res.get("ok"):
+                fields = {k: v for k, v in (res.get("row") or {}).items()
+                          if not str(k).startswith("__")}
+                selection_store.merge_payload(platform, key, fields)
+                if res.get("trend"):
+                    selection_store.save_trends(platform, key, res["trend"])
+        except Exception as exc:  # noqa: BLE001
+            app_log.error("web-item-fetch", exc)
+            res = {"ok": False, "why": "%s: %s" % (type(exc).__name__, exc)}
+
+        def done() -> None:
+            data = _item_bundle(platform, key)
+            data["fetch_ok"] = bool(res.get("ok"))
+            data["fetch_why"] = str(res.get("why") or "")
+            host = _host(ui)
+            if host is not None:
+                try:
+                    host.js("window.xyPageCall&&window.xyPageCall('__xyItem',%s)"
+                            % json.dumps([data], ensure_ascii=False))
+                except Exception as exc:  # noqa: BLE001
+                    app_log.error("web-item-fetch:push", exc)
+            if res.get("ok"):
+                toast(ui, "详情已更新。", "ok")
+            else:
+                toast(ui, res.get("why") or "详情没抓到。", "error")
+
+        _after(ui, 0, done)
+
+    threading.Thread(target=work, daemon=True, name="web-item-fetch").start()
+
+
+def _item_reviews(ui: Any, payload: Dict[str, Any]) -> None:
+    """抓 TikTok 商城评论并归类好评/差评。抓不到就把原因说清楚。"""
+    from . import selection_pipeline, selection_store
+
+    platform = str(payload.get("platform") or "zhenghe")
+    key = str(payload.get("key") or "")
+    pid = str(payload.get("pid") or "")
+    if not key or not pid:
+        toast(ui, "缺少商品ID，拿不到 TikTok 商品页。", "warn")
+        return
+    if _worker_alive(ui):
+        toast(ui, "正在跑采集，先等这一轮结束再抓评论。", "warn")
+        return
+    toast(ui, "正在打开 TikTok 商城抓评论，约 20–40 秒。", "info")
+
+    def work() -> None:
+        res: Dict[str, Any] = {}
+        try:
+            res = selection_pipeline.fetch_tiktok_reviews(pid)
+            rows = res.get("rows") or []
+            if rows:
+                clean = []
+                for r in rows:
+                    rate = r.get("rating")
+                    senti = ""
+                    try:
+                        if rate is not None and float(rate) >= 4:
+                            senti = "good"
+                        elif rate is not None and float(rate) <= 2:
+                            senti = "bad"
+                        else:
+                            senti = "mid"
+                    except (TypeError, ValueError):
+                        senti = "mid"
+                    clean.append({"review_id": str(r.get("id") or ""),
+                                  "rating": rate, "body": r.get("body") or "",
+                                  "created_at": r.get("when") or "",
+                                  "sentiment": senti})
+                selection_store.save_reviews(platform, key, clean)
+        except Exception as exc:  # noqa: BLE001
+            app_log.error("web-item-reviews", exc)
+            res = {"ok": False, "why": "%s: %s" % (type(exc).__name__, exc)}
+
+        def done() -> None:
+            data = _item_bundle(platform, key)
+            data["fetch_ok"] = bool(res.get("ok"))
+            data["fetch_why"] = str(res.get("why") or "")
+            host = _host(ui)
+            if host is not None:
+                try:
+                    host.js("window.xyPageCall&&window.xyPageCall('__xyItem',%s)"
+                            % json.dumps([data], ensure_ascii=False))
+                except Exception as exc:  # noqa: BLE001
+                    app_log.error("web-item-reviews:push", exc)
+            if res.get("ok"):
+                toast(ui, "评论已抓到 %d 条。" % len(res.get("rows") or []), "ok")
+            else:
+                toast(ui, res.get("why") or "评论没抓到。", "error")
+
+        _after(ui, 0, done)
+
+    threading.Thread(target=work, daemon=True, name="web-item-reviews").start()
+
+
+def _open_tiktok(ui: Any, payload: Dict[str, Any]) -> None:
+    """打开该商品在 TikTok 商城的主页（系统默认浏览器，不动内嵌页）。"""
+    pid = "".join(ch for ch in str(payload.get("pid") or "") if ch.isalnum())
+    if not pid:
+        toast(ui, "没有商品ID，拼不出 TikTok 商品链接。", "warn")
+        return
+    url = "https://shop.tiktok.com/view/product/%s" % pid
+    try:
+        webbrowser.open(url)
+        toast(ui, "已在浏览器打开 TikTok 商品页。", "ok")
+    except Exception as exc:  # noqa: BLE001
+        app_log.error("web-open-tiktok", exc)
+        toast(ui, "打开浏览器失败：%s" % exc, "error")
 
 
 # ------------------------------------------------------------- 占位动作
@@ -683,12 +969,18 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     "lib_backup": lambda ui, p: _backup_db(ui),
     "lib_export": lambda ui, p: _export_all(ui),
     "lib_delete": lambda ui, p: _lib_delete(ui, p),
+    "lib_restore": lambda ui, p: _lib_restore(ui, p),
     # 1688 以图搜款
     "pick_img_search": lambda ui, p: _pick_img_search(ui, p),
     "lib_img_search": lambda ui, p: _lib_img_search(ui, p),
     "img_search_latest": lambda ui, p: _img_search_latest(ui, p),
     # 登录
     "login": lambda ui, p: _open_login(ui),
+    # 商品详情
+    "item_detail": lambda ui, p: _item_detail(ui, p),
+    "item_fetch": lambda ui, p: _item_fetch(ui, p),
+    "item_reviews": lambda ui, p: _item_reviews(ui, p),
+    "open_tiktok": lambda ui, p: _open_tiktok(ui, p),
     # 店铺真实数据
 }
 
@@ -719,3 +1011,4 @@ def dispatch(ui: Any, text: str) -> None:
     except Exception as exc:
         app_log.error("web-dispatch", exc, name)
         toast(ui, f"动作「{name}」执行失败：{exc}", "error")
+
