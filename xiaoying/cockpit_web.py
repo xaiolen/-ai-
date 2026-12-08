@@ -6,6 +6,7 @@
 - 网页里点「业务入口」→ postMessage('open:xxx') → 这里转调 ui 的对应跳转方法。
 - 环境变量 XIAOYING_NO_WEB_COCKPIT=1 可退回旧 Tk 位图版。
 """
+import base64
 import contextlib
 import os
 from pathlib import Path
@@ -138,10 +139,15 @@ def _create(ui):
                 pass
             return
         # 三页静态稿侧栏点击：在同一宿主内切换 URL，不走 Tk 原生业务页
+        if text == "nav:done":
+            # 新文档已加载：稍等一拍再撤遮罩，让首帧先落到画布上
+            with contextlib.suppress(Exception):
+                ui.after(120, lambda: _veil_hide(ui))
+            return
         if text.startswith("page:"):
             key = text[len("page:"):].strip()
             if key in _PAGE_URL:
-                ui.after(0, lambda k=key: navigate_page(ui, k))
+                ui.after(0, lambda k=key: _goto(ui, k))
             return
         # 静态稿按钮动作：跑榜 / 导出 / 备份 / 存库 / 登录等桥接回 Python 流水线
         if text.startswith("act:"):
@@ -239,13 +245,17 @@ def draw(ui, w: int, h: int) -> bool:
         host.reparent(ui)
 
     cv = ui.home
-    # 网页就绪前，先把画布刷成同款深底兜底
-    try:
-        cv.delete("all")
-        ui._home_hits = []
-        cv.create_rectangle(0, 0, w, h, fill="#04080b", outline="", tags="web_bg")
-    except Exception:
-        pass
+    # 切页遮罩期间不许动画布：清屏会把贴在画布上的冻结帧一起删掉，
+    # 底下就是空的（用户看到的又是"黑一下"）。等遮罩撤了再正常接管。
+    veiled = bool(st.get("veil_id"))
+    if not veiled:
+        # 网页就绪前，先把画布刷成同款深底兜底
+        try:
+            cv.delete("all")
+            ui._home_hits = []
+            cv.create_rectangle(0, 0, w, h, fill="#04080b", outline="", tags="web_bg")
+        except Exception:
+            pass
 
     # 尺寸命令先进队列
     geo = (0, 0, int(w), int(h))
@@ -258,7 +268,7 @@ def draw(ui, w: int, h: int) -> bool:
     # 让网页窗口铺满画布并显示：只在"由藏到显"时发命令。
     # 每次重绘都 ShowWindow + SetWindowPos(HWND_TOP) 会强制整张网页层重新
     # 合成一遍（1920 宽实测一次 90~400ms），拖完窗口那一下的卡顿就出在这。
-    if not st.get("visible"):
+    if not st.get("visible") and not veiled:
         _ambient(ui, False)
         host.show()
         st["visible"] = True
@@ -295,11 +305,52 @@ def sync_geometry(ui) -> None:
             pass
 
 
+def open_view(ui, key: str) -> bool:
+    """在驾驶舱文档内切换业务页（选品 / 商品库 / 利润测算 / 回工作台）。
+
+    走的是 cockpit.html 里的 #appview 内嵌 iframe，**不做整文档导航**：
+    WebView2 换文档会把画布清空几帧，那就是用户一直说的"切页黑一下"。
+    返回 True 表示已交给页面处理；False 表示宿主不可用，调用方可回退。
+    """
+    st = _state(ui)
+    if not st or not st.get("host") or not st.get("ready"):
+        return False
+    host = st["host"]
+    if key == "home":
+        st["page"] = "home"
+        with contextlib.suppress(Exception):
+            host.js("xyCloseView()")
+        return True
+    if key not in _PAGE_URL or key == "home":
+        return False
+    st["page"] = key
+    with contextlib.suppress(Exception):
+        host.js("xyOpenView('%s')" % key)
+    try:
+        from . import web_actions
+        web_actions.hydrate(ui, key)
+    except Exception as exc:
+        from . import swallow
+        swallow.note("cockpit_web.open_view_hydrate", exc)
+    return True
+
+
+def _goto(ui, key: str) -> None:
+    """页面里点导航：优先同文档切换，宿主不支持时才退回整文档导航。"""
+    if open_view(ui, key):
+        return
+    navigate_page(ui, key)
+
+
 def navigate_page(ui, key: str) -> None:
     """在同一宿主内切换到驾驶舱或三页静态稿（路线 A）。
 
     key: home / selection / products / profit。宿主未就绪或起不来时静默返回，
     调用方可回退到 Tk 原生页流程。
+
+    切页是整文档导航，WebView2 会先把画布清成底色几帧——屏幕上看就是"黑一下"，
+    这也是用户反复说的"闪屏"。所以先贴一张当前画面（veil），再把网页层藏起来，
+    等新文档导航完（nav:done）再撤。抓图失败就直接走原流程，遮罩绝不挡操作。
     """
     if key not in _PAGE_URL:
         return
@@ -309,11 +360,17 @@ def navigate_page(ui, key: str) -> None:
     host = st["host"]
     vhost = getattr(host, "vhost", "xiaoying.cockpit")
     url = f"https://{vhost}/{_PAGE_URL[key]}"
+    veiled = _veil_show(ui)
     try:
         host.navigate(url)
         st["page"] = key
-        host.show()
-        st["visible"] = True
+        if veiled:
+            # 兜底：导航事件丢了也要把画面放出来，不能一直停在旧帧上
+            with contextlib.suppress(Exception):
+                ui.after(2500, lambda: _veil_hide(ui))
+        else:
+            host.show()
+            st["visible"] = True
         # 导航完成后把内存真实行 / 主图回灌到对应静态稿（内部走 when_ready 排队）
         try:
             from . import web_actions
@@ -321,7 +378,58 @@ def navigate_page(ui, key: str) -> None:
         except Exception:
             pass
     except Exception:
-        pass
+        _veil_hide(ui)
+
+
+def _veil_show(ui) -> bool:
+    """切页前把"现在这一屏"贴在画布上，然后藏掉网页子窗口。成功返回 True。"""
+    st = _state(ui)
+    if not st or not st.get("host"):
+        return False
+    cv = getattr(ui, "home", None)
+    if cv is None or st.get("veil_id"):
+        return False
+    try:
+        png = st["host"].snapshot_png()
+    except Exception:
+        png = None
+    if not png:
+        return False
+    try:
+        import tkinter as tk
+        img = tk.PhotoImage(data=base64.b64encode(png).decode("ascii"))
+        st["veil_img"] = img                       # 必须留引用，否则被回收成空白
+        st["veil_id"] = cv.create_image(0, 0, anchor="nw", image=img)
+        cv.tag_raise(st["veil_id"])
+        st["host"].hide()
+        st["visible"] = False
+        return True
+    except Exception:
+        _veil_hide(ui)
+        return False
+
+
+def _veil_hide(ui) -> None:
+    """撤掉切页遮罩并把网页层放出来。可重复调用。"""
+    st = _state(ui)
+    if not st:
+        return
+    host = st.get("host")
+    if host is not None:
+        with contextlib.suppress(Exception):
+            host.show()
+            st["visible"] = True
+    vid = st.pop("veil_id", None)
+    img = st.pop("veil_img", None)
+    cv = getattr(ui, "home", None)
+    if vid and cv is not None:
+        def _drop(vid=vid, img=img, cv=cv):
+            # 网页层比画布高，多留一帧再删，撤遮罩那一下不会露出画布底
+            with contextlib.suppress(Exception):
+                cv.delete(vid)
+
+        with contextlib.suppress(Exception):
+            cv.after(220, _drop)
 
 
 def crash_info(ui):

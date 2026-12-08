@@ -319,6 +319,15 @@ window.__hydrateLib = function(rows){
   if(typeof renderTables === 'function') renderTables();
 };
 var INIT_PAGE = 'lib';
+/* 页面可能被驾驶舱当 iframe 内嵌（切页不换文档，才不会黑一下）。iframe 里
+   chrome.webview 发出的消息宿主收不到，父页面会挂 __xyHostPost 做转发，
+   所以出口统一走这里；独立打开时仍然直发 chrome.webview。 */
+window.__xyPost = function(m){
+  try{
+    if(window.__xyHostPost){ window.__xyHostPost(m); return; }
+    if(window.chrome && window.chrome.webview) window.chrome.webview.postMessage(m);
+  }catch(e){}
+};
 function setPage(k){
   document.querySelectorAll('.page').forEach(function(p){ p.classList.toggle('on', p.id === 'p-'+k); });
   document.querySelectorAll('#nav button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pg')===k); });
@@ -327,8 +336,8 @@ var NAV_KEY = {home:'home', pick:'selection', lib:'products', profit:'profit'};
 document.getElementById('nav').addEventListener('click', function(e){
   var b = e.target.closest('button'); if(!b) return;
   var pg = b.getAttribute('data-pg');
-  if(NAV_KEY[pg] && window.chrome && window.chrome.webview){
-    window.chrome.webview.postMessage('page:' + NAV_KEY[pg]);
+  if(NAV_KEY[pg] && window.__xyPost){
+    window.__xyPost('page:' + NAV_KEY[pg]);
   }
 });
 /* Python 回灌 toast：宿主经 host.js 调 window.__xyToast(msg, kind) */
@@ -345,13 +354,13 @@ window.__xyToast = function(msg, kind){
 /* 动作按钮委托：data-act → postMessage('act:<name>')；带 data-i 时随行索引传 payload */
 document.addEventListener('click', function(e){
   var b = e.target.closest('[data-act]'); if(!b) return;
-  if(!(window.chrome && window.chrome.webview)) return;
+  if(!window.__xyPost) return;
   var act = b.getAttribute('data-act');
   var idx = b.getAttribute('data-i');
   if(idx !== null && idx !== ''){
-    window.chrome.webview.postMessage('act:' + act + ':' + JSON.stringify({ idx: Number(idx) }));
+    window.__xyPost('act:' + act + ':' + JSON.stringify({ idx: Number(idx) }));
   } else {
-    window.chrome.webview.postMessage('act:' + act);
+    window.__xyPost('act:' + act);
   }
 });
 /* 商品库：全选联动 / 主图灯箱放大 / 删除选中回传 */
@@ -408,8 +417,8 @@ document.addEventListener('click', function(e){
       if(!removed){ window.__xyToast('还没有勾选要删除的商品。', 'warn'); return; }
       window.__LIB_ROWS = rows;
       window.__LIB_SEL = {};
-      if(picked.length && window.chrome && window.chrome.webview){
-        window.chrome.webview.postMessage('act:lib_delete:' + JSON.stringify({ items: picked }));
+      if(picked.length && window.__xyPost){
+        window.__xyPost('act:lib_delete:' + JSON.stringify({ items: picked }));
       }
       renderTables();
       if(all) all.checked = false;
@@ -418,7 +427,7 @@ document.addEventListener('click', function(e){
 })();
 /* 渲染层心跳：宿主收不到 hb 会判定假死并重载（与驾驶舱同一协议） */
 (function(){
-  function hb(){ try{ if(window.chrome && window.chrome.webview){ window.chrome.webview.postMessage('hb'); } }catch(e){} }
+  function hb(){ try{ if(window.__xyPost){ window.__xyPost('hb'); } }catch(e){} }
   hb(); setInterval(hb, 1000);
 })();
 /* 启动 */
@@ -430,13 +439,13 @@ renderTables();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.59" defer></script>
+<script src="../js/xy-keys.js?v=3.24.60" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){
   var b = e.target.closest('[data-goto]'); if(!b) return;
   var v = b.getAttribute('data-goto');
-  if(window.chrome && window.chrome.webview) window.chrome.webview.postMessage('page:' + v);
+  if(window.__xyPost) window.__xyPost('page:' + v);
 });
 </script>
 </body></html>

@@ -211,6 +211,145 @@ def _force_repaint(hwnd: int) -> None:
         pass
 
 
+def _png_from_rgb(rows, w: int, h: int) -> bytes:
+    """把逐行 RGB 字节打成 PNG（8bit RGB）。不引第三方库，用 zlib 手写。"""
+    import struct
+    import zlib
+    raw = b"".join(b"\x00" + r for r in rows)
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr)
+            + _chunk(b"IDAT", zlib.compress(raw, 3)) + _chunk(b"IEND", b""))
+
+
+def grab_window_png(hwnd: int):
+    """抓一个窗口当前画面，返回 PNG 字节；抓不到返回 None。
+
+    切页遮罩用。整文档导航时 WebView2 会把画布清成底色，屏幕上就是"黑一下"，
+    这是控件行为、改页面无解；只能导航前抓一张贴回去盖住这几帧。
+    用 PrintWindow + PW_RENDERFULLCONTENT(2)，被遮挡、不在前台也能拿到内容，
+    普通 BitBlt 在这种场景会得到一张空图。
+    """
+    if not hwnd:
+        return None
+    _u = ctypes.WinDLL("user32", use_last_error=True)
+    _g = ctypes.WinDLL("gdi32", use_last_error=True)
+
+    class _RECT(ctypes.Structure):
+        _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG),
+                    ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+    class _BIH(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+                    ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                    ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                    ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                    ("biClrImportant", wintypes.DWORD)]
+
+    class _BI(ctypes.Structure):
+        _fields_ = [("bmiHeader", _BIH), ("bmiColors", wintypes.DWORD * 3)]
+
+    _u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
+    _u.GetClientRect.restype = wintypes.BOOL
+    _u.GetDC.argtypes = [wintypes.HWND]
+    _u.GetDC.restype = wintypes.HDC
+    _u.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    _u.ReleaseDC.restype = ctypes.c_int
+    _u.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    _u.PrintWindow.restype = wintypes.BOOL
+    _g.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    _g.CreateCompatibleDC.restype = wintypes.HDC
+    _g.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    _g.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    _g.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    _g.SelectObject.restype = wintypes.HGDIOBJ
+    _g.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    _g.DeleteObject.restype = wintypes.BOOL
+    _g.DeleteDC.argtypes = [wintypes.HDC]
+    _g.DeleteDC.restype = wintypes.BOOL
+    _g.BitBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                          ctypes.c_int, wintypes.HDC, ctypes.c_int, ctypes.c_int,
+                          wintypes.DWORD]
+    _g.BitBlt.restype = wintypes.BOOL
+    _g.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT,
+                             wintypes.UINT, ctypes.c_void_p, ctypes.POINTER(_BI),
+                             wintypes.UINT]
+    _g.GetDIBits.restype = ctypes.c_int
+
+    rc = _RECT()
+    try:
+        if not _u.GetClientRect(hwnd, ctypes.byref(rc)):
+            return None
+    except Exception:
+        return None
+    w, h = rc.right - rc.left, rc.bottom - rc.top
+    if w <= 8 or h <= 8:
+        return None
+
+    hdc = _u.GetDC(hwnd)
+    if not hdc:
+        return None
+    mdc = None
+    bmp = None
+    old = None
+    try:
+        mdc = _g.CreateCompatibleDC(hdc)
+        bmp = _g.CreateCompatibleBitmap(hdc, w, h)
+        if not mdc or not bmp:
+            return None
+        old = _g.SelectObject(mdc, bmp)
+        if not _u.PrintWindow(hwnd, mdc, 2):
+            _g.BitBlt(mdc, 0, 0, w, h, hdc, 0, 0, 0x00CC0020)
+        bi = _BI()
+        bi.bmiHeader.biSize = ctypes.sizeof(_BIH)
+        bi.bmiHeader.biWidth = w
+        bi.bmiHeader.biHeight = -h        # 负数＝自上而下，省一次翻转
+        bi.bmiHeader.biPlanes = 1
+        bi.bmiHeader.biBitCount = 32
+        bi.bmiHeader.biCompression = 0
+        buf = ctypes.create_string_buffer(w * h * 4)
+        if not _g.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bi), 0):
+            return None
+        data = buf.raw
+        # 全黑/近乎全黑的画面不当遮罩用：DirectComposition 层在窗口不可见时
+        # PrintWindow 会返回整张黑图，拿它盖上去等于把"闪一下"换成"停一张黑图"。
+        sample = data[::997]
+        if not sample or (sum(sample) / len(sample)) < 4:
+            return None
+    except Exception:
+        return None
+    finally:
+        try:
+            if mdc and old:
+                _g.SelectObject(mdc, old)
+            if bmp:
+                _g.DeleteObject(bmp)
+            if mdc:
+                _g.DeleteDC(mdc)
+        except Exception as exc:                  # 清理失败不影响已抓到的像素
+            _log("grab cleanup: " + repr(exc)[:80])
+        try:
+            _u.ReleaseDC(hwnd, hdc)
+        except Exception as exc:
+            _log("grab releasedc: " + repr(exc)[:80])
+
+    rows = []
+    stride = w * 4
+    for y in range(h):
+        line = data[y * stride:(y + 1) * stride]
+        px = bytearray(w * 3)
+        px[0::3] = line[2::4]
+        px[1::3] = line[1::4]
+        px[2::3] = line[0::4]
+        rows.append(bytes(px))
+    return _png_from_rgb(rows, w, h)
+
+
 def _raise_child(hwnd: int) -> None:
     """把网页子窗口提到兄弟窗口最上层并强制出帧。
 
@@ -423,6 +562,21 @@ class CockpitHost:
             self._q.put(("reparent", int(tk_widget.winfo_id())))
         except Exception:
             pass
+
+    def snapshot_png(self):
+        """抓网页层此刻的画面（PNG 字节），抓不到返回 None。
+
+        只给切页遮罩用：驾驶舱 ↔ 选品/商品库/利润测算 是整文档导航，WebView2
+        会把画布清成底色几帧，屏幕上就是"黑一下"。导航前抓一张盖在画布上，
+        新页画好再撤，用户看到的是"上一屏停住→下一屏出现"。
+        """
+        hwnd = getattr(self, "_child_hwnd", None)
+        if not hwnd:
+            return None
+        try:
+            return grab_window_png(int(hwnd))
+        except Exception:
+            return None
 
 
     def _idle_gate(self) -> None:
@@ -721,6 +875,12 @@ class CockpitHost:
                             core.ExecuteScriptAsync(body)
                         except Exception:
                             pass
+                    # 通知 Tk 侧：新文档已经加载，可以撤切页遮罩了
+                    if self.on_message is not None:
+                        try:
+                            self.tk_widget.after(0, lambda: self.on_message("nav:done"))
+                        except Exception as exc:
+                            _log("nav:done notify failed " + repr(exc)[:80])
                 except Exception:
                     _log("nav completed flush failed " + traceback.format_exc()[-200:])
             core.NavigationCompleted += _on_nav_completed

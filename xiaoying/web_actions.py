@@ -263,33 +263,37 @@ def _pick_row(r: Dict[str, Any]) -> Dict[str, Any]:
 def hydrate(ui: Any, key: str) -> None:
     """导航到三页后，把内存里的真实行 / 主图回灌到对应静态稿。
 
+    三个业务页现在是驾驶舱文档内嵌的 iframe（切页不换文档，才不会黑一下），
+    所以注入要落到 iframe 里；``__xyHydrate`` 由驾驶舱提供，页面没加载完会排队。
+    拿不到内嵌桥时（老的整文档导航）退回直调顶层 window。
     经 ``js_when_ready`` 排队，等 NavigationCompleted 后再注入，避免打在旧页 /
     空白页被页面初始化覆盖。后端无数据时不回灌，保留页面自带静态示例占位。
     """
     host = _host(ui)
     if host is None:
         return
+
+    def _body(fn: str, payload) -> str:
+        data = json.dumps(payload, ensure_ascii=False)
+        return ("try{if(window.xyHydrate){window.xyHydrate('%s',%s);}"
+                "else if(window.%s){window.%s(%s);}}catch(e){}"
+                % (fn, data, fn, fn, data))
+
     try:
         if key == "home":
             # 首页驾驶舱：回灌店铺真实数据（没有数据也回灌，让页面显示「未抓取」空态）
-            body = ("try{window.__hydrateShop&&window.__hydrateShop(%s);}catch(e){}"
-                    % json.dumps(_shop_payload(), ensure_ascii=False))
-            host.js_when_ready(body)
+            host.js_when_ready(_body("__hydrateShop", _shop_payload()))
         elif key == "products":
             rows = [_lib_row(r) for r in
                     getattr(ui, "_products_rows", {}).values()]
             if not rows:
                 return
-            body = ("try{window.__hydrateLib&&window.__hydrateLib(%s);}catch(e){}"
-                    % json.dumps(rows, ensure_ascii=False))
-            host.js_when_ready(body)
+            host.js_when_ready(_body("__hydrateLib", rows))
         elif key == "selection":
             rows = [_pick_row(r) for r in (getattr(ui, "rows", None) or [])]
             if not rows:
                 return
-            body = ("try{window.__hydratePick&&window.__hydratePick(%s);}catch(e){}"
-                    % json.dumps(rows, ensure_ascii=False))
-            host.js_when_ready(body)
+            host.js_when_ready(_body("__hydratePick", rows))
     except Exception as exc:
         app_log.error("web-hydrate", exc, key)
 

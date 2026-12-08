@@ -1571,7 +1571,11 @@ setInterval(function(){
   }
   window.__xySend = send;
   var bs = document.querySelectorAll('#modgrp .mb[data-open]');
-  for(var i=0;i<bs.length;i++) bs[i].addEventListener('click', function(){ send('open:'+this.getAttribute('data-open')); });
+  for(var i=0;i<bs.length;i++) bs[i].addEventListener('click', function(){
+    var k = this.getAttribute('data-open');
+    if(window.xyOpenView) window.xyOpenView(k);   // 先在本页把业务页显出来，不等宿主往返
+    send('open:'+k);
+  });
   var st = document.getElementById('btnSettings');
   if(st) st.addEventListener('click', function(){ send('open:settings'); });
   send('hb'); setInterval(function(){ send('hb'); }, 1000);
@@ -1846,7 +1850,87 @@ var __live = false;
 </script>
 
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.59" defer></script>
+<script src="../js/xy-keys.js?v=3.24.60" defer></script>
+<style>
+/* 业务页视图：半自动选品 / 商品库 / 利润测算 挂在同一个文档里用一个 iframe 承载。
+   以前是整文档跳转，WebView2 换文档必把画布清空几帧，屏幕上就是"黑一下"，
+   页面里怎么改都盖不住；改成同文档内嵌后，切页只是显隐 + 换 src，画布不动。 */
+#appview{position:fixed;inset:0;z-index:99998;background:#04080b;display:none}
+#appview.on{display:block}
+#appview iframe{display:block;width:100%;height:100%;border:0;background:#04080b}
+</style>
+<div id="appview"><iframe id="appframe" title="业务页" src="about:blank"></iframe></div>
+<script>
+(function(){
+  var VIEW = {selection:'pages/pick.html', products:'pages/lib.html', profit:'pages/profit.html'};
+  var box = document.getElementById('appview'), f = document.getElementById('appframe');
+  /* iframe 里 chrome.webview 发出的消息宿主收不到（WebView2 只把顶层文档的消息
+     转到 WebMessageReceived）。所以每次加载都把出口接回父页面：网页自己写的
+     __xyPost 认这个 __xyHostPost，xy-keys 之类直发 chrome.webview 的也顺手劫一下。 */
+  function bridge(){
+    var w = f.contentWindow;
+    if(!w) return;
+    var relay = function(m){ try{ if(window.__xySend) window.__xySend(m); }catch(e){} };
+    try{ w.__xyHostPost = relay; }catch(e){}
+    try{
+      if(w.chrome && w.chrome.webview && w.chrome.webview.postMessage){
+        w.chrome.webview.postMessage = relay;
+      }
+    }catch(e){}
+  }
+  f.addEventListener('load', function(){ bridge(); flush(); });
+  /* 宿主 js 注入只打在顶层文档，而业务页现在在 iframe 里。hydrate 一律交给这里：
+     页面还没加载完就先排着，load 后再灌，既不丢数据也不写进驾驶舱自己身上。 */
+  var pend = [];
+  function flush(){
+    var w = f.contentWindow;
+    if(!w){ return; }
+    var left = [];
+    for(var i=0;i<pend.length;i++){
+      var it = pend[i], fn = w[it.name];
+      if(typeof fn === 'function'){ try{ fn.call(w, it.data); }catch(e){} }
+      else left.push(it);
+    }
+    pend = left;
+  }
+  window.xyHydrate = function(name, data){
+    var on = box.classList.contains('on'), w = f.contentWindow;
+    if(on && w && typeof w[name] === 'function'){ try{ w[name](data); return; }catch(e){} }
+    if(!on && typeof window[name] === 'function'){ try{ window[name](data); return; }catch(e){} }
+    pend.push({name:name, data:data});
+    var t0 = Date.now();
+    (function retry(){
+      if(!pend.length || Date.now() - t0 > 5000) return;
+      setTimeout(function(){ flush(); retry(); }, 120);
+    })();
+  };
+  function key(){ return box.classList.contains('on') ? (f.getAttribute('data-k') || '') : ''; }
+  window.xyViewKey = key;
+  window.xyOpenView = function(k){
+    if(!VIEW[k]) return false;
+    if(!box.classList.contains('on') || f.getAttribute('data-k') !== k){
+      f.setAttribute('data-k', k);
+      if(f.getAttribute('src') !== '/' + VIEW[k]) f.src = '/' + VIEW[k];
+      box.classList.add('on');
+    }
+    /* 换 src 时 contentWindow 会整个换掉，load 之前那几帧页面已经在发 hb / 点击，
+       全都走原生出口、宿主收不到。开个短轮询，新 window 一出现就把出口接上。 */
+    var tick = 0;
+    (function pat(){
+      bridge();
+      if(++tick < 25) setTimeout(pat, 80);
+    })();
+    return true;
+  };
+  window.xyCloseView = function(){
+    if(!box.classList.contains('on')) return true;
+    box.classList.remove('on');
+    f.removeAttribute('data-k');
+    f.src = 'about:blank';
+    return true;
+  };
+})();
+</script>
 </body>
 </html>
 

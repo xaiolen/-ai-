@@ -3088,10 +3088,11 @@ class Workbench(tk.Toplevel):
             self._raise_selection()
 
     def _open_web_page(self, key: str) -> None:
-        """在驾驶舱宿主内切换到对应静态页；宿主不可用时静默，调用方回退。"""
+        """在驾驶舱文档内展示对应业务页；宿主不可用时静默，调用方回退。"""
         try:
             from . import cockpit_web
-            cockpit_web.navigate_page(self, key)
+            if not cockpit_web.open_view(self, key):
+                cockpit_web.navigate_page(self, key)
         except Exception:
             pass
 
