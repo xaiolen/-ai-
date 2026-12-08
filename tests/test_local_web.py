@@ -114,6 +114,21 @@ class CurrentPageTest(unittest.TestCase):
 
         self.assertEqual("selection", web_shell.current_page(Bare()))
 
+    def test_business_pages_expose_toast(self):
+        """五个业务页都要暴露 window.__xyToast，后端回灌提示才有着落。"""
+        for rel in web_shell._PAGE_URL.values():
+            page = ROOT / "docs" / rel
+            self.assertTrue(page.exists(), "缺页面 %s" % rel)
+            self.assertIn("window.__xyToast =", page.read_text(encoding="utf-8"),
+                           "%s 未定义 __xyToast" % rel)
+
+    def test_toast_routes_through_page_call(self):
+        """toast 注入跑在顶层 shell，函数在 iframe 内，必须经 xyPageCall 转发，
+        不能再在顶层直调 window.__xyToast（那样永远 undefined，提示静默落空）。"""
+        src = (ROOT / "xiaoying" / "web_actions.py").read_text(encoding="utf-8")
+        self.assertIn("xyPageCall('__xyToast'", src)
+        self.assertNotIn("window.__xyToast&&window.__xyToast", src)
+
 
 if __name__ == "__main__":
     unittest.main()

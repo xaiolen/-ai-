@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from PIL import Image
 
+from . import retry
 from .screen import to_base64, redact_edges
 
 
@@ -133,7 +134,7 @@ class LLM:
             "endpoints": {t: self.endpoint(t) for t in ("ground", "vision", "chat", "complex")},
         }
 
-    def _post(self, payload: Dict[str, Any], task: str = "chat", attempts: int = 2) -> str:
+    def _post(self, payload: Dict[str, Any], task: str = "chat", attempts: Optional[int] = None) -> str:
         ep = self.endpoint(task)
         url = _join_url(ep["base_url"], "/chat/completions")
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -141,9 +142,12 @@ class LLM:
         if ep.get("api_key"):
             headers["Authorization"] = f"Bearer {ep.get('api_key')}"
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        # 总尝试次数收口到配置 llm.retries；退避走统一指数退避 + 抖动 + 封顶，
+        # 不再固定 0.8s 硬撞，避免网络抖动时把等待越拉越长。
+        total = max(1, int(self.cfg.get("retries", attempts if attempts is not None else 2)))
         last_err = None
         local = any(x in str(ep.get("base_url") or "") for x in ("127.0.0.1", "localhost", "::1"))
-        for attempt in range(attempts):
+        for attempt in range(total):
             try:
                 with urllib.request.urlopen(req, timeout=ep["timeout"]) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
@@ -195,8 +199,8 @@ class LLM:
                     last_err = LLMError(f"接口调用失败（{task} {url}）：{reason}")
             except Exception as e:
                 last_err = LLMError(f"接口调用失败（{task} {url}）：{e}")
-            if attempt < attempts - 1:
-                time.sleep(0.8)
+            if attempt < total - 1:
+                time.sleep(retry.backoff_delay(attempt + 1, base=0.8, cap=8.0))
         else:
             raise last_err or LLMError("接口调用失败")
         if last_err:
@@ -584,6 +588,8 @@ class OCR:
                                      top=int(data["top"][i] / scale),
                                      width=int(data["width"][i] / scale),
                                      height=int(data["height"][i] / scale), conf=conf))
+            # 放大图与 OCR 字典用完即释放，批量 OCR 时不滞留大图内存
+            del big, data
             return words
         except Exception as e:
             self._err = str(e)

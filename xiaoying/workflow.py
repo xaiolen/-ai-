@@ -14,6 +14,7 @@ from .ops import OP_MAP, Ctx, Result, run_op, substitute_vars
 from . import step_guard
 from . import swallow
 from . import backoff
+from . import retry_policy
 
 
 @dataclass
@@ -317,6 +318,11 @@ class Runner:
             except Exception as e:
                 r = Result(False, f"异常：{e}")
             if r.ok:
+                break
+            fatal = retry_policy.is_fatal_reason(r.message)
+            if fatal:
+                self.ctx.log(f"    第 {attempt} 次失败：{r.message}；属于不可重试原因，不再退避", "warn")
+                self._record_event(step, idx, "retry", attempt, t_start, r.message, key, False)
                 break
             if attempt <= retries:
                 delay = self._retry_delay(step, attempt)

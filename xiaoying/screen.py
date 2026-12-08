@@ -116,8 +116,11 @@ def downscale(img: Image.Image, max_width: int = 1280) -> Image.Image:
 def to_base64(img: Image.Image, max_width: int = 1280, quality: int = 82) -> str:
     img = downscale(img.convert("RGB"), max_width)
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=True)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    try:
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    finally:
+        buf.close()
 
 
 def redact_edges(img: Image.Image, top_ratio: float = 0.08, bottom_ratio: float = 0.06) -> Image.Image:

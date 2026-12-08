@@ -33,7 +33,9 @@ _UA = (
     "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 )
 
-# 市场主流第三方数据源。mode: api=有官方接口 / page=页面抓取 / backstage=账号后台
+# 实际接通的第三方数据源。mode: api=有官方接口 / page=页面抓取 / backstage=账号后台
+# 历史上登记过的蝉妈妈 / Kalodata / EchoTik / 巨量算数 / 抖店罗盘 / Shopee 后台
+# 均未接通登录态，已从候选池移除；以后接通再在此登记，登记不出来的源不进界面。
 SOURCES: Dict[str, Dict[str, Any]] = {
     "fastmoss": {
         "name": "FastMoss",
@@ -45,6 +47,16 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         "detail": ["售价", "销量", "佣金", "达人", "流量结构", "运费"],
         "note": "有官方接口，配好 key 即为真实数据；无 key 时只能读公开页。",
     },
+    "zhenghe": {
+        "name": "郑和数据",
+        "market": "TikTok Shop / 抖音选品",
+        "mode": "page",
+        "login": True,
+        "base": "https://zhenghedata.com/",
+        "ranks": ["畅销商品榜", "新品榜"],
+        "detail": ["售价", "销量", "佣金", "达人", "流量结构", "运费"],
+        "note": "独立类目体系，网页逐条流水线；核心数据登录后可见。",
+    },
     "feigua": {
         "name": "飞瓜数据",
         "market": "国内抖音",
@@ -54,66 +66,6 @@ SOURCES: Dict[str, Dict[str, Any]] = {
         "ranks": ["销量榜", "新品榜"],
         "detail": ["售价", "销量", "佣金", "达人", "流量结构"],
         "note": "榜单与详情多为登录可见，游客态只能看榜单前几条。",
-    },
-    "chanmama": {
-        "name": "蝉妈妈",
-        "market": "国内抖音",
-        "mode": "page",
-        "login": True,
-        "base": "https://www.chanmama.com/",
-        "ranks": ["销量榜", "新品榜", "类目榜"],
-        "detail": ["售价", "销量", "佣金", "达人", "流量结构"],
-        "note": "核心数据在登录后，游客态榜单可读、详情受限。",
-    },
-    "kalodata": {
-        "name": "Kalodata",
-        "market": "TikTok Shop 全球",
-        "mode": "page",
-        "login": True,
-        "base": "https://www.kalodata.com/",
-        "ranks": ["销量榜", "新品榜", "类目榜"],
-        "detail": ["售价", "销量", "佣金", "达人", "流量结构"],
-        "note": "面向跨境的榜单工具，多数维度需订阅账号。",
-    },
-    "echotik": {
-        "name": "EchoTik",
-        "market": "TikTok Shop 全球",
-        "mode": "page",
-        "login": True,
-        "base": "https://echotik.live/",
-        "ranks": ["销量榜", "新品榜"],
-        "detail": ["售价", "销量", "佣金", "达人"],
-        "note": "同类跨境榜单工具，详情接口需登录。",
-    },
-    "juliang": {
-        "name": "巨量算数",
-        "market": "国内抖音大盘",
-        "mode": "page",
-        "login": True,
-        "base": "https://trendinsight.oceanengine.com/",
-        "ranks": ["行业榜", "热点榜"],
-        "detail": ["类目热度", "搜索指数"],
-        "note": "只做类目大盘参考，不提供单品佣金与流量结构。",
-    },
-    "doudian": {
-        "name": "抖店罗盘",
-        "market": "自有店铺（回传）",
-        "mode": "backstage",
-        "login": True,
-        "base": "https://fxg.jinritemai.com/",
-        "ranks": ["商品榜", "类目榜"],
-        "detail": ["售价", "销量", "佣金", "流量结构", "运费"],
-        "note": "官方后台，只有自己店铺的真实经营数据，不含竞品。",
-    },
-    "shopee": {
-        "name": "Shopee 卖家中心",
-        "market": "Shopee 自有店铺（回传）",
-        "mode": "backstage",
-        "login": True,
-        "base": "https://seller.shopee.cn/",
-        "ranks": ["商品榜"],
-        "detail": ["售价", "销量", "转化"],
-        "note": "自有店铺数据；竞品榜需第三方工具。",
     },
 }
 

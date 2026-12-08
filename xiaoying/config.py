@@ -12,7 +12,7 @@ import copy
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from . import endpoints
 
@@ -396,6 +396,51 @@ def _merge(base: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _coerce_against_defaults(default: Any, raw: Any, path: str,
+                             notes: List[str]) -> Any:
+    """按默认值类型守卫用户配置：类型不符就回落默认，并记一条人话说明。
+
+    - dict 递归合并；list 原样保留（列表元素不在此强校）；
+    - bool 先于 int 判断（bool 是 int 子类）；
+    - 数值段允许 int/float；字符串段允许 str；类型错不沿用脏值。
+    """
+    if isinstance(default, dict):
+        if raw is None:
+            return copy.deepcopy(default)
+        if not isinstance(raw, dict):
+            notes.append(f"{path or '配置'} 应为分组对象，已回落默认")
+            return copy.deepcopy(default)
+        out: Dict[str, Any] = {}
+        for k, dv in default.items():
+            child = raw.get(k)
+            if child is None and k not in raw:
+                out[k] = copy.deepcopy(dv)  # 键缺失：补默认，不算类型错误
+            else:
+                out[k] = _coerce_against_defaults(dv, child, f"{path}.{k}" if path else k, notes)
+        # 用户配置里多出的、默认表没有的键原样保留（向前兼容新增项）
+        for k, v in raw.items():
+            if k not in out:
+                out[k] = v
+        return out
+    if raw is None:
+        return default
+    if isinstance(default, bool):
+        if not isinstance(raw, bool):
+            notes.append(f"{path} 应为开关(是/否)，已回落默认")
+            return default
+        return raw
+    if isinstance(default, (int, float)):
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            notes.append(f"{path} 应为数字，已回落默认")
+            return default
+        return raw
+    if isinstance(default, str):
+        if not isinstance(raw, str):
+            notes.append(f"{path} 应为文本，已回落默认")
+            return default
+    return raw
+
+
 def _rewrite_endpoints(node: Any) -> Any:
     """把配置里指向本机默认端口的地址改写到 endpoints 段当前配的端口。
 
@@ -491,8 +536,17 @@ def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
                     pass
             raw = json.loads(p.read_text(encoding="utf-8-sig"))
             cfg = _merge(cfg, raw)
+            # 类型守卫：model_profiles 是用户可自定义结构的档位表，跳过强校；
+            # 其余段按默认值类型收敛，类型不符回落默认并记说明。
+            saved_profiles = cfg.get("model_profiles")
+            coerce_notes: List[str] = []
+            cfg = _coerce_against_defaults(DEFAULTS, cfg, "", coerce_notes)
+            if saved_profiles is not None:
+                cfg["model_profiles"] = saved_profiles
             cfg = secret_vault.unseal_config(cfg)
             cfg["_secrets"] = {"migrated": n, "state": state}
+            if coerce_notes:
+                cfg["_config_notes"] = coerce_notes
         except Exception as e:  # 配置损坏时不影响启动
             try:
                 from . import app_log

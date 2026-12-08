@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # 说明写「按下去会发生什么」，不写「设置某项」——快捷键是动作，不是开关。
 ACTIONS: Tuple[Tuple[str, str, str, str], ...] = (
     ("settings", "打开设置", "模型 / 界面 / 数据 / 快捷键都在这一个窗里", "Ctrl+,"),
+    ("search", "全局搜索指令", "聚焦指令搜索框，上下键选择、回车直达", "Ctrl+K"),
     ("home", "回工作台", "切到工作台首页，不丢当前筛选", "Ctrl+1"),
     ("selection", "半自动选品", "榜单采集与打分那一页", "Ctrl+2"),
     ("products", "商品库", "已入库的商品、跟品清单", "Ctrl+3"),
@@ -297,6 +298,8 @@ def run_action(app, action_id: str):
     _log_action(app, action_id)
     if action_id == "settings":
         return app.act_settings()
+    if action_id == "search":
+        return app.focus_search()
     if action_id in _WB_METHOD:
         wb = _workbench(app)
         if wb is None:

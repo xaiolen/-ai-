@@ -27,6 +27,8 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
+from . import swallow
+
 try:
     from .config import ROOT
 except Exception:  # 独立脚本运行时兜底
@@ -223,7 +225,19 @@ def get_thumb(url: str, size: int = 44):
                 im.thumbnail((size, size))
                 try:
                     tp.parent.mkdir(parents=True, exist_ok=True)
-                    im.save(tp, "PNG")
+                    # 原子写：先存临时文件再替换，避免崩溃留下半截 PNG 被下次当缓存
+                    fd, tmp = tempfile.mkstemp(prefix=tp.name + ".", suffix=".tmp",
+                                               dir=str(tp.parent))
+                    try:
+                        with os.fdopen(fd, "wb") as f:
+                            im.save(f, "PNG")
+                        os.replace(tmp, tp)
+                    finally:
+                        if os.path.exists(tmp):
+                            try:
+                                os.unlink(tmp)
+                            except Exception as e:
+                                swallow.note("imagefetch.thumb_save", e)
                 except Exception:
                     pass
     if im is None:

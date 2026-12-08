@@ -41,15 +41,17 @@ def _host(ui: Any) -> Optional[Any]:
 
 
 def toast(ui: Any, msg: str, kind: str = "info") -> None:
-    """经宿主向页面注入 toast；页面需暴露全局 ``window.__xyToast(msg, kind)``。
+    """经宿主向当前页面注入 toast；页面需暴露 ``window.__xyToast(msg, kind)``。
 
-    宿主不可用时静默降级，只写应用日志，不抛异常打断主线程。
+    注入跑在顶层 shell 文档，函数定义在各 iframe 里，必须走 shell 的
+    ``xyPageCall`` 转发到当前激活页——直接在顶层找 ``window.__xyToast``
+    永远是 undefined，toast 会静默落空。宿主不可用时静默降级，只写应用日志。
     """
     msg = str(msg)
     try:
         host = _host(ui)
         if host is not None:
-            body = ("try{window.__xyToast&&window.__xyToast(%s,%s);}catch(e){}"
+            body = ("window.xyPageCall&&window.xyPageCall('__xyToast',[%s,%s])"
                     % (json.dumps(msg, ensure_ascii=False), json.dumps(kind)))
             host.js(body)
     except Exception as exc:
@@ -276,11 +278,30 @@ def _lib_row(r: Dict[str, Any]) -> Dict[str, Any]:
         "key": _s(r.get("_key")),
         "pid": _s(r.get("商品ID")),
         "platform": pkey,
+        # 运营标记 / 分组标签（payload 中文键 + 冗余列英文键兼容读取）
+        "fav": bool(r.get("收藏")) or bool(r.get("is_favorite")),
+        "pinned": bool(r.get("置顶")) or bool(r.get("is_pinned")),
+        "blocked": bool(r.get("黑名单")) or bool(r.get("is_blocked")),
+        "tags": r.get("分组标签") or r.get("group_tags") or [],
+        "lifecycle": _s(r.get("lifecycle")),
+        "risk": _s(r.get("risk_tags")),
+        "sentiment": _s(r.get("sentiment")),
+        "traffic": _s(r.get("traffic")),
     }
 
 
 def _pick_row(r: Dict[str, Any]) -> Dict[str, Any]:
+    from . import selection_data
+    # 平台名 → key：行内「平台」是中文名，反查一次；查不到就退回当前数据源
+    pkey = str(r.get("_platform_key") or "")
+    if not pkey:
+        pname = _s(r.get("平台"))
+        for k, meta in selection_data.PLATFORMS.items():
+            if meta.get("name") == pname:
+                pkey = k
+                break
     return {
+        "platform": pkey,
         "t": _s(r.get("标题")),
         "r": _s(r.get("排名")),
         "gmv": _s(r.get("总GMV") or r.get("总销售额")),
@@ -449,9 +470,28 @@ def hydrate(ui: Any, key: str) -> None:
             # 进页先给一次平台元信息：数据源选择框的榜单/国家/类目要靠它建
             _push_meta(ui)
             rows = [_pick_row(r) for r in (getattr(ui, "rows", None) or [])]
-            if not rows:
-                return
-            host.js_when_ready(_body("__hydratePick", rows))
+            meta = getattr(ui, "run_meta", None) or {}
+            status = {
+                "stopped": bool(getattr(ui, "stop_event", None) and ui.stop_event.is_set()),
+                "failed": bool(getattr(ui, "_run_error", False)),
+                "done": int(getattr(ui, "_run_done", 0) or 0),
+                "total": int(getattr(ui, "_run_total", 0) or 0),
+                "new": int(getattr(ui, "last_new", 0) or 0),
+                "updated": int(getattr(ui, "last_updated", 0) or 0),
+                "dry_run": bool(meta.get("dry_run", False)),
+                "resume": bool(getattr(ui, "_resume_cfg", None) or meta.get("resume", False)),
+            }
+            if rows:
+                host.js_when_ready(_body("__hydratePick", rows))
+            host.js_when_ready(_body("__hydratePickStatus", status))
+        elif key == "festival":
+            from . import festival
+            rows = festival.list_upcoming()
+            host.js_when_ready(_body("__hydrateFestival", rows))
+        elif key == "policy":
+            from . import policy_watch
+            payload = {"rows": policy_watch.list_policies(), "stats": policy_watch.stats()}
+            host.js_when_ready(_body("__hydratePolicy", payload))
     except Exception as exc:
         app_log.error("web-hydrate", exc, key)
 
@@ -936,6 +976,126 @@ def _lib_restore(ui: Any, payload: Dict[str, Any]) -> None:
     threading.Thread(target=work, daemon=True, name="web-lib-restore").start()
 
 
+def _lib_flag(ui: Any, payload: Dict[str, Any]) -> None:
+    """收藏 / 置顶 / 黑名单切换。flag: favorite | pinned | blocked。"""
+    from . import selection_store
+    platform = str(payload.get("platform") or "")
+    key = str(payload.get("key") or "")
+    flag = str(payload.get("flag") or "")
+    on = bool(payload.get("on"))
+    if not platform or not key or flag not in ("favorite", "pinned", "blocked"):
+        toast(ui, "标记参数不全。", "warn")
+        return
+
+    def work() -> None:
+        try:
+            selection_store.set_flag(platform, key, flag, on)
+            _after(ui, 0, lambda: _repush_library(ui))
+        except Exception as exc:
+            app_log.error("web-lib-flag", exc)
+            _after(ui, 0, lambda: toast(ui, f"标记失败：{exc}", "error"))
+
+    threading.Thread(target=work, daemon=True, name="web-lib-flag").start()
+
+
+def _lib_tag(ui: Any, payload: Dict[str, Any]) -> None:
+    """覆盖分组标签：tags 为字符串列表。"""
+    from . import selection_store
+    platform = str(payload.get("platform") or "")
+    key = str(payload.get("key") or "")
+    tags = [str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]
+    if not platform or not key:
+        toast(ui, "缺少商品标识。", "warn")
+        return
+
+    def work() -> None:
+        try:
+            selection_store.set_group_tags(platform, key, tags)
+            _after(ui, 0, lambda: _repush_library(ui))
+        except Exception as exc:
+            app_log.error("web-lib-tag", exc)
+            _after(ui, 0, lambda: toast(ui, f"标签保存失败：{exc}", "error"))
+
+    threading.Thread(target=work, daemon=True, name="web-lib-tag").start()
+
+
+def _lib_archive(ui: Any, payload: Dict[str, Any]) -> None:
+    """批量下载选中商品主图 / 详情图到本机归档目录。"""
+    from . import picture_archive
+    raw = payload.get("items") or []
+    rows = list(getattr(ui, "_products_rows", {}).values())
+    picked = []
+    for i in raw:
+        p, k = str(i.get("platform") or ""), str(i.get("key") or "")
+        match = next((r for r in rows if str(r.get("_platform_key") or "") == p
+                      and str(r.get("_key") or "") == k), None)
+        if match:
+            picked.append(match)
+    if not picked:
+        toast(ui, "还没有勾选要归档图片的商品。", "warn")
+        return
+
+    def work() -> None:
+        try:
+            res = picture_archive.archive(picked)
+
+            def done() -> None:
+                if res.get("saved"):
+                    toast(ui, f"已归档 {res['saved']} 张主图：{res['dir']}", "ok")
+                else:
+                    toast(ui, "图片没下载成功（可能缺主图或网络受限）。", "warn")
+            _after(ui, 0, done)
+        except Exception as exc:
+            app_log.error("web-lib-archive", exc)
+            _after(ui, 0, lambda: toast(ui, f"归档失败：{exc}", "error"))
+
+    threading.Thread(target=work, daemon=True, name="web-lib-archive").start()
+
+
+def _lib_dupes(ui: Any, payload: Dict[str, Any]) -> None:
+    """扫描库内重复 / 相似款，把分组报告回灌页面。"""
+    from . import duplicate
+    rows = list(getattr(ui, "_products_rows", {}).values())
+    groups = duplicate.find_groups(rows)
+    host = _host(ui)
+    if host is not None:
+        try:
+            host.js("window.xyPageCall&&window.xyPageCall('__xyDupes',%s)"
+                    % json.dumps(groups, ensure_ascii=False))
+        except Exception as exc:
+            swallow.note("web-actions:lib-dupes", exc)
+    if not groups:
+        toast(ui, "没有发现重复 / 相似款。", "ok")
+
+
+def _lib_merge(ui: Any, payload: Dict[str, Any]) -> None:
+    """合并重复款：keep 保留，drop 归档删除，观测历史挂到 keep。"""
+    from . import selection_store
+    platform = str(payload.get("platform") or "")
+    keep = str(payload.get("keep") or "")
+    drop = str(payload.get("drop") or "")
+    if not platform or not keep or not drop:
+        toast(ui, "合并参数不全。", "warn")
+        return
+
+    def work() -> None:
+        try:
+            res = selection_store.merge_duplicate(platform, keep, drop)
+
+            def done() -> None:
+                if res.get("ok"):
+                    toast(ui, "已合并重复款。", "ok")
+                    _repush_library(ui)
+                else:
+                    toast(ui, res.get("reason") or "合并失败。", "warn")
+            _after(ui, 0, done)
+        except Exception as exc:
+            app_log.error("web-lib-merge", exc)
+            _after(ui, 0, lambda: toast(ui, f"合并失败：{exc}", "error"))
+
+    threading.Thread(target=work, daemon=True, name="web-lib-merge").start()
+
+
 def _img_search_latest(ui: Any, payload: Dict[str, Any]) -> None:
     """顶部「以图搜款」：取商品库最近一张有主图的商品去 1688 图搜。"""
     def go() -> None:
@@ -946,6 +1106,82 @@ def _img_search_latest(ui: Any, payload: Dict[str, Any]) -> None:
             toast(ui, "打开 1688 图搜失败。", "error")
 
     _after(ui, 0, go)
+
+
+# ------------------------------------------------------------- 节日日历 / 平台政策
+
+def _push_festival(ui: Any) -> None:
+    from . import festival
+    rows = festival.list_upcoming()
+    host = _host(ui)
+    if host is not None:
+        try:
+            host.js("window.xyPageCall&&window.xyPageCall('__hydrateFestival',%s)"
+                    % json.dumps(rows, ensure_ascii=False))
+        except Exception as exc:
+            swallow.note("web-actions:push-festival", exc)
+
+
+def _festival_refresh(ui: Any, payload: Dict[str, Any]) -> None:
+    """补节日基线并回灌。内置基线为主，联网补充失败不影响基线展示。"""
+    def work() -> None:
+        try:
+            from . import festival
+            festival.seed_baseline()
+            _after(ui, 0, lambda: _push_festival(ui))
+        except Exception as exc:
+            app_log.error("web-festival", exc)
+            _after(ui, 0, lambda: toast(ui, f"日历刷新失败：{exc}", "error"))
+
+    threading.Thread(target=work, daemon=True, name="web-festival").start()
+
+
+def _push_policy(ui: Any) -> None:
+    from . import policy_watch
+    payload = {"rows": policy_watch.list_policies(), "stats": policy_watch.stats()}
+    host = _host(ui)
+    if host is not None:
+        try:
+            host.js("window.xyPageCall&&window.xyPageCall('__hydratePolicy',%s)"
+                    % json.dumps(payload, ensure_ascii=False))
+        except Exception as exc:
+            swallow.note("web-actions:push-policy", exc)
+
+
+def _policy_refresh(ui: Any, payload: Dict[str, Any]) -> None:
+    """立即检索各平台规则中心；联网慢，放后台线程，完成后回灌并提示新增数。"""
+    toast(ui, "正在检索各平台规则中心，约 20–40 秒。", "info")
+
+    def work() -> None:
+        try:
+            from . import policy_watch
+            res = policy_watch.run_daily()
+            added = int(res.get("added") or 0)
+            failed = int(res.get("failed") or 0)
+
+            def done() -> None:
+                _push_policy(ui)
+                if added:
+                    toast(ui, f"检索完成：新增 {added} 条政策。", "ok")
+                elif failed:
+                    toast(ui, "部分平台规则中心未取到（可能需登录或被限流），已保留已有记录。", "warn")
+                else:
+                    toast(ui, "检索完成：暂无新政策。", "info")
+
+            _after(ui, 0, done)
+        except Exception as exc:
+            app_log.error("web-policy", exc)
+            _after(ui, 0, lambda: toast(ui, f"政策检索失败：{exc}", "error"))
+
+    threading.Thread(target=work, daemon=True, name="web-policy-refresh").start()
+
+
+def _policy_read(ui: Any, payload: Dict[str, Any]) -> None:
+    from . import policy_watch
+    pid = int(payload.get("id") or 0)
+    if pid:
+        policy_watch.mark_read(pid)
+    _after(ui, 0, lambda: _push_policy(ui))
 
 
 # ------------------------------------------------------------- 商品详情
@@ -1197,6 +1433,11 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     "lib_health": lambda ui, p: _lib_health(ui, p),
     "lib_alerts": lambda ui, p: _lib_alerts(ui, p),
     "lib_restore": lambda ui, p: _lib_restore(ui, p),
+    "lib_flag": lambda ui, p: _lib_flag(ui, p),
+    "lib_tag": lambda ui, p: _lib_tag(ui, p),
+    "lib_archive": lambda ui, p: _lib_archive(ui, p),
+    "lib_dupes": lambda ui, p: _lib_dupes(ui, p),
+    "lib_merge": lambda ui, p: _lib_merge(ui, p),
     # 1688 以图搜款
     "pick_img_search": lambda ui, p: _pick_img_search(ui, p),
     "lib_img_search": lambda ui, p: _lib_img_search(ui, p),
@@ -1208,6 +1449,10 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     "item_fetch": lambda ui, p: _item_fetch(ui, p),
     "item_reviews": lambda ui, p: _item_reviews(ui, p),
     "open_tiktok": lambda ui, p: _open_tiktok(ui, p),
+    # 节日日历 / 平台政策
+    "festival_refresh": lambda ui, p: _festival_refresh(ui, p),
+    "policy_refresh": lambda ui, p: _policy_refresh(ui, p),
+    "policy_read": lambda ui, p: _policy_read(ui, p),
     # 店铺真实数据
 }
 

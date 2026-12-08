@@ -590,6 +590,7 @@ class Workbench(tk.Toplevel):
         self._log_see_job = None
         self._log_buf: list = []
         self._log_flush_job = None
+        self._log_follow = True
 
         self._build_home()
         self._build_veil()
@@ -3928,12 +3929,13 @@ class Workbench(tk.Toplevel):
             return "break"
         steps = max(1, int(abs(delta) / 120 + 0.5)) if abs(delta) >= 120 else 1
         signed = -steps * 3 if delta > 0 else steps * 3
-        if smooth.scroll(text, signed):
-            return "break"
-        try:
-            text.yview_scroll(signed, "units")
-        except Exception:
-            pass
+        if not smooth.scroll(text, signed):
+            try:
+                text.yview_scroll(signed, "units")
+            except Exception:
+                pass
+        if text is getattr(self, "log_text", None):
+            self._sync_log_follow()
         return "break"
 
     @staticmethod
@@ -4732,7 +4734,9 @@ class Workbench(tk.Toplevel):
         self.log_text = tk.Text(logf, bg=C["panel"], fg=C["sub"], bd=0,
                                 font=("Consolas", 9), wrap="word", height=12)
         ls = ttk.Scrollbar(logf, orient="vertical", command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=ls.set, state="disabled")
+        self.log_text.configure(
+            yscrollcommand=lambda *a: (ls.set(*a), self._sync_log_follow()),
+            state="disabled")
         smooth.bind_scrollbar(self.log_text, ls)
         self.log_text.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=(0, 8))
         ls.pack(side="right", fill="y", pady=(0, 8), padx=(0, 6))
@@ -8207,9 +8211,19 @@ class Workbench(tk.Toplevel):
         except Exception:
             pass
 
+    def _sync_log_follow(self) -> None:
+        """按当前是否贴底更新跟随态：上翻暂停自动滚动，回到底再恢复。"""
+        try:
+            self._log_follow = self.log_text.yview()[1] >= 0.98
+        except Exception:
+            pass
+
     def _scroll_log(self) -> None:
         self._log_see_job = None
         try:
+            if not self._log_follow:
+                # 回看期间不抢视线；行裁推迟到回到底再做，避免把用户视线顶走
+                return
             self.log_text.see("end")
             lines = int(self.log_text.index("end-1c").split(".")[0])
             if lines > 1400:

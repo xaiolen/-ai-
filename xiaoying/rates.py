@@ -218,7 +218,9 @@ def fx_rate(local_code: str = "MYR", quote: str = "CNY",
         if cached:
             try:
                 age_h = (_now_ts() - float(cached.get("fetched_at") or 0)) / 3600.0
-                fresh = age_h <= float(ttl_hours)
+                # 缺数据日期或来源的缓存视为不完整：不能当当天值静默沿用
+                incomplete = not (cached.get("as_of") and cached.get("source"))
+                fresh = age_h <= float(ttl_hours) and not incomplete
             except Exception:
                 fresh = False
         if cached and fresh:

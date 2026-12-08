@@ -15,6 +15,8 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#f5f5f7;colo
   <iframe class="appframe" data-k="selection" title="半自动选品"></iframe>
   <iframe class="appframe" data-k="products" title="商品库"></iframe>
   <iframe class="appframe" data-k="profit" title="利润测算"></iframe>
+  <iframe class="appframe" data-k="festival" title="大促节日日历"></iframe>
+  <iframe class="appframe" data-k="policy" title="平台新政策"></iframe>
 </div>
 <style>
 #appview{position:fixed;inset:0;z-index:1;background:transparent;}
@@ -58,8 +60,8 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#f5f5f7;colo
 </script>
 <script>
 (function(){
-  var VIEW = {selection:'pages/pick.html', products:'pages/lib.html', profit:'pages/profit.html'};
-  var ORDER = ['selection','products','profit'];
+  var VIEW = {selection:'pages/pick.html', products:'pages/lib.html', profit:'pages/profit.html', festival:'pages/calendar.html', policy:'pages/policy.html'};
+  var ORDER = ['selection','products','profit','festival','policy'];
   var box = document.getElementById('appview');
   var loaded = {};
 
@@ -143,6 +145,12 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#f5f5f7;colo
     var all = frames();
     for(var i=0;i<all.length;i++) all[i].classList.toggle('on', all[i] === f);
     box.classList.add('on');
+    /* 各 iframe 各带一份导航副本：切页后把当前页广播给所有副本，
+       避免被切走的那页导航还亮着、新页高亮对不上 */
+    for(var j=0;j<all.length;j++){
+      var w = all[j].contentWindow;
+      try{ if(w && typeof w.__xyNavSync === 'function') w.__xyNavSync(k); }catch(e){}
+    }
     /* 兜底：窗口拉大缩小时尺寸没跟上，切过来先催一次自适应 */
     try{ f.contentWindow.dispatchEvent(new Event('resize')); }catch(e){}
     return true;
@@ -175,10 +183,15 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#f5f5f7;colo
 
   /* 页面里的组合键：焦点在 iframe 上时由页面自己报给宿主（xy-keys），
      这里只补 Ctrl+1/2/3 的本地切页。 */
+  /* 数字键跟程序里的快捷键用同一张表：Ctrl+2 选品 / Ctrl+3 商品库 / Ctrl+4 利润。
+     Ctrl+1 是「回工作台」、Ctrl+5 是「内置浏览器」，由程序层处理，这里不抢。
+     必须走 page: 消息让程序去开门，不能只切本地显示——商品库、选品的数据是
+     宿主收到 page: 之后才回灌的，只切显式会看到一个空表。 */
+  var CTRL_PAGE = {'2': 'selection', '3': 'products', '4': 'profit'};
   window.addEventListener('keydown', function(e){
-    if(e.ctrlKey && e.key >= '1' && e.key <= '3'){
-      var k = ORDER[+e.key - 1];
-      if(k){ window.xyOpenView(k); e.preventDefault(); }
+    if(e.ctrlKey && !e.altKey && CTRL_PAGE[e.key]){
+      if(window.__xySend) window.__xySend('page:' + CTRL_PAGE[e.key]);
+      e.preventDefault();
     }
   });
 

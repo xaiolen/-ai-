@@ -184,7 +184,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .sel{min-width:140px;padding-right:28px;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--ink3) 50%),linear-gradient(135deg,var(--ink3) 50%,transparent 50%);background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
 .sel:disabled{opacity:.55}
 /* ── 参数表 ── */
-#pl-table thead th{background:transparent;border:0;padding:16px 12px 6px;color:var(--ink);font-size:12.5px;letter-spacing:0;text-transform:none;font-weight:600}
+#pl-table thead th{background:transparent;border:0;padding:11px 12px;color:var(--ink);font-size:12.5px;letter-spacing:0;text-transform:none;font-weight:600}
 #pl-table tbody tr{transition:background-color .12s ease}
 #pl-table tbody tr:hover{background:#fafafa}
 #pl-table .pname{color:var(--ink);font-size:12.5px}
@@ -201,7 +201,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .pbrk-row .bar b{display:block;height:100%;border-radius:2px;transition:width .25s cubic-bezier(.32,.72,0,1)}
 .pbrk-empty{font-size:12px;color:var(--ink3);text-align:center;padding:16px 6px;line-height:1.6}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.82">
+<link rel="stylesheet" href="../css/app.css?v=3.24.85">
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -217,9 +217,11 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
     <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b><s>智能商业矩阵</s></div></div>
     <div class="navlab">主菜单</div>
     <nav class="nav" id="nav">
-      <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品<s>Ctrl 1</s></button>
-      <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库<s>Ctrl 2</s></button>
-      <button data-pg="profit" class="on"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算<s>Ctrl 3</s></button>
+      <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品<s>Ctrl 2</s></button>
+      <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库<s>Ctrl 3</s></button>
+      <button data-pg="profit" class="on"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算<s>Ctrl 4</s></button>
+      <button data-pg="calendar"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h16M8 3v4M16 3v4"/></svg>节日日历</button>
+      <button data-pg="policy"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h6M9 16h6"/></svg>平台政策</button>
     </nav>
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
@@ -294,20 +296,41 @@ window.__xyPost = window.__xyPost || function(m){
   }catch(e){}
 };
 (function(){
-  var NAV = {pick:'selection', lib:'products', profit:'profit'};
+  var NAV = {pick:'selection', lib:'products', profit:'profit', calendar:'festival', policy:'policy'};
+  var KEY_TO_PG = {selection:'pick', products:'lib', profit:'profit', festival:'calendar', policy:'policy'};
+  function sync(key){
+    var pg = KEY_TO_PG[key];
+    document.querySelectorAll('#nav button').forEach(function(b){
+      b.classList.toggle('on', !!pg && b.getAttribute('data-pg') === pg);
+    });
+  }
+  window.__xyNavSync = sync;
   var nav = document.getElementById('nav');
-  if(!nav) return;
-  nav.addEventListener('click', function(e){
-    var b = e.target.closest('button'); if(!b) return;
-    var k = NAV[b.getAttribute('data-pg')];
-    if(k) window.__xyPost('page:' + k);
-  });
+  if(nav){
+    nav.addEventListener('click', function(e){
+      var b = e.target.closest('button'); if(!b) return;
+      var k = NAV[b.getAttribute('data-pg')];
+      if(k) window.__xyPost('page:' + k);
+    });
+  }
+  try{ if(window.parent && window.parent.xyViewKey) sync(window.parent.xyViewKey()); }catch(e){}
 })();
+/* Python 回灌 toast：宿主经 xyPageCall 调 window.__xyToast(msg, kind) */
+window.__xyToast = function(msg, kind){
+  kind = kind || 'info';
+  var wrap = document.getElementById('xy-toast-wrap');
+  if(!wrap){ wrap = document.createElement('div'); wrap.id = 'xy-toast-wrap'; document.body.appendChild(wrap); }
+  var t = document.createElement('div'); t.className = 'xy-toast ' + kind;
+  var bar = document.createElement('span'); bar.className = 'bar';
+  var tx = document.createElement('span'); tx.textContent = String(msg == null ? '' : msg);
+  t.appendChild(bar); t.appendChild(tx); wrap.appendChild(t);
+  setTimeout(function(){ t.style.transition = 'opacity .25s'; t.style.opacity = '0'; setTimeout(function(){ t.remove(); }, 260); }, 3600);
+};
 </script>
 <script src="../js/profit-core.js"></script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.82" defer></script>
-<script src="../js/xy-extra.js?v=3.24.82"></script>
+<script src="../js/xy-keys.js?v=3.24.85" defer></script>
+<script src="../js/xy-extra.js?v=3.24.85"></script>
 </body></html>
 
 

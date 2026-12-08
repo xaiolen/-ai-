@@ -216,12 +216,26 @@ body.xy .band .d{font-size:11.5px;color:var(--ink3);margin-top:4px}
 
 /* ---------- 表格 ---------- */
 body.xy .tw{min-height:0;overflow:auto}
-body.xy table.xy-t{width:100%;table-layout:auto}
+body.xy table.xy-t{width:100%;table-layout:fixed}
+/* 冻结首列：横向滚动时商品标题列留在左侧，不被带跑 */
+body.xy table.xy-t th:first-child,body.xy table.xy-t td:first-child{
+  position:sticky;left:0;z-index:2;background:#fff;
+  box-shadow:1px 0 0 var(--line2)
+}
+body.xy table.xy-t th:first-child{z-index:4;background:var(--paper2)}
+body.xy table.xy-t tr:hover td:first-child{background:#fafafa}
+body.xy table.xy-t tr.sel td:first-child{background:var(--accent-t)}
+/* 表头列宽拖拽手柄 */
+body.xy .xy-col-resize{position:absolute;top:0;right:0;width:7px;height:100%;cursor:col-resize}
+body.xy .xy-col-resize:hover{background:rgba(0,0,0,.08)}
 body.xy th.asc::after{content:"↑";margin-left:5px;color:var(--accent);font-size:11px}
 body.xy th.desc::after{content:"↓";margin-left:5px;color:var(--accent);font-size:11px}
 body.xy th{transition:color .14s var(--ease)}
 body.xy th:hover{color:var(--ink)}
-body.xy td.xy-empty{padding:0;border:0;background:#fff}
+body.xy td.xy-empty{padding:0;border:0;background:#fff;
+  /* 空态 td 必须保持表格语义：一旦被下面的 .xy-empty 规则改成 flex，
+     colspan 就失效、单元格只剩第一列那么宽，空态文字会被挤到卡片外面。 */
+  display:table-cell;position:static;width:auto;white-space:normal}
 body.xy .xy-empty-box{
   min-height:200px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:30px
 }
@@ -402,3 +416,42 @@ body.xy .xy-topbar a.act{color:var(--accent);cursor:pointer;text-decoration:none
 /* 校验提示挂在字段下方，不把这一行挤变形 */
 body.xy .fld{position:relative}
 body.xy .err-tip{position:absolute;top:100%;left:2px;margin-top:4px;white-space:nowrap;z-index:3}
+
+/* ══ UI 统一增强：横幅动效 / 字段三级提示 / 骨架行 / 空态 / 数值等宽 ══ */
+/* 横幅进出：淡入 + 微位移（≤6px），仅动 opacity/transform，不触发重排 */
+body.xy .xy-banner{animation:xy-banner-in .22s var(--ease) both}
+@keyframes xy-banner-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+
+/* 字段下方三级语义提示：错误红 / 警告琥珀 / 成功绿，全仓统一 */
+body.xy .field-msg{display:block;margin-top:5px;font-size:12px;line-height:1.5}
+body.xy .field-msg.error{color:var(--bad)}
+body.xy .field-msg.warn{color:var(--warn)}
+body.xy .field-msg.ok{color:var(--ok)}
+
+/* 骨架行：列表加载占位，复用 shimmer 光泽 */
+body.xy .sk-row{display:flex;gap:12px;padding:12px 0;border-bottom:1px solid var(--line2)}
+body.xy .sk-line{height:12px;border-radius:6px;
+  background:linear-gradient(90deg,var(--paper3) 25%,#e9e9ee 37%,var(--paper3) 63%);
+  background-size:400% 100%;animation:xy-shimmer 1.3s linear infinite}
+
+/* 统一空态：图标 + 标题 + 下一步动作入口 */
+body.xy .xy-empty:not(td){display:flex;flex-direction:column;align-items:center;gap:10px;padding:48px 20px;color:var(--ink3)}
+body.xy .xy-empty .t{font-size:14px;font-weight:500;color:var(--ink2)}
+body.xy .xy-empty .h{font-size:12.5px;line-height:1.6;max-width:360px;text-align:center}
+
+/* 数值列兜底：等宽数字、右对齐、不换行 */
+body.xy .num,body.xy .n,body.xy td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* ---------- 窄屏 / 高 DPI 裁切防护：栅格退单列、留白收窄、控件可收缩，溢出改为滚动 ---------- */
+body.xy select,body.xy input,body.xy textarea{max-width:100%}
+body.xy .frow{flex-wrap:wrap}
+@media (max-width:1180px){
+  body.xy .page{padding:18px 16px 20px;gap:16px}
+  body.xy .grid2{grid-template-columns:1fr}
+  body.xy .sel{min-width:0;max-width:100%}
+}
+@media (max-width:860px){
+  body.xy #stage{grid-template-columns:56px 1fr}
+  body.xy .side{padding:12px 6px}
+  body.xy .page{padding:14px 12px 16px;gap:14px}
+}

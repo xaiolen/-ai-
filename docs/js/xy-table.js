@@ -12,6 +12,14 @@
 (function(){
   'use strict';
 
+  function _loadWidths(key){
+    try{ if(!key) return {}; var s = localStorage.getItem('xy.colw.' + key); return s ? JSON.parse(s) : {}; }
+    catch(e){ return {}; }
+  }
+  function _saveWidths(key, w){
+    try{ if(!key) return; localStorage.setItem('xy.colw.' + key, JSON.stringify(w)); }catch(e){}
+  }
+
   function XYTable(host, head, build, count, opts){
     opts = opts || {};
     this.host = (typeof host === 'string') ? document.getElementById(host) : host;
@@ -24,6 +32,9 @@
     this.emptyHint = opts.emptyHint || '';
     this.rowH = opts.rowH || 0;
     this.loading = !!opts.loading;
+    this.colKey = opts.colKey || '';
+    this.freezeCols = opts.freezeCols == null ? 1 : opts.freezeCols;
+    this.widths = _loadWidths(this.colKey);
     this.start = -1; this.end = -1; this.raf = 0;
     this.table = null; this.tbody = null; this.headH = 38;
     this.mount();
@@ -72,6 +83,8 @@
     h.appendChild(t);
     this.table = t;
     this.tbody = t.tBodies[0];
+    this._buildColgroup();
+    this._bindResize();
     this.headH = t.tHead.offsetHeight || 38;
     if(!this.count && !this.loading){
       this.tbody.innerHTML = '<tr><td class="xy-empty" colspan="' + (this.head.length || 1) + '">'
@@ -89,6 +102,54 @@
         self.render(true);
       });
     }
+  };
+
+  /* 列宽：colgroup 承载各列宽度，宽表按固定布局严格对齐 */
+  XYTable.prototype._buildColgroup = function(){
+    if(!this.table) return;
+    var old = this.table.querySelector('colgroup');
+    if(old) old.remove();
+    var colg = document.createElement('colgroup');
+    for(var c = 0; c < this.head.length; c++){
+      var col = document.createElement('col');
+      var w = this.widths[c];
+      if(w) col.style.width = w + 'px';
+      else if(c === 0) col.style.width = '220px';
+      colg.appendChild(col);
+    }
+    this.table.insertBefore(colg, this.table.tHead);
+  };
+
+  /* 表头右缘拖拽调宽，宽偏好按 colKey 落本地；冻结列不参与拖拽 */
+  XYTable.prototype._bindResize = function(){
+    if(!this.table || !this.table.tHead) return;
+    var self = this;
+    var ths = this.table.tHead.querySelectorAll('th');
+    ths.forEach(function(th, ci){
+      if(ci < self.freezeCols) return;
+      if(th.querySelector('.xy-col-resize')) return;
+      var handle = document.createElement('span');
+      handle.className = 'xy-col-resize';
+      th.appendChild(handle);
+      handle.addEventListener('mousedown', function(ev){
+        ev.preventDefault(); ev.stopPropagation();
+        var startX = ev.clientX, startW = th.offsetWidth;
+        var col = self.table.querySelector('colgroup').children[ci];
+        function onMove(m){
+          var w = Math.max(48, startW + m.clientX - startX);
+          th.style.width = w + 'px';
+          if(col) col.style.width = w + 'px';
+          self.widths[ci] = w;
+        }
+        function onUp(){
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', onUp);
+          _saveWidths(self.colKey, self.widths);
+        }
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      });
+    });
   };
 
   /* 行高按实测：密度切换 / 字号变化后自动跟上 */

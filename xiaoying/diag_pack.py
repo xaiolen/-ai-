@@ -27,7 +27,16 @@ OUT_DIR = ROOT / "runtime" / "diag"
 LOG_DIR = ROOT / "runtime" / "logs"
 TAIL_LINES = 40
 # 任何看起来像凭据的字段都要打码，诊断包是给人转发的
-_SECRET_KEYS = ("api_key", "apikey", "token", "secret", "password", "cookie", "auth")
+_SECRET_KEYS = ("api_key", "apikey", "token", "secret", "password", "cookie", "auth",
+                "credential", "access_key", "secret_key", "private_key", "webhook",
+                "session", "私钥", "passwd", "pwd", "authorization")
+
+import re as _re
+# 文本级脱敏：Bearer/Token/Key= 后的凭据串、URL 内 user:pass@host、长密文
+_RE_BEARER = _re.compile(
+    r"(Bearer|Token|Api-Key|X-[A-Za-z-]*Token|key)\s*[:=]\s*\S+|"
+    r"(Bearer|Token)\s+\S+", _re.I)
+_RE_USERINFO = _re.compile(r"[A-Za-z0-9._%+-]+:[^@/\s]+@")
 
 
 def _mask(v: Any) -> str:
@@ -37,6 +46,14 @@ def _mask(v: Any) -> str:
     if len(s) <= 6:
         return "*" * len(s)
     return s[:3] + "*" * max(4, len(s) - 6) + s[-3:]
+
+
+def _redact_text(s: Any) -> str:
+    """对一段自由文本做凭据打码；日志行、内联 URL 都走这一道。"""
+    t = str(s or "")
+    t = _RE_BEARER.sub(lambda m: (m.group(1) or m.group(2) or "credential") + "=***", t)
+    t = _RE_USERINFO.sub("***:***@", t)
+    return t
 
 
 def _secret_key(k: str) -> bool:
@@ -61,7 +78,7 @@ def _cfg_digest(cfg: Dict[str, Any]) -> List[str]:
                 elif _secret_key(k):
                     out.append(f"  {p} = {_mask(v)}")
                 else:
-                    s = str(v)
+                    s = _redact_text(v)
                     out.append(f"  {p} = {s if len(s) <= 90 else s[:90] + '…'}")
         elif isinstance(node, list):
             out.append(f"  {path} = [{len(node)} 项] " +
@@ -157,7 +174,7 @@ def _log_tails() -> List[str]:
             out.append(f"  == {name} 读取失败 {e}")
             continue
         out.append(f"  == {name}（{size_kb:.0f}KB，末 {len(tail)} 行）==")
-        out += ["     " + x[:200] for x in tail[-12:]]
+        out += ["     " + _redact_text(x)[:200] for x in tail[-12:]]
     return out
 
 

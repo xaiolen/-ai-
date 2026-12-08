@@ -147,12 +147,12 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 #lib-table th:nth-child(9),#lib-table td:nth-child(9){width:72px}
 #lib-table th:nth-child(10),#lib-table td:nth-child(10){width:84px}
 #lib-table th:nth-child(11),#lib-table td:nth-child(11){width:84px}
-#lib-table th:nth-child(12),#lib-table td:nth-child(12){width:84px}
+#lib-table th:nth-child(12),#lib-table td:nth-child(12){width:128px}
 #lib-table th:nth-child(13),#lib-table td:nth-child(13){width:62px}
 #lib-table th:nth-child(14),#lib-table td:nth-child(14){width:84px}
 #lib-table th:nth-child(15),#lib-table td:nth-child(15){width:90px}
 #lib-table th:nth-child(16),#lib-table td:nth-child(16){width:96px}
-#lib-table th:nth-child(17),#lib-table td:nth-child(17){width:64px}
+#lib-table th:nth-child(17),#lib-table td:nth-child(17){width:128px}
 /* 冻结前 3 列：横滑看数字时，左边永远知道这是哪条商品 */
 #lib-table th:nth-child(1),#lib-table td:nth-child(1),
 #lib-table th:nth-child(2),#lib-table td:nth-child(2),
@@ -255,10 +255,37 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
   border:1px solid #f5e3b0;color:#7a5a00;font-size:12.5px;line-height:1.6}
 #lib-alert.on{display:block}
 #lib-alert b{font-weight:600}
+/* 运营工具条：筛选胶囊 + 视图切换 */
+.lib-tools{display:flex;align-items:center;gap:12px;padding:2px 0 10px;flex-wrap:wrap}
+.lib-tools .sp{margin-left:auto;display:flex;gap:6px}
+.lib-tools .chip{font-size:12px;padding:6px 11px}
+.lib-tools .chip.on{background:var(--sel);border-color:var(--sel)}
+/* 行内标记小按钮 */
+.mark-btn{border:0;background:transparent;cursor:pointer;font-size:13px;padding:2px 4px;border-radius:6px;opacity:.55}
+.mark-btn.on{opacity:1}
+.mark-btn:hover{background:#f0f0f2}
+.tag-chip{display:inline-block;font-size:10.5px;color:#5f5f66;background:#f0f0f2;border-radius:6px;padding:1px 7px;margin:1px 3px 1px 0}
+/* 图片墙 */
+.lib-wall{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:14px;padding:2px 2px 12px}
+.wall-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.wall-card img{width:100%;height:120px;object-fit:cover;cursor:zoom-in;background:#f2f2f5}
+.wall-card .wc-body{padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.wall-card .wc-title{font-size:12.5px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.wall-card .wc-meta{font-size:11px;color:var(--ink3);display:flex;justify-content:space-between}
+.wall-card .wc-acts{display:flex;gap:4px;align-items:center}
+/* 去重报告 / 标签编辑弹层 */
+#lib-dupe-panel,#lib-tag-panel{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.28)}
+#lib-dupe-panel.on,#lib-tag-panel.on{display:flex}
+.dupe-card{width:min(680px,92vw);max-height:80vh;overflow:auto;background:#fff;border-radius:18px;padding:20px 22px;box-shadow:0 24px 60px rgba(0,0,0,.25)}
+.dupe-card h3{font-size:15px;margin-bottom:12px}
+.dupe-group{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+.dupe-group .dg-title{font-size:12px;color:var(--ink3);margin-bottom:8px}
+.dupe-row{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:13px}
+.dupe-row .clamp{flex:1;min-width:0}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.82">
+<link rel="stylesheet" href="../css/app.css?v=3.24.85">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.82"></script>
+<script src="../js/xy-extra.js?v=3.24.85"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -274,9 +301,11 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
     <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b><s>智能商业矩阵</s></div></div>
     <div class="navlab">主菜单</div>
     <nav class="nav" id="nav">
-      <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品<s>Ctrl 1</s></button>
-      <button data-pg="lib" class="on"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库<s>Ctrl 2</s></button>
-      <button data-pg="profit"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算<s>Ctrl 3</s></button>
+      <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品<s>Ctrl 2</s></button>
+      <button data-pg="lib" class="on"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库<s>Ctrl 3</s></button>
+      <button data-pg="profit"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算<s>Ctrl 4</s></button>
+      <button data-pg="calendar"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h16M8 3v4M16 3v4"/></svg>节日日历</button>
+      <button data-pg="policy"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h6M9 16h6"/></svg>平台政策</button>
     </nav>
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
@@ -312,7 +341,21 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
           <button class="btn sm">搜索</button>
         </div>
       </div>
+      <div class="lib-tools">
+        <span class="chips" id="lib-filter">
+          <button class="chip on" data-f="">全部</button>
+          <button class="chip" data-f="fav">★ 收藏</button>
+          <button class="chip" data-f="pinned">📌 置顶</button>
+          <button class="chip" data-f="blocked">🚫 黑名单</button>
+        </span>
+        <span class="sp">
+          <button class="btn sm gh" id="lib-dupes">去重检查</button>
+          <button class="btn sm gh" id="lib-archive">归档选中图片</button>
+          <button class="btn sm gh" id="lib-view-wall">图片墙</button>
+        </span>
+      </div>
       <div class="tw" style="flex:1;min-height:0" id="lib-table"></div>
+      <div class="lib-wall" id="lib-wall" style="display:none"></div>
       <div style="padding:11px 18px;display:flex;align-items:center;gap:14px;border-top:1px solid var(--line2)">
         <span class="hint">共 <b id="lib-total" style="color:var(--ink);font-weight:500">0</b> 条 · 全部载入，滚动即看</span>
       </div>
@@ -368,9 +411,17 @@ function renderTables(){
   var libHead = headOf(src);
   /* 当前来源下的行（保留原表下标：删除/双击都还按 __LIB_ROWS 的下标走） */
   var VIEW = [], vMap = [];
+  var FILT = window.__LIB_FILTER || '';
+  function passFilter(r){
+    if(!FILT) return true;
+    if(FILT === 'fav') return !!r.fav;
+    if(FILT === 'pinned') return !!r.pinned;
+    if(FILT === 'blocked') return !!r.blocked;
+    return true;
+  }
   (function(){
     LIB_ROWS.forEach(function(r, i){
-      if(!src || (r.platform || '') === src){ VIEW.push(r); vMap.push(i); }
+      if((!src || (r.platform || '') === src) && passFilter(r)){ VIEW.push(r); vMap.push(i); }
     });
   })();
   /* 大数字压成「1.12亿 / 4020万」：印尼盾这种十位数直接写出来既占宽又读不出量级，
@@ -399,8 +450,12 @@ function renderTables(){
     var imgCell = img
       ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="" onerror="this.style.visibility=\'hidden\'">'
       : '<span class="prod-img ph"></span>';
+    /* 「全部」视图里来源已经有独立一列，店铺下面再写一遍来源是重复；
+       按来源切页时来源列被拿掉了，这一行才有用。 */
+    var showSrc = colIds.indexOf('src') >= 0;
     var shop = r.shop
-      ? '<span class="clamp shop-c">' + r.shop + '</span><span class="sub">' + (r.site||'') + '</span>'
+      ? '<span class="clamp shop-c">' + r.shop + '</span>'
+        + (showSrc ? '' : '<span class="sub">' + (r.site||'') + '</span>')
       : '<span class="sub">' + (r.site||'') + '</span>';
     /* 售价只放最低价：格子宽度有限，把划线价挤在同一行会糊成一片，
    区间改挂 title，鼠标停上去能看全，列线反而干净。 */
@@ -415,7 +470,7 @@ function renderTables(){
     var cells = {
       chk: '<input type="checkbox" class="lib-chk" data-i="' + oi + '" data-k="' + k + '"' + (on ? ' checked' : '') + '>',
       img: imgCell,
-      title: '<span class="clamp">' + (r.title||'') + '</span>',
+      title: '<span class="clamp">' + (r.title||'') + '</span>' + tagChips(r),
       src: srcTag,
       shop: shop,
       cat: '<span class="clamp">' + blank(r.cat) + '</span>',
@@ -432,11 +487,28 @@ function renderTables(){
       gmvAll: numCell(r.gmv),
       launch: '<span class="num">' + blank(String(r.launch||'').slice(0,10)) + '</span>',
       trend: spark(r.trend),
-      act: '<a class="lnk" href="javascript:void(0)" data-act="lib_img_search" data-i="' + oi + '">搜同款</a>'
+      act: markBtns(r) + '<a class="lnk" href="javascript:void(0)" title="搜同款（新窗口打开图片搜索）" aria-label="搜同款" data-act="lib_img_search" data-i="' + oi + '">🔍</a>'
     };
     return colIds.map(function(id){ return cells[id] || ''; });
   }
   function blank(v){ return (v === undefined || v === null || v === '') ? '—' : v; }
+  function escT(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+  function tagChips(r){
+    var tags = Array.isArray(r.tags) ? r.tags : String(r.tags||'').split(',').filter(Boolean);
+    var risk = String(r.risk||'').split(',').filter(Boolean);
+    var all = tags.concat(risk).filter(Boolean);
+    if(!all.length) return '';
+    return '<div>' + all.map(function(t){ return '<span class="tag-chip">' + escT(t) + '</span>'; }).join('') + '</div>';
+  }
+  function markBtns(r){
+    var p = r.platform||'', k = r.key||'';
+    function btn(flag, on, icon, title){
+      return '<button class="mark-btn' + (on?' on':'') + '" title="'+title+'" data-act="lib_flag" data-platform="'+escT(p)+'" data-key="'+escT(k)+'" data-flag="'+flag+'" data-on="'+(on?0:1)+'">' + icon + '</button>';
+    }
+    var tags = Array.isArray(r.tags) ? r.tags.join(', ') : String(r.tags||'');
+    return btn('favorite', r.fav, '★', '收藏') + btn('pinned', r.pinned, '📌', '置顶') + btn('blocked', r.blocked, '🚫', '黑名单') +
+      '<button class="mark-btn" title="分组标签" data-act="lib_tag" data-platform="'+escT(p)+'" data-key="'+escT(k)+'" data-tags="'+escT(tags)+'">🏷</button> ';
+  }
   /* 缺字段判断：只认「本该有却没有」的几项，避免把正常为空的字段也标成残缺 */
   function weak(r){
     var miss = [];
@@ -512,7 +584,7 @@ function renderTables(){
     window.__libVT.refresh(VIEW.length, build);
   } else {
     if(window.__libVT === null) el('lib-table').innerHTML = '';
-    window.__libVT = xyTable('lib-table', libHead, build, VIEW.length, { emptyHTML: emptyHTML });
+    window.__libVT = xyTable('lib-table', libHead, build, VIEW.length, { emptyHTML: emptyHTML, colKey: 'xy.lib.colw' });
   }
   /* 列开关按来源各存一份，切来源不会把郑和的列设置套到 FastMoss 上 */
   try {
@@ -568,7 +640,15 @@ function setPage(k){
   document.querySelectorAll('.page').forEach(function(p){ p.classList.toggle('on', p.id === 'p-'+k); });
   document.querySelectorAll('#nav button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pg')===k); });
 }
-var NAV_KEY = {pick:'selection', lib:'products', profit:'profit'};
+var NAV_KEY = {pick:'selection', lib:'products', profit:'profit', calendar:'festival', policy:'policy'};
+var KEY_TO_PG = {selection:'pick', products:'lib', profit:'profit', festival:'calendar', policy:'policy'};
+window.__xyNavSync = function(key){
+  var pg = KEY_TO_PG[key];
+  document.querySelectorAll('#nav button').forEach(function(b){
+    b.classList.toggle('on', !!pg && b.getAttribute('data-pg') === pg);
+  });
+};
+try{ if(window.parent && window.parent.xyViewKey) window.__xyNavSync(window.parent.xyViewKey()); }catch(e){}
 document.getElementById('nav').addEventListener('click', function(e){
   var b = e.target.closest('button'); if(!b) return;
   var pg = b.getAttribute('data-pg');
@@ -593,8 +673,27 @@ document.addEventListener('click', function(e){
   if(!window.__xyPost) return;
   var act = b.getAttribute('data-act');
   var idx = b.getAttribute('data-i');
-  if(idx !== null && idx !== ''){
-    window.__xyPost('act:' + act + ':' + JSON.stringify({ idx: Number(idx) }));
+  var payload = {};
+  if(b.getAttribute('data-platform') !== null) payload.platform = b.getAttribute('data-platform');
+  if(b.getAttribute('data-key') !== null) payload.key = b.getAttribute('data-key');
+  if(b.getAttribute('data-flag') !== null) payload.flag = b.getAttribute('data-flag');
+  if(b.getAttribute('data-on') !== null) payload.on = b.getAttribute('data-on') === '1';
+  if(idx !== null && idx !== '') payload.idx = Number(idx);
+  /* 标记按钮：先在本地翻转状态重渲染，后端回灌再对齐 */
+  if(act === 'lib_flag' && payload.key){
+    var col = payload.flag === 'favorite' ? 'fav' : (payload.flag === 'pinned' ? 'pinned' : 'blocked');
+    (window.__LIB_ROWS || []).forEach(function(r){
+      if(r.platform === payload.platform && r.key === payload.key){ r[col] = !!payload.on; }
+    });
+    renderTables();
+  }
+  /* 标签按钮：弹编辑层，不直接落后端 */
+  if(act === 'lib_tag' && payload.key){
+    window.__openTagEditor(payload.platform, payload.key, b.getAttribute('data-tags') || '');
+    return;
+  }
+  if(Object.keys(payload).length){
+    window.__xyPost('act:' + act + ':' + JSON.stringify(payload));
   } else {
     window.__xyPost('act:' + act);
   }
@@ -682,7 +781,7 @@ document.addEventListener('click', function(e){
         }
         window.xyConfirm({
           title: '再确认一次：清空 ' + removed + ' 件？',
-          text: '删掉的会进回收站，可以点「恢复删除」放回来；但顺序会乱。',
+          text: '整库会进回收站，30 秒内可点「恢复删除」放回；超时只能靠备份恢复，商品顺序会乱。',
           ok: '清空', cancel: '先不删', danger: true,
           onOk: function(){
             window.__LIB_ROWS = rows;
@@ -700,7 +799,7 @@ document.addEventListener('click', function(e){
       }
       window.xyConfirm({
         title: '删除选中的 ' + removed + ' 件商品？',
-        text: '只从本机商品库移除，观测历史与结果台账不动。删错了可以点工具栏「恢复删除」放回来。',
+        text: '只从本机商品库移除，观测历史与结果台账不动。30 秒内可点工具栏「恢复删除」放回，超时需重新采集。',
         ok: '删除', cancel: '先不删', danger: true,
         onOk: function(){
           window.__LIB_ROWS = rows;
@@ -818,13 +917,162 @@ function showUndo(){
 window.__xyItem = function(data){
   if(window.xyItem) window.xyItem.receive(data);
 };
+
+/* ── 运营筛选 / 图片墙 / 去重合并 ── */
+window.__LIB_FILTER = window.__LIB_FILTER || '';
+window.__LIB_WALL = false;
+
+function libFilteredRows(){
+  var src = window.__LIB_SRC || '', filt = window.__LIB_FILTER || '';
+  return (window.__LIB_ROWS || []).filter(function(r){
+    if(src && (r.platform || '') !== src) return false;
+    if(filt === 'fav' && !r.fav) return false;
+    if(filt === 'pinned' && !r.pinned) return false;
+    if(filt === 'blocked' && !r.blocked) return false;
+    return true;
+  });
+}
+
+function renderWall(){
+  var wall = el('lib-wall'), table = el('lib-table');
+  if(!wall) return;
+  var rows = libFilteredRows();
+  if(!rows.length){
+    wall.innerHTML = '<div class="lib-empty" style="grid-column:1/-1"><div class="lib-empty-t">该筛选下没有商品</div></div>';
+    return;
+  }
+  wall.innerHTML = rows.map(function(r){
+    var img = r.img ? '<img src="' + r.img + '" data-full="' + r.img + '" alt="" onerror="this.parentElement.classList.add(\'noimg\')">' : '';
+    return '<div class="wall-card">' + img +
+      '<div class="wc-body"><div class="wc-title">' + escT(r.title||'') + '</div>' +
+      '<div class="wc-meta"><span>' + escT(r.shop||r.site||'') + '</span><span>' + escT(r.price||'') + '</span></div>' +
+      '<div class="wc-acts">' + (r.fav?'★ ':'') + (r.pinned?'📌 ':'') + (r.blocked?'🚫 ':'') + '</div>' +
+      '</div></div>';
+  }).join('');
+}
+
+function applyView(){
+  var wall = el('lib-wall'), table = el('lib-table');
+  if(window.__LIB_WALL){
+    if(table) table.style.display = 'none';
+    if(wall){ wall.style.display = 'grid'; renderWall(); }
+  } else {
+    if(wall) wall.style.display = 'none';
+    if(table) table.style.display = '';
+  }
+}
+
+(function(){
+  var filterBox = el('lib-filter');
+  if(filterBox){
+    filterBox.addEventListener('click', function(e){
+      var b = e.target.closest('.chip'); if(!b) return;
+      window.__LIB_FILTER = b.getAttribute('data-f') || '';
+      filterBox.querySelectorAll('.chip').forEach(function(c){ c.classList.toggle('on', c === b); });
+      renderTables(); applyView();
+    });
+  }
+  var wallBtn = el('lib-view-wall');
+  if(wallBtn){
+    wallBtn.addEventListener('click', function(){
+      window.__LIB_WALL = !window.__LIB_WALL;
+      wallBtn.textContent = window.__LIB_WALL ? '列表' : '图片墙';
+      applyView();
+    });
+  }
+  var dupesBtn = el('lib-dupes');
+  if(dupesBtn){
+    dupesBtn.addEventListener('click', function(){
+      if(window.__xyPost) window.__xyPost('act:lib_dupes');
+    });
+  }
+  var archBtn = el('lib-archive');
+  if(archBtn){
+    archBtn.addEventListener('click', function(){
+      var sel = window.__LIB_SEL || {}, picked = [];
+      (window.__LIB_ROWS || []).forEach(function(r){
+        if(sel[libKey(r, 0)]) picked.push({ platform: r.platform, key: r.key });
+      });
+      if(!picked.length){ window.__xyToast('先勾选要归档图片的商品。', 'warn'); return; }
+      if(window.__xyPost) window.__xyPost('act:lib_archive:' + JSON.stringify({ items: picked }));
+    });
+  }
+})();
+
+/* 去重报告：后端回灌分组，弹层展示，可合并到保留款 */
+window.__xyDupes = function(groups){
+  groups = Array.isArray(groups) ? groups : [];
+  var panel = document.getElementById('lib-dupe-panel');
+  if(!panel){
+    panel = document.createElement('div'); panel.id = 'lib-dupe-panel';
+    panel.innerHTML = '<div class="dupe-card"><h3>重复 / 相似款检查</h3><div id="dupe-body"></div>' +
+      '<div style="margin-top:14px;text-align:right"><button class="btn sm gh" id="dupe-close">关闭</button></div></div>';
+    document.body.appendChild(panel);
+    panel.addEventListener('click', function(e){ if(e.target === panel) panel.classList.remove('on'); });
+    el('dupe-close').addEventListener('click', function(){ panel.classList.remove('on'); });
+  }
+  var body = el('dupe-body');
+  if(!groups.length){
+    body.innerHTML = '<div style="color:var(--ink3);padding:16px 0">没有发现重复或高度相似的款。</div>';
+  } else {
+    body.innerHTML = groups.map(function(g, gi){
+      var mem = g.members || [];
+      var rows = mem.map(function(m, mi){
+        var keep = m.key === g.keep;
+        return '<div class="dupe-row"><span class="clamp">' + escT(m.title) + '</span>' +
+          (keep ? '<span class="tag-chip">保留</span>' :
+            '<button class="btn sm gh" data-merge="' + gi + '" data-drop="' + escT(m.key) + '" data-platform="' + escT(m.platform) + '">合并到此款</button>') +
+          '</div>';
+      }).join('');
+      return '<div class="dupe-group"><div class="dg-title">第 ' + (gi+1) + ' 组 · ' + escT(g.reason) + ' · ' + mem.length + ' 件</div>' + rows + '</div>';
+    }).join('');
+    body.querySelectorAll('[data-merge]').forEach(function(b){
+      b.addEventListener('click', function(){
+        var g = groups[Number(b.getAttribute('data-merge'))];
+        if(window.__xyPost) window.__xyPost('act:lib_merge:' + JSON.stringify({
+          platform: b.getAttribute('data-platform'), keep: g.keep, drop: b.getAttribute('data-drop')
+        }));
+        panel.classList.remove('on');
+      });
+    });
+  }
+  panel.classList.add('on');
+};
+
+/* 分组标签编辑弹层 */
+window.__openTagEditor = function(platform, key, tags){
+  var panel = document.getElementById('lib-tag-panel');
+  if(!panel){
+    panel = document.createElement('div'); panel.id = 'lib-tag-panel';
+    panel.innerHTML = '<div class="dupe-card"><h3>分组标签</h3>' +
+      '<div class="hint" style="font-size:12px;color:var(--ink3);margin-bottom:8px">用逗号分隔，保存后覆盖原有标签。</div>' +
+      '<input class="inp" id="lib-tag-input" style="width:100%" placeholder="如：美妆、复购款、待跟进">' +
+      '<div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px">' +
+      '<button class="btn sm gh" id="lib-tag-cancel">取消</button>' +
+      '<button class="btn sm" id="lib-tag-save">保存</button></div></div>';
+    document.body.appendChild(panel);
+    panel.addEventListener('click', function(e){ if(e.target === panel) panel.classList.remove('on'); });
+    el('lib-tag-cancel').addEventListener('click', function(){ panel.classList.remove('on'); });
+  }
+  var input = el('lib-tag-input');
+  input.value = tags || '';
+  panel.classList.add('on');
+  el('lib-tag-save').onclick = function(){
+    var list = input.value.split(/[,，、]/).map(function(s){ return s.trim(); }).filter(Boolean);
+    if(window.__xyPost) window.__xyPost('act:lib_tag:' + JSON.stringify({ platform: platform, key: key, tags: list }));
+    panel.classList.remove('on');
+  };
+  setTimeout(function(){ input.focus(); }, 120);
+};
+
 /* 启动（流式布局：不再按 1920×1080 缩放） */
 renderTables();
+applyView();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/item.js?v=3.24.82" defer></script>
-<script src="../js/xy-keys.js?v=3.24.82" defer></script>
+<script src="../js/item.js?v=3.24.85" defer></script>
+<script src="../js/xy-keys.js?v=3.24.85" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){

@@ -23,6 +23,8 @@ import tkinter as tk
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import swallow
+
 # 聊天意图判定高频正则预编译：每条用户消息都要走一遍，避免重复 re.compile。
 _RE_GREETING = re.compile(r"(你好|您好|谢谢|谢谢你|你是谁|你叫什么|早上好|晚上好)")
 _RE_DATE_Q = re.compile(
@@ -274,6 +276,8 @@ class App(tk.Tk):
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *_: self._schedule_render_cmds())
         self.data_rows = []
+        self._cmd_hits: List[Dict[str, Any]] = []
+        self._cmd_sel = -1
 
         self.llm = LLM(self.cfg)
         self.ocr = OCR(self.cfg)
@@ -288,6 +292,11 @@ class App(tk.Tk):
         self.oc = OpenCore(self.cfg, self._make_ctx)
         self.oc.log = lambda m, l="info": self.log(m, l)
         self.oc.register_robot("小莹-01")
+        # 平台新政策日报：每日 08:00 定时抓取（已存在则不重复建）
+        try:
+            self.oc.ensure_policy_schedule("08:00")
+        except Exception as e:  # noqa: BLE001
+            self.log(f"政策日报计划注册失败：{e}", "warn")
         self.gateway = None
         self.gateway_url = ""
 
@@ -596,6 +605,12 @@ class App(tk.Tk):
                         self.gateway.stop()
                 except Exception:
                     pass
+                # 停掉编排调度器 / 作业线程与内置 HTTP，避免退出后定时器与端口残留
+                try:
+                    if getattr(self, "oc", None):
+                        self.oc.close()
+                except Exception as e:
+                    swallow.note("app.close_orchestrator", e)
                 try:
                     from .browser import browser
                     browser().close()
@@ -1198,6 +1213,9 @@ class App(tk.Tk):
                                   font=(self.th["family"], 10), cursor="xterm")
         self.search_ph.place(x=1, rely=0.5, anchor="w")
         self.search_ph.bind("<Button-1>", lambda e: ent.focus_set())
+        ent.bind("<Up>", lambda e: (self._cmd_move(-1), "break"))
+        ent.bind("<Down>", lambda e: (self._cmd_move(1), "break"))
+        ent.bind("<Return>", lambda e: (self._cmd_activate(self._cmd_hits[self._cmd_sel] if self._cmd_sel >= 0 and self._cmd_hits else None), "break"))
 
         ybar = tk.Frame(self.left, bg=C["panel"])
         ybar.pack(fill="x", padx=10, pady=(0, 6))
@@ -1240,6 +1258,34 @@ class App(tk.Tk):
         self._bind_wheel_globally()
         self._render_cmds()
 
+    def focus_search(self) -> bool:
+        """Ctrl+K：聚焦指令搜索框；宿主窗未起时先唤起工作台再延迟聚焦。"""
+        ent = getattr(self, "search_ent", None)
+        try:
+            if ent is not None and ent.winfo_exists():
+                ent.focus_set()
+                try:
+                    ent.select_range(0, "end")
+                except Exception as e:
+                    swallow.note("app.search_focus_select", e)
+                return True
+        except Exception as e:
+            swallow.note("app.search_focus", e)
+        try:
+            self.act_workbench()
+            def _later() -> None:
+                e2 = getattr(self, "search_ent", None)
+                try:
+                    if e2 and e2.winfo_exists():
+                        e2.focus_set()
+                        e2.select_range(0, "end")
+                except Exception as e:
+                    swallow.note("app.search_focus_later", e)
+            self.after(200, _later)
+        except Exception as e:
+            swallow.note("app.search_focus_fallback", e)
+        return False
+
     def _schedule_render_cmds(self) -> None:
         """搜索输入防抖：连续按键只在停顿后全量重建一次命令树，避免每敲一字就 destroy/rebuild。"""
         if self._cmd_search_job is not None:
@@ -1249,10 +1295,21 @@ class App(tk.Tk):
                 pass
         self._cmd_search_job = self.after(140, self._render_cmds)
 
+    def _op_match(self, op: Dict[str, Any], cat: str, kw: str) -> bool:
+        """指令命中：名称 / 类目 / 说明 / 别名任一包含关键词即可。"""
+        if not kw:
+            return True
+        hay = [str(op.get("name") or ""), cat, str(op.get("desc") or "")]
+        for al in (op.get("alias") or []):
+            hay.append(str(al))
+        return any(kw in h.lower() for h in hay)
+
     def _render_cmds(self):
         C = theme.C
         for w in self.cmd_frame.winfo_children():
             w.destroy()
+        self._cmd_hits = []
+        self._cmd_sel = -1
         kw = self.search_var.get().strip().lower()
         try:
             if kw:
@@ -1283,8 +1340,7 @@ class App(tk.Tk):
         for cat in cats:
             items = [o for o in OPS if o["category"] == cat]
             if kw:
-                items = [o for o in items
-                         if kw in o["name"].lower() or kw in cat.lower() or kw in o["desc"].lower()]
+                items = [o for o in items if self._op_match(o, cat, kw)]
             if not items:
                 continue
             pinned = bool(self.pinned_cat and not kw)
@@ -1344,19 +1400,53 @@ class App(tk.Tk):
                                     font=(self.th["family"], 6, "bold")))
             widgets[-1].pack(side="right", padx=(0, 6))
 
-        def enter(_e):
+        entry = {"op": op, "widgets": widgets, "row": row}
+        self._cmd_hits.append(entry)
+
+        def paint(bg):
             for w in widgets:
-                w.configure(bg=C["panel2"])
+                try:
+                    w.configure(bg=bg)
+                except Exception as e:
+                    swallow.note("app.cmd_hits_paint", e)
+
+        def enter(_e):
+            paint(C["panel2"])
 
         def leave(_e):
-            for w in widgets:
-                w.configure(bg=C["panel"])
+            if self._cmd_hits.index(entry) != self._cmd_sel:
+                paint(C["panel"])
 
         for w in widgets:
             w.bind("<Enter>", enter)
             w.bind("<Leave>", leave)
-            w.bind("<Button-1>", lambda e, o=op: self.describe_op(o))
+            w.bind("<Button-1>", lambda e, o=op, en=entry: (self._cmd_pick(en), self.describe_op(o)))
             w.bind("<Double-Button-1>", lambda e, o=op: self.add_step(o["type"]))
+
+    def _cmd_pick(self, entry) -> None:
+        """键盘 / 鼠标选中某条指令：刷新高亮位置。"""
+        self._cmd_sel = self._cmd_hits.index(entry) if entry in self._cmd_hits else -1
+        C = theme.C
+        for i, en in enumerate(self._cmd_hits):
+            paint_bg = C["panel2"] if i == self._cmd_sel else C["panel"]
+            for w in en["widgets"]:
+                try:
+                    w.configure(bg=paint_bg)
+                except Exception as e:
+                    swallow.note("app.cmd_hits_repaint", e)
+
+    def _cmd_activate(self, entry) -> None:
+        if not entry:
+            return
+        self._cmd_pick(entry)
+        self.describe_op(entry["op"])
+
+    def _cmd_move(self, delta: int) -> None:
+        if not self._cmd_hits:
+            return
+        n = len(self._cmd_hits)
+        self._cmd_sel = (self._cmd_sel + delta) % n if self._cmd_sel >= 0 else (0 if delta > 0 else n - 1)
+        self._cmd_activate(self._cmd_hits[self._cmd_sel])
 
     # ------------------------------------------------------------ 影刀指令库
     def _render_yingdao(self, kw: str):

@@ -83,13 +83,24 @@ h1 s{text-decoration:none;font-size:12px;font-weight:400;color:var(--ink3);lette
 /* 表单/筛选 */
 .frow{display:grid;grid-template-columns:96px 1fr;gap:14px;align-items:start;padding:9px 0;border-bottom:1px solid var(--line2)}
 .frow:last-child{border-bottom:0}
-.frow .k{font-size:12px;color:var(--ink3);padding-top:6px;letter-spacing:.2px}
+.frow .k{font-size:12px;color:var(--ink3);padding-top:3px;letter-spacing:.2px}
+/* 列显示设置会把「达人/运费/佣金/7天/状态/操作」收成 0 宽，表头底色跟着断在半截，
+   所以底色和分隔线画在整行上，不画在 th 上。 */
+#pick-table thead tr{background:var(--paper2);box-shadow:inset 0 -1px 0 var(--line)}
+#pick-table thead th{background:transparent;border-bottom:0;box-shadow:none}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{font-size:12.5px;line-height:1;padding:7px 12px;border-radius:999px;border:1px solid var(--line);
+  display:inline-flex;align-items:center;justify-content:center;
   background:var(--paper);color:var(--ink2);cursor:pointer;transition:.14s;box-shadow:var(--sh2);white-space:nowrap}
 .chip:hover{color:var(--ink);border-color:var(--line3)}
 .chip.on{background:linear-gradient(180deg,#ff9b52,#e5732a);color:#fff;border-color:#c85f1c;box-shadow:inset 0 1px 0 rgba(255,255,255,.16)}
 .chip.more{color:var(--ink3);border-style:dashed;background:transparent;box-shadow:none}
+.status-bar{display:flex;flex-wrap:wrap;gap:6px;padding:2px 0 10px;min-height:0}
+.status-bar:empty{display:none}
+.status-pill{font-size:12px;line-height:1;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:var(--paper);color:var(--ink2)}
+.status-pill.warn{color:var(--warn);border-color:var(--warn)}
+.status-pill.bad{color:var(--bad);border-color:var(--bad)}
+.status-pill.info{color:var(--accent);border-color:var(--accent)}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .fld{display:flex;align-items:center;gap:8px}
 .fld label{font-size:12px;color:var(--ink3);white-space:nowrap}
@@ -171,9 +182,9 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .xy-toast.error .bar{background:var(--bad)}
 @keyframes xytoast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.82">
+<link rel="stylesheet" href="../css/app.css?v=3.24.85">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.82"></script>
+<script src="../js/xy-extra.js?v=3.24.85"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -189,9 +200,11 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
     <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b><s>智能商业矩阵</s></div></div>
     <div class="navlab">主菜单</div>
     <nav class="nav" id="nav">
-      <button data-pg="pick" class="on"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品<s>Ctrl 1</s></button>
-      <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库<s>Ctrl 2</s></button>
-      <button data-pg="profit"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算<s>Ctrl 3</s></button>
+      <button data-pg="pick" class="on"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品<s>Ctrl 2</s></button>
+      <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库<s>Ctrl 3</s></button>
+      <button data-pg="profit"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算<s>Ctrl 4</s></button>
+      <button data-pg="calendar"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h16M8 3v4M16 3v4"/></svg>节日日历</button>
+      <button data-pg="policy"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h6M9 16h6"/></svg>平台政策</button>
     </nav>
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
@@ -239,7 +252,11 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 
         <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
           <div class="ch"><h2>选品结果</h2>
-            <div class="sp"><button class="btn sm" id="btn-density">紧凑</button><button class="btn sm" id="btn-more">更多</button></div></div>
+            <div class="sp">
+              <span class="chips" id="pick-result-src" style="margin-right:8px"></span>
+              <button class="btn sm" id="btn-density">紧凑</button><button class="btn sm" id="btn-more">更多</button>
+            </div></div>
+          <div id="pick-status-bar" class="status-bar"></div>
           <div class="tw" style="flex:1;min-height:0" id="pick-table"></div>
         </div>
       </div>
@@ -373,12 +390,39 @@ window.__chipOpen = {};
   });
 })();
 /* 表格：只渲染可视区（xy-table.js），行数上千也不卡 */
+function renderResultSrcTabs(rows){
+  var box = el('pick-result-src'); if(!box) return;
+  var counts = { '': rows.length };
+  PLATS.forEach(function(p){ counts[p.key] = 0; });
+  rows.forEach(function(r){ if(counts[r.platform] != null) counts[r.platform]++; });
+  var items = [{ key: '', name: '全部' }].concat(PLATS);
+  box.innerHTML = items.map(function(p){
+    var n = counts[p.key] || 0;
+    return '<span class="chip' + (p.key === (F.resultPlat || '') ? ' on' : '') + '" data-rsrc="' + p.key + '">' + p.name + ' ' + n + '</span>';
+  }).join('');
+}
+(function(){
+  var box = el('pick-result-src');
+  if(box){
+    box.addEventListener('click', function(e){
+      var b = e.target.closest('[data-rsrc]'); if(!b) return;
+      F.resultPlat = b.getAttribute('data-rsrc') || '';
+      renderTables();
+    });
+  }
+})();
 function renderTables(){
   var PICK_ROWS = Array.isArray(window.__PICK_ROWS) ? window.__PICK_ROWS : [];
   window.__PICK_ROWS = PICK_ROWS;
+  /* 结果按采集来源分组查看：保留原始下标供行事件回查 */
+  var rsrc = F.resultPlat || '';
+  var VIEW_ROWS = PICK_ROWS.map(function(r, oi){ r._oi = oi; return r; }).filter(function(r){
+    return !rsrc || (r.platform || '') === rsrc;
+  });
+  renderResultSrcTabs(PICK_ROWS);
   var pickHead = ['商品','#排名','#总 GMV','#总销量','达人','#售价','#运费','#佣金','#7 天','#AI 分','建议','状态','操作'];
   function build(i){
-    var p = PICK_ROWS[i] || {};
+    var p = VIEW_ROWS[i] || {};
     var tag = p.ai >= 75 ? 'ok' : (p.ai >= 65 ? 'nu' : (p.ai >= 60 ? 'wa' : 'nu'));
     var img = p.img || '';
     var imgCell = img
@@ -390,15 +434,15 @@ function renderTables(){
       '<span class="num">' + p.com + '</span>', '<span class="num up">' + p.s7 + '</span>',
       '<span class="num" style="font-weight:600">' + p.ai + '</span>',
       '<span class="tag ' + tag + '">' + p.adv + '</span>', '<span class="tag nu">已入池</span>',
-      '<a class="lnk" href="javascript:void(0)" data-act="pick_img_search" data-i="' + i + '">搜同款</a>'];
+      '<a class="lnk" href="javascript:void(0)" data-act="pick_img_search" data-i="' + (p._oi == null ? i : p._oi) + '">搜同款</a>'];
   }
-  if(window.__pickVT && window.__pickVT.tbody && PICK_ROWS.length){
-    window.__pickVT.refresh(PICK_ROWS.length, build);
+  if(window.__pickVT && window.__pickVT.tbody && VIEW_ROWS.length){
+    window.__pickVT.refresh(VIEW_ROWS.length, build);
   } else {
-    window.__pickVT = xyTable('pick-table', pickHead, build, PICK_ROWS.length, {
+    window.__pickVT = xyTable('pick-table', pickHead, build, VIEW_ROWS.length, {
       emptyText: '还没有选品结果',
       emptyHint: '配好筛选后点右上角「开始选品」，采到的商品会逐条出现在这里',
-      rowH: 52
+      rowH: 52, colKey: 'xy.pick.colw'
     });
   }
   window.__pickBuild = build;
@@ -494,17 +538,46 @@ window.__hydratePick = function(rows){
   window.__PICK_ROWS = rows;
   if(typeof renderTables === 'function') renderTables();
 };
+/* 本轮运行状态回灌：空跑 / 续采 / 停止 / 失败 / 进度，避免误把半截结果当全量 */
+window.__hydratePickStatus = function(st){
+  var bar = document.getElementById('pick-status-bar');
+  if(!bar) return;
+  st = st || {};
+  var pills = [];
+  if(st.dry_run) pills.push(['info', '空跑演练 · 未真实写入']);
+  if(st.resume) pills.push(['info', '断点续采']);
+  if(st.failed) pills.push(['bad', '本轮失败 · 断点已保留']);
+  else if(st.stopped) pills.push(['warn', '已停止 · 可继续上次']);
+  if(st.total) pills.push(['', '进度 ' + (st.done || 0) + '/' + st.total]);
+  if(st.new != null) pills.push(['', '新增 ' + st.new + ' · 更新 ' + (st.updated || 0)]);
+  bar.innerHTML = pills.map(function(p){
+    return '<span class="status-pill ' + p[0] + '">' + p[1] + '</span>';
+  }).join('');
+};
+var LOGS_FOLLOW = true;
 function renderLogs(){
-  var box = document.getElementById('logs');
-  var atEnd = true;
-  if(box) atEnd = (box.scrollHeight - box.scrollTop - box.clientHeight) < 40;
+  var box = el('logs');
+  var oldH = box ? box.scrollHeight : 0, oldT = box ? box.scrollTop : 0;
   var h = LOGS.length ? LOGS.map(function(l){
     return '<div><em>' + l[1] + '</em><s><i class="dot ' + (l[0] || '') + '"></i>' + l[2] + '</s></div>';
   }).join('')
     : '<div style="padding:20px 0;text-align:center;color:var(--ink3,#98a1b0);font-size:13px">暂无运行日志</div>';
-  el('logs').innerHTML = h;
-  if(atEnd){ var nb = el('logs'); if(nb) nb.scrollTop = nb.scrollHeight; }
+  if(box) box.innerHTML = h;
+  if(!box) return;
+  if(LOGS_FOLLOW){
+    box.scrollTop = box.scrollHeight;
+  } else {
+    /* 回看期间保持原滚动位置；新内容只往下长，不动用户视线 */
+    box.scrollTop = Math.min(oldT, Math.max(0, box.scrollHeight - box.clientHeight));
+  }
 }
+/* 滚动即更新跟随态：贴底恢复跟随，上翻暂停；避免新日志把回看位置顶走 */
+(function(){
+  var box = document.getElementById('logs');
+  if(box) box.addEventListener('scroll', function(){
+    LOGS_FOLLOW = (box.scrollHeight - box.scrollTop - box.clientHeight) < 40;
+  });
+})();
 var INIT_PAGE = 'pick';
 /* 页面可能被网页层当 iframe 内嵌（切页不换文档，才不会黑一下）。iframe 里
    chrome.webview 发出的消息宿主收不到，父页面会挂 __xyHostPost 做转发，
@@ -521,7 +594,16 @@ function setPage(k){
   document.querySelectorAll('#nav button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pg')===k); });
   document.title = '小莹 · ' + (PAGE_TITLE[k] || '工作台');
 }
-var NAV_KEY = {pick:'selection', lib:'products', profit:'profit'};
+var NAV_KEY = {pick:'selection', lib:'products', profit:'profit', calendar:'festival', policy:'policy'};
+var KEY_TO_PG = {selection:'pick', products:'lib', profit:'profit', festival:'calendar', policy:'policy'};
+/* 宿主切页广播：以当前页为准刷新本副本导航高亮，窄屏折叠态也保持一致 */
+window.__xyNavSync = function(key){
+  var pg = KEY_TO_PG[key];
+  document.querySelectorAll('#nav button').forEach(function(b){
+    b.classList.toggle('on', !!pg && b.getAttribute('data-pg') === pg);
+  });
+};
+try{ if(window.parent && window.parent.xyViewKey) window.__xyNavSync(window.parent.xyViewKey()); }catch(e){}
 document.getElementById('nav').addEventListener('click', function(e){
   var b = e.target.closest('button'); if(!b) return;
   var pg = b.getAttribute('data-pg');
@@ -800,7 +882,7 @@ window.__xyState = function(kind, text){
     if(b.textContent.trim() === '清空'){
       b.addEventListener('click', function(){
     if(!LOGS.length){ window.__xyToast('日志已经是空的', 'info'); return; }
-    window.xyConfirm({ title: '清空运行日志？', text: '只清这一屏的日志，不影响运行状态和采集结果。',
+    window.xyConfirm({ title: '清空运行日志？', text: '只清这一屏的日志，不影响运行状态和采集结果；此操作不可撤销。',
       ok: '清空', danger: true,
       onOk: function(){ LOGS.length = 0; renderLogs(); window.__xyToast('运行日志已清空', 'info'); } });
   });
@@ -849,7 +931,7 @@ window.__xyState = function(kind, text){
         } },
         { sep: true },
         { label: '清空结果表', run: function(){
-            window.xyConfirm({ title: '清空结果表？', text: '只清当前页面上的列表，商品库里已入库的记录不受影响。',
+            window.xyConfirm({ title: '清空结果表？', text: '只清当前页面上的列表，商品库里已入库的记录不受影响；此操作不可撤销。',
               ok: '清空', danger: true,
               onOk: function(){ window.__PICK_ROWS = []; renderTables(); window.__xyToast('结果表已清空', 'ok'); } });
         } }
@@ -890,7 +972,7 @@ renderFilters(); renderTables(); renderLogs();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.82" defer></script>
+<script src="../js/xy-keys.js?v=3.24.85" defer></script>
 </body></html>
 
 

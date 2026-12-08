@@ -16,15 +16,21 @@ import json
 import re
 import shutil
 import sqlite3
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from .selection_data import FIELDS, OUTPUT_DIR, csv_cell, num, estimate_profit
 from . import data_source
 from . import app_log
 
 DB_PATH = OUTPUT_DIR / "selection_store.db"
+
+# 进程内写锁：采集线程 / 界面线程 / 调度线程并发写同一 SQLite 时，串行化提交，
+# 避免两个写事务同时进入造成 busy；读路径不加锁（WAL 允许单写多读）。
+_WRITE_LOCK = threading.RLock()
 
 # 建表/索引/迁移只在进程内跑一次；后续 26 处 init_db() 调用直接返回，
 # 避免每次查询都重跑 executescript 解析整段 DDL。按库路径区分，便于测试换库重建。
@@ -116,13 +122,19 @@ def product_key(platform: str, row: Dict[str, Any]) -> str:
 
 def _connect() -> sqlite3.Connection:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        conn = sqlite3.connect(str(DB_PATH), timeout=20)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=8000")
+    # check_same_thread=False：长生命周期连接（SelectionStore）可能在工作线程构造、
+    # 在收尾线程 close；连接本身每次方法内独立使用，不跨线程共享同一语句游标。
+    def _open() -> sqlite3.Connection:
+        c = sqlite3.connect(str(DB_PATH), timeout=20, check_same_thread=False)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA busy_timeout=8000")
+        c.execute("PRAGMA foreign_keys=ON")
         # 库页数超过阈值时按页自动 checkpoint，避免 WAL 长期不落盘越滚越大（v3）
-        conn.execute("PRAGMA wal_autocheckpoint=400")
+        c.execute("PRAGMA wal_autocheckpoint=400")
+        return c
+    try:
+        conn = _open()
         # 打开后探一次页头；坏库（截断/非 db）可能在连接阶段不报错，
         # 到首条查询才抛 DatabaseError，这里提前识别并归档重建。
         conn.execute("PRAGMA user_version").fetchone()
@@ -133,10 +145,40 @@ def _connect() -> sqlite3.Connection:
             _rebuild_corrupt_db(None)
         except Exception as e:
             swallow.note("selection_store:_connect:88", e)
-        conn = sqlite3.connect(str(DB_PATH), timeout=20)
-        conn.row_factory = sqlite3.Row
+        conn = _open()
         conn.execute("PRAGMA busy_timeout=8000")
         return conn
+
+
+@contextmanager
+def _write_conn() -> Iterator[sqlite3.Connection]:
+    """串行化写事务：取进程内写锁 → 连接 → 提交；异常先 rollback 再关闭。
+
+    所有「INSERT/UPDATE/DELETE + commit」的短事务写路径都走这里，保证：
+    - 并发写被 RLock 串行化，不互相抢写锁；
+    - 抛异常时未提交事务显式回滚，不残留持有写锁的半事务；
+    - 连接无论成败都关闭。
+    """
+    init_db()
+    conn: Optional[sqlite3.Connection] = None
+    with _WRITE_LOCK:
+        try:
+            conn = _connect()
+            yield conn
+            conn.commit()
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception as e:
+                    swallow.note("selection_store:write-rollback", e)
+            raise
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception as e:
+                    swallow.note("selection_store:write-close", e)
 
 
 def _merge_legacy_duplicates(conn: sqlite3.Connection) -> None:
@@ -549,9 +591,7 @@ def merge_payload(platform: str, product_key_: str, fields: Dict[str, Any]) -> b
     """
     if not product_key_ or not fields:
         return False
-    init_db()
-    conn = _connect()
-    try:
+    with _write_conn() as conn:
         cur = conn.execute("SELECT payload_json FROM products WHERE platform=? AND product_key=?",
                            (platform, product_key_))
         row = cur.fetchone()
@@ -574,10 +614,7 @@ def merge_payload(platform: str, product_key_: str, fields: Dict[str, Any]) -> b
         payload["最近详情时间"] = _now()
         conn.execute("UPDATE products SET payload_json=? WHERE platform=? AND product_key=?",
                      (json.dumps(payload, ensure_ascii=False), platform, product_key_))
-        conn.commit()
         return True
-    finally:
-        conn.close()
 
 
 def save_trends(platform: str, product_key: str, series: Dict[str, Any]) -> int:
@@ -587,11 +624,9 @@ def save_trends(platform: str, product_key: str, series: Dict[str, Any]) -> int:
     """
     if not product_key or not isinstance(series, dict):
         return 0
-    init_db()
     now = _now()
     n = 0
-    conn = _connect()
-    try:
+    with _write_conn() as conn:
         for metric, points in series.items():
             if not isinstance(points, (list, tuple)):
                 continue
@@ -612,9 +647,6 @@ def save_trends(platform: str, product_key: str, series: Dict[str, Any]) -> int:
                     "(platform, product_key, metric, day, value, fetched_at)"
                     " VALUES(?,?,?,?,?,?)", rows)
                 n += len(rows)
-        conn.commit()
-    finally:
-        conn.close()
     return n
 
 
@@ -640,11 +672,9 @@ def save_reviews(platform: str, product_key: str, rows: List[Dict[str, Any]]) ->
     """写评论。按 review_id 去重覆盖，重复抓不会翻倍。"""
     if not product_key or not rows:
         return 0
-    init_db()
     now = _now()
     n = 0
-    conn = _connect()
-    try:
+    with _write_conn() as conn:
         for r in rows:
             rid = str(r.get("review_id") or "").strip()
             body = str(r.get("body") or "").strip()
@@ -662,9 +692,6 @@ def save_reviews(platform: str, product_key: str, rows: List[Dict[str, Any]]) ->
                  body, str(r.get("country") or ""), str(r.get("created_at") or ""),
                  now, str(r.get("sentiment") or "")))
             n += 1
-        conn.commit()
-    finally:
-        conn.close()
     return n
 
 
@@ -732,6 +759,34 @@ def health_check(limit_errors: int = 1) -> Dict[str, Any]:
     return out
 
 
+def _backup_before_migrate(conn: sqlite3.Connection, version: int) -> None:
+    """结构升级前先把整库留档。
+
+    迁移脚本出错会被下面的 except 吞掉、库停在半升级状态；有这份留档，
+    用户至少能回到升级前那一版，不至于把已有商品全部丢掉。
+    用 SQLite 在线备份接口，WAL 里的改动一起带走，不是裸拷文件。
+    只保留最近 3 份，避免占盘。
+    """
+    try:
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        path = BACKUP_DIR / ("selection_store_pre_v%d_%s.db" % (version, stamp))
+        dst = sqlite3.connect(str(path))
+        try:
+            conn.backup(dst)
+            dst.commit()
+        finally:
+            dst.close()
+        for old in sorted(BACKUP_DIR.glob("selection_store_pre_v*.db"))[:-3]:
+            try:
+                old.unlink()
+            except OSError as e:
+                swallow.note("selection_store:_backup_before_migrate:prune", e)
+    except Exception as e:
+        # 备份失败不拦启动：迁移本身还是照旧跑。
+        swallow.note("selection_store:_backup_before_migrate", e)
+
+
 def init_db() -> None:
     global _DB_INIT_DONE
     if _DB_INIT_DONE == str(DB_PATH):
@@ -741,6 +796,9 @@ def init_db() -> None:
         conn.executescript(_SCHEMA_SQL)
         try:
             version = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+            if version < 7 and version > 0:
+                # 老库要升结构：先留一份原样库，迁移写坏了还能退回。
+                _backup_before_migrate(conn, version)
             if version < 1:
                 _merge_legacy_duplicates(conn)
                 conn.execute("PRAGMA user_version=1")
@@ -754,6 +812,8 @@ def init_db() -> None:
                 _migrate_v5(conn)
             if version < 6:
                 _migrate_v6(conn)
+            if version < 7:
+                _migrate_v7(conn)
         except Exception:
             # 迁移失败不能挡住正常采集；下次启动再试。
             pass
@@ -908,9 +968,7 @@ def record_decisions_bulk(run_id: str, platform: str,
     if not items:
         return 0
     try:
-        init_db()
-        conn = _connect()
-        try:
+        with _write_conn() as conn:
             now = _now()
             rows = [(
                 str(run_id), str(platform), int(it.get("rank") or 0),
@@ -921,10 +979,7 @@ def record_decisions_bulk(run_id: str, platform: str,
             conn.executemany(
                 "INSERT INTO decisions(run_id,platform,rank,product_key,title,stage,reason,"
                 "detail_json,decided_at) VALUES(?,?,?,?,?,?,?,?,?)", rows)
-            conn.commit()
             return len(rows)
-        finally:
-            conn.close()
     except Exception as e:
         swallow.note("selection_store:record_decisions_bulk", e)
         return 0
@@ -1706,6 +1761,88 @@ def _migrate_v6(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version=6")
 
 
+def _migrate_v7(conn: sqlite3.Connection) -> None:
+    """v7：选品运营标签与三张新表。
+
+    - products 冗余列：收藏 / 置顶 / 黑名单 / 生命周期 / 风险标签 / 分组标签 /
+      评论情感 / 流量结构。冗余列只用于筛选排序，业务字段仍以 payload_json 为准。
+    - competitors：竞品店铺追踪，snapshot_json 存每期快照。
+    - policies：各平台新政策 / 新费用，每日定时抓取去重入库。
+    - festivals：大促与节日备货日历（内置基线 + 联网补充）。
+    """
+    flag_cols = (("is_favorite", "INTEGER DEFAULT 0"),
+                 ("is_pinned", "INTEGER DEFAULT 0"),
+                 ("is_blocked", "INTEGER DEFAULT 0"))
+    for col, ddl in flag_cols:
+        try:
+            conn.execute("ALTER TABLE products ADD COLUMN %s %s" % (col, ddl))
+        except sqlite3.Error as e:
+            swallow.note("selection_store.v7_flag_col", e)
+    text_cols = ("lifecycle", "risk_tags", "group_tags", "sentiment", "traffic")
+    for col in text_cols:
+        try:
+            conn.execute("ALTER TABLE products ADD COLUMN %s TEXT DEFAULT ''" % col)
+        except sqlite3.Error as e:
+            swallow.note("selection_store.v7_text_col", e)
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS competitors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            platform TEXT DEFAULT '',
+            shop TEXT DEFAULT '',
+            country TEXT DEFAULT '',
+            url TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            active INTEGER DEFAULT 1,
+            added_at TEXT DEFAULT '',
+            updated_at TEXT DEFAULT '',
+            snapshot_json TEXT DEFAULT '{}',
+            UNIQUE(platform, shop, country)
+        );
+        CREATE TABLE IF NOT EXISTS competitor_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            competitor_id INTEGER DEFAULT 0,
+            captured_at TEXT DEFAULT '',
+            snapshot_json TEXT DEFAULT '{}'
+        );
+        CREATE INDEX IF NOT EXISTS idx_cs_comp
+            ON competitor_snapshots(competitor_id, captured_at);
+        CREATE TABLE IF NOT EXISTS policies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            platform TEXT DEFAULT '',
+            market TEXT DEFAULT '',
+            title TEXT DEFAULT '',
+            category TEXT DEFAULT '',
+            url TEXT DEFAULT '',
+            summary TEXT DEFAULT '',
+            body TEXT DEFAULT '',
+            source TEXT DEFAULT '',
+            published_at TEXT DEFAULT '',
+            fetched_at TEXT DEFAULT '',
+            read INTEGER DEFAULT 0,
+            dedupe TEXT DEFAULT '',
+            UNIQUE(dedupe)
+        );
+        CREATE INDEX IF NOT EXISTS idx_policies_platform
+            ON policies(platform, fetched_at);
+        CREATE TABLE IF NOT EXISTS festivals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT DEFAULT '',
+            market TEXT DEFAULT '',
+            country TEXT DEFAULT '',
+            start_date TEXT DEFAULT '',
+            end_date TEXT DEFAULT '',
+            type TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            source TEXT DEFAULT '',
+            fetched_at TEXT DEFAULT '',
+            UNIQUE(name, country, start_date)
+        );
+        CREATE INDEX IF NOT EXISTS idx_festivals_date
+            ON festivals(country, start_date);
+    """)
+    conn.execute("PRAGMA user_version=7")
+
+
 def delete_products(items: List[Tuple[str, str]]) -> int:
     """按 (platform, product_key) 从本机商品库删除，返回实际处理的条数。
 
@@ -1752,6 +1889,49 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
         # 返回真的删掉几条：executemany 的 rowcount 会把「参数条数」当结果（实测删 0 行也报 1），
         # 所以改成逐条 DELETE 累加，数字必须和库里的变化对得上。
         return n
+    finally:
+        conn.close()
+
+
+def merge_duplicate(platform: str, keep_key: str, drop_key: str) -> Dict[str, Any]:
+    """把重复款 drop 合并到 keep：观测 / 历史挂到 keep 名下，再归档删除 drop。
+
+    返回 {ok, kept, dropped, reason}。合并前校验两行都存在；keep 与 drop 相同则拒绝。
+    """
+    if not keep_key or not drop_key or keep_key == drop_key:
+        return {"ok": False, "reason": "保留款与重复款相同或缺失"}
+    init_db()
+    conn = _connect()
+    try:
+        keep = conn.execute("SELECT 1 FROM products WHERE platform=? AND product_key=?",
+                            (platform, keep_key)).fetchone()
+        drop = conn.execute("SELECT payload_json FROM products WHERE platform=? AND product_key=?",
+                            (platform, drop_key)).fetchone()
+        if not keep:
+            return {"ok": False, "reason": "保留款不在库中"}
+        if not drop:
+            return {"ok": False, "reason": "重复款不在库中"}
+        # 观测与历史改挂到保留款名下，趋势不丢
+        conn.execute("UPDATE observations SET product_key=? WHERE platform=? AND product_key=?",
+                     (keep_key, platform, drop_key))
+        conn.execute("UPDATE product_history SET product_key=? WHERE platform=? AND product_key=?",
+                     (keep_key, platform, drop_key))
+        conn.execute("UPDATE product_trends SET product_key=? WHERE platform=? AND product_key=?",
+                     (keep_key, platform, drop_key))
+        # 归档删除（可撤销口径与普通删除一致）
+        now = _now()
+        conn.execute(
+            "INSERT INTO deleted_products(platform, product_key, payload_json, deleted_at)"
+            " VALUES(?,?,?,?) ON CONFLICT(platform, product_key) DO UPDATE SET"
+            " payload_json=excluded.payload_json, deleted_at=excluded.deleted_at",
+            (platform, drop_key, drop["payload_json"], now))
+        conn.execute("DELETE FROM products WHERE platform=? AND product_key=?",
+                     (platform, drop_key))
+        conn.commit()
+        return {"ok": True, "kept": keep_key, "dropped": drop_key}
+    except sqlite3.Error as e:
+        conn.rollback()
+        return {"ok": False, "reason": "%s: %s" % (type(e).__name__, e)}
     finally:
         conn.close()
 
@@ -2050,3 +2230,404 @@ def restore_database(backup_path: str) -> None:
 def database_size() -> int:
     """当前主库文件字节数（不含 WAL 附属），用于界面展示占用。"""
     return DB_PATH.stat().st_size if DB_PATH.exists() else 0
+
+
+# ------------------------------------------------------------- v7 运营标记 / 分组
+
+_FLAG_COL = {"favorite": "is_favorite", "pinned": "is_pinned", "blocked": "is_blocked"}
+_FLAG_PAYLOAD = {"favorite": "收藏", "pinned": "置顶", "blocked": "黑名单"}
+_META_FIELDS = ("lifecycle", "risk_tags", "group_tags", "sentiment", "traffic")
+
+
+def _row_payload(conn: sqlite3.Connection, platform: str, row: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        payload = json.loads(row["payload_json"] or "{}")
+    except Exception:
+        payload = {}
+    payload["_key"] = str(row["product_key"] or "")
+    payload["_platform_key"] = platform
+    for col, label in _FLAG_PAYLOAD.items():
+        payload[label] = bool(row[_FLAG_COL[col]])
+    for col in _META_FIELDS:
+        payload.setdefault(col, str(row[col] or ""))
+    return payload
+
+
+def set_flag(platform: str, key: str, flag: str, value: bool) -> bool:
+    """收藏 / 置顶 / 黑名单标记。写冗余列 + payload_json，两处保持一致。"""
+    col = _FLAG_COL.get(flag)
+    if not col or not key:
+        return False
+    with _write_conn() as conn:
+        row = conn.execute(
+            "SELECT payload_json FROM products WHERE platform=? AND product_key=?",
+            (platform, key)).fetchone()
+        if row is None:
+            return False
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except Exception:
+            payload = {}
+        payload[_FLAG_PAYLOAD[flag]] = bool(value)
+        conn.execute(
+            "UPDATE products SET %s=?, payload_json=? WHERE platform=? AND product_key=?" % col,
+            (1 if value else 0, json.dumps(payload, ensure_ascii=False), platform, key))
+        return True
+
+
+def set_group_tags(platform: str, key: str, tags: List[str]) -> bool:
+    """覆盖分组标签（去重、去空、限长）。"""
+    if not key:
+        return False
+    clean = sorted({str(t).strip() for t in (tags or []) if str(t).strip()})[:20]
+    with _write_conn() as conn:
+        row = conn.execute(
+            "SELECT payload_json FROM products WHERE platform=? AND product_key=?",
+            (platform, key)).fetchone()
+        if row is None:
+            return False
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except Exception:
+            payload = {}
+        payload["分组标签"] = clean
+        tags_text = ",".join(clean)
+        conn.execute(
+            "UPDATE products SET group_tags=?, payload_json=? WHERE platform=? AND product_key=?",
+            (tags_text, json.dumps(payload, ensure_ascii=False), platform, key))
+        return True
+
+
+def update_meta(platform: str, key: str, fields: Dict[str, Any]) -> bool:
+    """更新生命周期 / 风险标签 / 情感 / 流量结构等元信息（白名单字段）。"""
+    if not key or not isinstance(fields, dict):
+        return False
+    with _write_conn() as conn:
+        row = conn.execute(
+            "SELECT payload_json FROM products WHERE platform=? AND product_key=?",
+            (platform, key)).fetchone()
+        if row is None:
+            return False
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except Exception:
+            payload = {}
+        sets: List[str] = []
+        params: List[Any] = []
+        for col in _META_FIELDS:
+            if col not in fields:
+                continue
+            val = str(fields[col] or "")
+            sets.append("%s=?" % col)
+            params.append(val)
+            payload[col if col != "group_tags" else "分组标签"] = val
+        if not sets:
+            return False
+        params.append(json.dumps(payload, ensure_ascii=False))
+        params.extend([platform, key])
+        conn.execute("UPDATE products SET %s WHERE platform=? AND product_key=?"
+                     % ", ".join(sets), params)
+        return True
+
+
+def list_products(platform: str = "", flag: str = "", group_tag: str = "",
+                   keyword: str = "", include_blocked: bool = True,
+                   limit: int = 0) -> List[Dict[str, Any]]:
+    """商品库通用查询：按平台 / 标记 / 分组标签 / 标题关键词过滤。
+
+    返回结构与 latest_rows 一致（payload dict + _key + _platform_key），
+    便于直接复用前端回灌口径。
+    """
+    init_db()
+    sql = "SELECT platform, product_key, payload_json, is_favorite, is_pinned, is_blocked, lifecycle, risk_tags, group_tags, sentiment, traffic FROM products WHERE 1=1"
+    args: List[Any] = []
+    if platform:
+        sql += " AND platform=?"
+        args.append(platform)
+    col = _FLAG_COL.get(flag or "")
+    if col:
+        sql += " AND %s=1" % col
+    if not include_blocked:
+        sql += " AND is_blocked=0"
+    if group_tag:
+        sql += " AND group_tags LIKE ?"
+        args.append("%{0}%".format(group_tag))
+    if keyword:
+        sql += " AND title LIKE ?"
+        args.append("%{0}%".format(keyword))
+    sql += " ORDER BY is_pinned DESC, rank ASC, last_seen DESC"
+    if limit:
+        sql += " LIMIT ?"
+        args.append(int(limit))
+    conn = _connect()
+    try:
+        out: List[Dict[str, Any]] = []
+        for r in conn.execute(sql, args):
+            out.append(_row_payload(conn, r["platform"], r))
+        return out
+    finally:
+        conn.close()
+
+
+def all_group_tags(platform: str = "") -> List[Dict[str, Any]]:
+    """现有分组标签及对应商品数。"""
+    init_db()
+    conn = _connect()
+    try:
+        sql = "SELECT group_tags FROM products WHERE group_tags<>''"
+        args: List[Any] = []
+        if platform:
+            sql += " AND platform=?"
+            args.append(platform)
+        counts: Dict[str, int] = {}
+        for (tags_text,) in conn.execute(sql, args):
+            for t in str(tags_text or "").split(","):
+                t = t.strip()
+                if t:
+                    counts[t] = counts.get(t, 0) + 1
+        return [{"tag": k, "count": v} for k, v in sorted(counts.items(), key=lambda x: -x[1])]
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------- 竞品店铺追踪
+
+def upsert_competitor(platform: str, shop: str, country: str = "",
+                      url: str = "", note: str = "") -> int:
+    """新增 / 更新竞品店铺，返回竞品 id。"""
+    if not shop:
+        return 0
+    init_db()
+    now = _now()
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT id FROM competitors WHERE platform=? AND shop=? AND country=?",
+            (platform, shop, country)).fetchone()
+        if row:
+            cid = int(row["id"])
+            conn.execute(
+                "UPDATE competitors SET url=?, note=?, updated_at=? WHERE id=?",
+                (url, note, now, cid))
+        else:
+            cur = conn.execute(
+                "INSERT INTO competitors(platform, shop, country, url, note, active, added_at, updated_at)"
+                " VALUES(?,?,?,?,?,1,?,?)",
+                (platform, shop, country, url, note, now, now))
+            cid = int(cur.lastrowid)
+        conn.commit()
+        return cid
+    finally:
+        conn.close()
+
+
+def list_competitors(active_only: bool = True) -> List[Dict[str, Any]]:
+    init_db()
+    sql = "SELECT * FROM competitors"
+    if active_only:
+        sql += " WHERE active=1"
+    sql += " ORDER BY updated_at DESC"
+    conn = _connect()
+    try:
+        cur = conn.execute(sql)
+        cols = [c[0] for c in cur.description]
+        out = [dict(zip(cols, r)) for r in cur.fetchall()]
+        for it in out:
+            try:
+                it["snapshot"] = json.loads(it.get("snapshot_json") or "{}")
+            except Exception:
+                it["snapshot"] = {}
+        return out
+    finally:
+        conn.close()
+
+
+def remove_competitor(cid: int) -> bool:
+    init_db()
+    conn = _connect()
+    try:
+        cur = conn.execute("DELETE FROM competitors WHERE id=?", (int(cid),))
+        conn.execute("DELETE FROM competitor_snapshots WHERE competitor_id=?", (int(cid),))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def save_competitor_snapshot(cid: int, snapshot: Dict[str, Any]) -> int:
+    """存一期竞品快照；同时刷新竞品表上的最新快照。"""
+    if not cid or not isinstance(snapshot, dict):
+        return 0
+    init_db()
+    now = _now()
+    conn = _connect()
+    try:
+        cur = conn.execute(
+            "INSERT INTO competitor_snapshots(competitor_id, captured_at, snapshot_json)"
+            " VALUES(?,?,?)", (int(cid), now, json.dumps(snapshot, ensure_ascii=False)))
+        conn.execute(
+            "UPDATE competitors SET snapshot_json=?, updated_at=? WHERE id=?",
+            (json.dumps(snapshot, ensure_ascii=False), now, int(cid)))
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def list_competitor_snapshots(cid: int, limit: int = 30) -> List[Dict[str, Any]]:
+    init_db()
+    conn = _connect()
+    try:
+        cur = conn.execute(
+            "SELECT id, captured_at, snapshot_json FROM competitor_snapshots"
+            " WHERE competitor_id=? ORDER BY captured_at DESC LIMIT ?",
+            (int(cid), max(1, int(limit))))
+        out = []
+        for r in cur.fetchall():
+            try:
+                snap = json.loads(r["snapshot_json"] or "{}")
+            except Exception:
+                snap = {}
+            out.append({"id": r["id"], "captured_at": r["captured_at"], "snapshot": snap})
+        return out
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------- 平台新政策 / 费用
+
+def _policy_dedupe(platform: str, title: str, url: str) -> str:
+    basis = "|".join([platform, title.strip(), url.strip()])
+    return hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16]
+
+
+def upsert_policy(platform: str, market: str, title: str, url: str = "",
+                  summary: str = "", body: str = "", source: str = "",
+                  published_at: str = "", category: str = "") -> Tuple[int, bool]:
+    """写入一条平台政策；按 dedupe 去重，重复命中只更新摘要，返回 (id, 是否新增)。"""
+    if not title:
+        return 0, False
+    init_db()
+    dedupe = _policy_dedupe(platform, title, url)
+    now = _now()
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT id FROM policies WHERE dedupe=?", (dedupe,)).fetchone()
+        if row:
+            pid = int(row["id"])
+            conn.execute(
+                "UPDATE policies SET market=?, summary=?, body=?, source=?, category=?, fetched_at=?"
+                " WHERE id=?",
+                (market, summary, body, source, category, now, pid))
+            conn.commit()
+            return pid, False
+        cur = conn.execute(
+            "INSERT INTO policies(platform, market, title, category, url, summary, body, source,"
+            " published_at, fetched_at, read, dedupe) VALUES(?,?,?,?,?,?,?,?,?,?,0,?)",
+            (platform, market, title, category, url, summary, body, source,
+             published_at, now, dedupe))
+        conn.commit()
+        return int(cur.lastrowid), True
+    finally:
+        conn.close()
+
+
+def list_policies(platform: str = "", market: str = "", unread_only: bool = False,
+                  limit: int = 200) -> List[Dict[str, Any]]:
+    init_db()
+    sql = "SELECT * FROM policies WHERE 1=1"
+    args: List[Any] = []
+    if platform:
+        sql += " AND platform=?"
+        args.append(platform)
+    if market:
+        sql += " AND market=?"
+        args.append(market)
+    if unread_only:
+        sql += " AND read=0"
+    sql += " ORDER BY fetched_at DESC, id DESC LIMIT ?"
+    args.append(max(1, int(limit)))
+    conn = _connect()
+    try:
+        cur = conn.execute(sql, args)
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def mark_policy_read(pid: int) -> bool:
+    init_db()
+    conn = _connect()
+    try:
+        cur = conn.execute("UPDATE policies SET read=1 WHERE id=?", (int(pid),))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def policy_stats() -> Dict[str, Any]:
+    init_db()
+    conn = _connect()
+    try:
+        total = int(conn.execute("SELECT COUNT(*) FROM policies").fetchone()[0] or 0)
+        unread = int(conn.execute("SELECT COUNT(*) FROM policies WHERE read=0").fetchone()[0] or 0)
+        plats = [r[0] for r in conn.execute("SELECT DISTINCT platform FROM policies WHERE platform<>''")]
+        return {"total": total, "unread": unread, "platforms": plats}
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------- 大促 / 节日备货日历
+
+def upsert_festival(name: str, market: str, country: str, start_date: str,
+                    end_date: str = "", type_: str = "", note: str = "",
+                    source: str = "") -> int:
+    if not name or not start_date:
+        return 0
+    init_db()
+    now = _now()
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT id FROM festivals WHERE name=? AND country=? AND start_date=?",
+            (name, country, start_date)).fetchone()
+        if row:
+            fid = int(row["id"])
+            conn.execute(
+                "UPDATE festivals SET market=?, end_date=?, type=?, note=?, source=?, fetched_at=?"
+                " WHERE id=?", (market, end_date, type_, note, source, now, fid))
+            conn.commit()
+            return fid
+        cur = conn.execute(
+            "INSERT INTO festivals(name, market, country, start_date, end_date, type, note,"
+            " source, fetched_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (name, market, country, start_date, end_date, type_, note, source, now))
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def list_festivals(country: str = "", upcoming_only: bool = False,
+                   limit: int = 200) -> List[Dict[str, Any]]:
+    init_db()
+    sql = "SELECT * FROM festivals WHERE 1=1"
+    args: List[Any] = []
+    if country and country != "全部":
+        sql += " AND (country=? OR country='通用')"
+        args.append(country)
+    today = time.strftime("%Y-%m-%d")
+    if upcoming_only:
+        sql += " AND (end_date='' OR end_date>=?)"
+        args.append(today)
+    sql += " ORDER BY start_date ASC LIMIT ?"
+    args.append(max(1, int(limit)))
+    conn = _connect()
+    try:
+        cur = conn.execute(sql, args)
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+    finally:
+        conn.close()

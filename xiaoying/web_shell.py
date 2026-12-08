@@ -31,9 +31,12 @@ _PAGE_URL = {
     "selection": "pages/pick.html",
     "products": "pages/lib.html",
     "profit": "pages/profit.html",
+    "festival": "pages/calendar.html",
+    "policy": "pages/policy.html",
 }
 # 网页内 nav 的 data-pg → 内部页 key
-_PG_TO_KEY = {"pick": "selection", "lib": "products", "profit": "profit"}
+_PG_TO_KEY = {"pick": "selection", "lib": "products", "profit": "profit",
+              "calendar": "festival", "policy": "policy"}
 # shell 文档本身（宿主 entry，也是外部浏览器打开的默认页）
 SHELL = "shell.html"
 
@@ -143,6 +146,15 @@ def _create(ui):
                     ui.after(0, fn)
             except Exception:
                 pass
+            return
+        if text.startswith("probe:"):
+            # 网页脚本自证：确认某段 JS 真的加载进了页面，排障时看这条在不在
+            try:
+                from .web_host import _log as _plog
+                _plog(text)
+            except Exception as e:
+                from . import swallow
+                swallow.note("web_shell.probe", e)
             return
         if text == "open:settings":
             try:

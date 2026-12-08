@@ -102,16 +102,29 @@ def _decode_image(body: Dict[str, Any]) -> Image.Image:
     raise ValueError("需要 image_b64 或 image_path")
 
 
+def _strict_bool(v: Any) -> bool:
+    """危险开关严格解析：只有明确真值才开，脏字符串/空值一律按关处理。
+
+    不能用 bool()：配置里写成字符串 "false" 时 bool("false")=True，会把危险动作
+    静默打开。这里只认布尔 / 非零数值 / true|1|on|yes|开。
+    """
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v != 0
+    return str(v or "").strip().lower() in ("true", "1", "on", "yes", "开")
+
+
 class GatewayServer:
     def __init__(self, cfg: Dict[str, Any]):
         self.cfg = cfg
         gw = cfg.get("gateway") or {}
         self.host = str(gw.get("host") or "127.0.0.1")
         self.port = int(gw.get("port") or 8766)
-        self.allow_actions = bool(gw.get("allow_desktop_actions", False))
+        self.allow_actions = _strict_bool(gw.get("allow_desktop_actions", False))
         # 浏览器 eval 默认关闭：它等于「拿到 token 就能在本机浏览器里执行任意脚本」，
         # 同源可以读页面里的一切。只在明确需要调试时开，且必须带 token。
-        self.allow_eval = bool(gw.get("allow_browser_eval", False))
+        self.allow_eval = _strict_bool(gw.get("allow_browser_eval", False))
         self.max_body = int(gw.get("max_body_mb", 12)) * 1024 * 1024
         token_file = Path(cfg.get("_path", ROOT / "config.json")).parent / str(
             gw.get("token_file") or "runtime/gateway_token.txt")

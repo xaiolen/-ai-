@@ -45,6 +45,20 @@ def _workflow_path(workflow: str) -> Path:
     return ROOT / workflow
 
 
+def _next_daily_run(hhmm: str, now: Optional[datetime] = None) -> datetime:
+    """算下一个每日固定时刻（HH:MM）；格式非法时退回 60 秒后。"""
+    now = now or datetime.now()
+    hhmm = str(hhmm or "").strip()
+    try:
+        hh, mm = hhmm.split(":")
+        target = now.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        return target
+    except (ValueError, TypeError, IndexError):
+        return now + timedelta(minutes=1)
+
+
 class OpenCore:
     def __init__(self, cfg: Dict[str, Any], make_ctx: Callable[[], Ctx], db_path: Optional[Path] = None):
         self.cfg = cfg
@@ -98,7 +112,8 @@ class OpenCore:
                                ("retries", "INTEGER DEFAULT 0"),
                                ("last_run", "TEXT DEFAULT ''"),
                                ("last_state", "TEXT DEFAULT ''"),
-                               ("alert", "TEXT DEFAULT ''")])
+                               ("alert", "TEXT DEFAULT ''"),
+                               ("daily_time", "TEXT DEFAULT ''")])
             self._conn.commit()
 
     def _ensure_cols(self, table: str, cols: List[tuple]) -> None:
@@ -269,7 +284,34 @@ class OpenCore:
             self._conn.commit()
             return dict(row)
 
+    def _run_builtin(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        """执行内置动作（不走 workflow 文件）。
+
+        workflow 形如 ``builtin:policy_watch:run_daily``。内置动作是本地只读 /
+        入库型任务，不触发高风险审批；失败如实返回，不抛到 worker 线程外。
+        """
+        action = str(job["workflow"])[len("builtin:"):].strip()
+        try:
+            if action == "policy_watch:run_daily":
+                from . import policy_watch
+                res = policy_watch.run_daily()
+                return {"ok": True, "result": res}
+            return {"ok": False, "error": f"未知内置动作：{action}"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    def ensure_policy_schedule(self, daily_time: str = "08:00") -> str:
+        """确保存在一条「平台新政策日报」定时计划；已存在则返回原 id。"""
+        rows = self._q("SELECT id FROM schedules WHERE workflow=?",
+                        ("builtin:policy_watch:run_daily",))
+        if rows:
+            return str(rows[0]["id"])
+        return self.add_schedule("builtin:policy_watch:run_daily",
+                                 name="平台新政策日报", daily_time=daily_time)
+
     def run_job(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        if str(job["workflow"]).startswith("builtin:"):
+            return self._run_builtin(job)
         wf_path = _workflow_path(str(job["workflow"]))
         try:
             wf = Workflow.load(wf_path)
@@ -381,17 +423,24 @@ class OpenCore:
 
     # ------------------------------------------------------------ 定时计划
     def add_schedule(self, workflow: str, every_minutes: int = 60, name: str = "",
-                     params: Optional[Dict[str, Any]] = None, retries: int = 0) -> str:
+                     params: Optional[Dict[str, Any]] = None, retries: int = 0,
+                     daily_time: str = "") -> str:
         sid = uuid.uuid4().hex[:8]
-        every_minutes = max(1, int(every_minutes))
-        nxt = (datetime.now() + timedelta(minutes=every_minutes)).isoformat(timespec="seconds")
+        daily_time = str(daily_time or "").strip()
+        if daily_time:
+            every_minutes = 0
+            nxt = _next_daily_run(daily_time).isoformat(timespec="seconds")
+        else:
+            every_minutes = max(1, int(every_minutes))
+            nxt = (datetime.now() + timedelta(minutes=every_minutes)).isoformat(timespec="seconds")
         self._x(
-            "INSERT INTO schedules(id,workflow,every_minutes,next_run,enabled,created,name,params,retries,last_run,last_state,alert) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO schedules(id,workflow,every_minutes,next_run,enabled,created,name,params,retries,last_run,last_state,alert,daily_time) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (sid, workflow, every_minutes, nxt, 1, _now(), name or Path(workflow).stem,
-             json.dumps(params or {}, ensure_ascii=False), int(retries), "", "", ""),
+             json.dumps(params or {}, ensure_ascii=False), int(retries), "", "", "", daily_time),
         )
-        self.log(f"新增定时计划：{name or Path(workflow).stem}，每 {every_minutes} 分钟", "ok")
+        self.log(f"新增定时计划：{name or Path(workflow).stem}，"
+                 f"{'每日 ' + daily_time if daily_time else f'每 {every_minutes} 分钟'}", "ok")
         return sid
 
     def schedules(self) -> List[Dict[str, Any]]:
@@ -404,11 +453,17 @@ class OpenCore:
     def update_schedule(self, sid: str, every_minutes: Optional[int] = None,
                         enabled: Optional[bool] = None, name: Optional[str] = None,
                         retries: Optional[int] = None,
-                        params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                        params: Optional[Dict[str, Any]] = None,
+                        daily_time: Optional[str] = None) -> Dict[str, Any]:
         s = self.schedule(sid)
         if not s:
             return {"ok": False, "message": "计划不存在"}
         fields: Dict[str, Any] = {}
+        if daily_time is not None:
+            fields["daily_time"] = str(daily_time or "").strip()
+            if fields["daily_time"]:
+                fields["every_minutes"] = 0
+                fields["next_run"] = _next_daily_run(fields["daily_time"]).isoformat(timespec="seconds")
         if every_minutes is not None:
             fields["every_minutes"] = max(1, int(every_minutes))
             fields["next_run"] = (datetime.now() + timedelta(minutes=max(1, int(every_minutes)))).isoformat(timespec="seconds")
@@ -453,7 +508,7 @@ class OpenCore:
                     except Exception:
                         nxt = now
                     if nxt <= now:
-                        every = max(1, int(s.get("every_minutes") or 60))
+                        daily_time = str(s.get("daily_time") or "").strip()
                         try:
                             self.enqueue(s["workflow"], f"定时-{s.get('name') or Path(s['workflow']).stem}",
                                          json.loads(s.get("params") or "{}"),
@@ -461,7 +516,11 @@ class OpenCore:
                             last_state = "queued"
                         except Exception as e:
                             last_state = f"入队失败：{e}"
-                        nxt2 = (now + timedelta(minutes=every)).isoformat(timespec="seconds")
+                        if daily_time:
+                            nxt2 = _next_daily_run(daily_time, now).isoformat(timespec="seconds")
+                        else:
+                            every = max(1, int(s.get("every_minutes") or 60))
+                            nxt2 = (now + timedelta(minutes=every)).isoformat(timespec="seconds")
                         self._x("UPDATE schedules SET next_run=?, last_run=?, last_state=? WHERE id=?",
                                 (nxt2, _now(), last_state, s["id"]))
             except Exception:
@@ -594,6 +653,7 @@ class OpenCore:
         if self._http:
             try:
                 self._http.shutdown()
+                self._http.server_close()
             except Exception:
                 pass
             self._http = None
