@@ -727,7 +727,8 @@ class SelectionPipeline:
         self.filter_fallback = False
         self.run_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
         self.store: Optional[selection_store.SelectionStore] = None
-        self._pending_commits = 0      # 攒批提交计数（每 50 行落一次盘）
+        self._pending_commits = 0      # 攒批提交计数（每 50 行或 2 秒落一次盘）
+        self._last_commit_ts = 0.0     # 上次落盘时间，用来卡住写事务的时长
         self._last_progress_ts = 0.0   # 进度事件节流时间戳
         # 阶段耗时埋点：跑完打一行，下次优化就不用再猜时间花在哪一步。
         self.stage_time = {"page": 0.0, "table": 0.0, "prefetch": 0.0,
@@ -1603,7 +1604,8 @@ class SelectionPipeline:
                 # 界面上就是事件风暴。行事件（row）仍逐条推，不影响表格逐行出现。
                 if self._progress_due():
                     self.emit({"type": "progress", "done": self.processed,
-                               "total": total, "text": f"第 {rank} 名"})
+                               "total": total, "text": f"第 {rank} 名",
+                               "dup": self.dup_skipped})
                 # interval 是「最小间隔」而不是「额外再睡一段」：
                 # 详情本身已经花了几秒时，这里直接进入下一条，不再白等 0.9 秒。
                 gap = interval - (time.perf_counter() - row_start)
@@ -2259,19 +2261,26 @@ class SelectionPipeline:
             return None
         time.sleep(1.0)
         try:
+            # 首屏标记只等一次：等到了再补后面两个（佣金率/主图）的短等待；
+            # 等不到就直接读一次文本判断，别把 14+8+6 秒全耗在一条坏页上
+            # （以前一条白页要 28 秒，重试三次就是 80 多秒，界面看着像卡死）。
+            loaded = False
             try:
-                b.wait_for(text="总GMV", timeout=14)
+                b.wait_for(text="总GMV", timeout=10)
+                loaded = True
             except Exception as e:
                 swallow.note("_fastmoss_detail:1774", e)
-            try:
-                b.wait_for(text="佣金率", timeout=8)
-            except Exception as e:
-                swallow.note("_fastmoss_detail:1778", e)
-            try:
-                b.wait_for(selector="img[src*='tt_product']", timeout=6)
-            except Exception as e:
-                swallow.note("_fastmoss_detail:1782", e)
-            time.sleep(0.6)
+            if loaded:
+                for kw in ("佣金率",):
+                    try:
+                        b.wait_for(text=kw, timeout=6)
+                    except Exception as e:
+                        swallow.note("_fastmoss_detail:1778", e)
+                try:
+                    b.wait_for(selector="img[src*='tt_product']", timeout=4)
+                except Exception as e:
+                    swallow.note("_fastmoss_detail:1782", e)
+                time.sleep(0.6)
             text = b.text(limit=22000).get("text") or ""
             if len(text) < 200 or not any(k in text for k in (
                 "商品详情", "商品信息", "总GMV", "数据总览", "佣金率")):
@@ -2520,13 +2529,19 @@ class SelectionPipeline:
             else:
                 if self.store is None:
                     self.store = selection_store.SelectionStore(self.platform, self.run_id)
+                    self._last_commit_ts = time.time()
                 enriched = self.store.upsert(row, commit=False)
-            # 攒批提交：每 50 行落一次盘，把 100 次 fsync 降成 2 次。
-            # 中途崩溃最多丢这 50 行，run_state 里仍有本次任务记录。
+            # 攒批提交，但绝不把写事务拖到秒级：
+            # 一条详情要 3–4 秒，原来「攒满 50 行再提交」等于整轮都攥着写锁，
+            # 界面那边每一帧进度落库都会撞 database is locked。
+            # 现在满 50 行或超过 2 秒就先落一次，把锁窗压到毫秒级。
             self._pending_commits += 1
-            if self.store is not None and self._pending_commits >= 50:
+            if self.store is not None and (
+                    self._pending_commits >= 50
+                    or time.time() - getattr(self, "_last_commit_ts", 0.0) >= 2.0):
                 self.store.commit()
                 self._pending_commits = 0
+                self._last_commit_ts = time.time()
             # 合并旧值后必须重新算 AI：否则导出的销量是旧+新合并值，AI 分却按合并前算。
             enriched = normalize_row(enriched, self.platform)
             enriched = validate_row(enriched)

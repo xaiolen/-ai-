@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import hashlib
 import hmac
@@ -236,8 +237,15 @@ def _cmd_sig(token: str, cid: int, cmd: str, args: Dict[str, Any]) -> str:
 
 
 def _read_json(path: Path) -> Optional[Dict[str, Any]]:
+    """读一个 JSON 文件；还没生成 / 正被写 / 半截 JSON 一律返回 None。
+
+    这类"文件暂时读不到"是命令协议的常态（调用方每 120ms 轮询一次），
+    不当异常记账：一条商品几十次轮询，记账只会把真故障淹掉。
+    """
     try:
         return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, PermissionError, json.JSONDecodeError):
+        return None
     except Exception as e:
         swallow.note("browser:_read_json:235", e)
         return None
@@ -370,10 +378,21 @@ class BrowserService:
         for p in (CMD_PATH, RESP_PATH, INFO_PATH, LOCK_PATH, CANCEL_PATH,
                   CMD_PATH.with_suffix(".json.tmp"), RESP_PATH.with_suffix(".json.tmp"),
                   INFO_PATH.with_suffix(".json.tmp")):
-            try:
-                p.unlink()
-            except Exception as e:
-                swallow.note("browser:start:360", e)
+            # 旧宿主刚被 taskkill，句柄可能还没释放：WinError 32/5 等一下再删，
+            # 这是启动时的常态，不该记进异常账本（以前每次重启都刷一条 PermissionError）。
+            for attempt in range(3):
+                try:
+                    p.unlink()
+                    break
+                except FileNotFoundError:
+                    break
+                except PermissionError:
+                    if attempt >= 2:
+                        break
+                    time.sleep(0.15 * (attempt + 1))
+                except Exception as e:
+                    swallow.note("browser:start:360", e)
+                    break
         py = ROOT / "py" / "pythonw.exe"
         if not py.exists():
             py = ROOT / "py" / "python.exe"
@@ -480,10 +499,10 @@ class BrowserService:
             return {"ok": False, "error": "浏览器命令 token 不可用"}
         self._last_id = max(self._last_id + 1, int(time.time() * 1000) % 2147483647)
         cid = self._last_id
-        try:
+        # 没有取消文件是常态（每次调用都先清一次），不能当异常记：
+        # 一轮 500 条会写几百条假异常，把真正的故障淹掉。
+        with contextlib.suppress(FileNotFoundError, PermissionError):
             CANCEL_PATH.unlink()
-        except Exception as e:
-            swallow.note("browser:_call_locked:469", e)
         _write_json(CMD_PATH, {"id": cid, "cmd": cmd, "args": args or {},
                                "ts": time.time(), "sig": _cmd_sig(token, cid, cmd, args or {})})
         deadline = time.time() + timeout
@@ -492,11 +511,11 @@ class BrowserService:
             if data and int(data.get("id", -2)) == cid:
                 return data
             if data is None:
-                # 响应是损坏/半截 JSON：清掉残留，避免每个轮次反复读同一个坏文件。
-                try:
+                # 没响应文件是常态（宿主还没写），不算异常：_read_json 无文件/权限/
+                # 半截 JSON 都返回 None，这里清掉残留即可，不再进异常账本
+                # （以前每条商品都要刷几十条假异常，把真正的错误埋掉）。
+                with contextlib.suppress(FileNotFoundError, PermissionError):
                     RESP_PATH.unlink()
-                except Exception as e:
-                    swallow.note("browser:_call_locked:482", e)
             if not self.running():
                 return {"ok": False, "error": "内置浏览器进程已退出"}
             time.sleep(0.12)

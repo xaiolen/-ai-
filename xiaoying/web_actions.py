@@ -248,6 +248,12 @@ def _ensure_engine(ui: Any, kind: str, then: Optional[str] = None,
         except Exception as exc:
             app_log.error("web-engine", exc, kind)
             toast(ui, f"后台引擎启动失败：{exc}", "error")
+            # 网页层是唯一界面：失败必须写到页面的日志面板，否则用户只看到「没动静」。
+            try:
+                _forward(ui, {"type": "log", "level": "warn",
+                              "text": f"启动失败：{exc}"})
+            except Exception as exc2:
+                app_log.error("web-engine-echo", exc2)
             return
         _attach_bridge(ui)
         if not then:
@@ -300,20 +306,29 @@ def _forward(ui: Any, ev: Dict[str, Any]) -> None:
     if host is None:
         return
     kind = ev.get("type")
+    # 业务页在 shell 的 iframe 里，顶层文档收不到这些函数：
+    # 统一经 shell 的 xyPageCall 转一层，转到当前显示的那一页。
     if kind == "log":
-        body = ("window.__xyLog&&window.__xyLog(%s,%s)"
-                % (json.dumps(str(ev.get("text") or ""), ensure_ascii=False),
-                   json.dumps(str(ev.get("level") or "info"))))
+        args = [str(ev.get("text") or ""), str(ev.get("level") or "info")]
+        body = ("window.xyPageCall&&window.xyPageCall('__xyLog',%s)"
+                % json.dumps(args, ensure_ascii=False))
     elif kind == "progress":
-        body = ("window.__xyProgress&&window.__xyProgress(%d,%d,%s)"
-                % (int(ev.get("done") or 0), int(ev.get("total") or 0),
-                   json.dumps(str(ev.get("text") or ""), ensure_ascii=False)))
+        args = [int(ev.get("done") or 0), int(ev.get("total") or 0),
+                str(ev.get("text") or ""), int(ev.get("dup") or 0)]
+        body = ("window.xyPageCall&&window.xyPageCall('__xyProgress',%s)"
+                % json.dumps(args, ensure_ascii=False))
     elif kind == "row":
-        body = ("window.__xyRow&&window.__xyRow(%s)"
-                % json.dumps(_pick_row(ev.get("row") or {}), ensure_ascii=False))
+        args = [_pick_row(ev.get("row") or {})]
+        body = ("window.xyPageCall&&window.xyPageCall('__xyRow',%s)"
+                % json.dumps(args, ensure_ascii=False))
+    elif kind == "pause":
+        args = [str(ev.get("text") or "暂停")]
+        body = ("window.xyPageCall&&window.xyPageCall('__xyPause',%s)"
+                % json.dumps(args, ensure_ascii=False))
     elif kind in ("done", "error", "quota_fallback"):
-        body = ("window.__xyState&&window.__xyState(%s,%s)"
-                % (json.dumps(kind), json.dumps(str(ev.get("text") or ""), ensure_ascii=False)))
+        args = [kind, str(ev.get("text") or "")]
+        body = ("window.xyPageCall&&window.xyPageCall('__xyState',%s)"
+                % json.dumps(args, ensure_ascii=False))
     else:
         return
     host.js(body)
@@ -332,6 +347,33 @@ def _apply_filters(ui: Any, payload: Dict[str, Any]) -> None:
             var.set(val)
         except Exception as e:
             swallow.note("web_actions:_apply_filters:324", e)
+    # 名次区间 / 按页跑：网页填的数以前没人读，改了等于没改，这里补上口径。
+    nums = (("start_rank", "start_var", 1, 500), ("end_rank", "end_var", 1, 500),
+            ("start_page", "page_start_var", 1, 50), ("end_page", "page_end_var", 1, 50))
+    for key, attr, low, high in nums:
+        raw = str(payload.get(key) or "").strip()
+        var = getattr(ui, attr, None)
+        if not raw or var is None:
+            continue
+        try:
+            num = max(low, min(high, int(float(raw))))
+        except (TypeError, ValueError):
+            # 网页填了非数字：当作没填，继续用原生原值，不算故障
+            num = None
+        except Exception as e:
+            swallow.note("web_actions:_apply_filters:num", e)
+            num = None
+        if num is not None:
+            var.set(str(num))
+    flag = str(payload.get("page_mode") or "").strip().lower()
+    pv = getattr(ui, "page_mode_var", None)
+    if flag and pv is not None:
+        want = flag in ("1", "true", "on", "yes")
+        try:
+            if bool(pv.get()) != want:
+                pv.set(want)
+        except Exception as e:
+            swallow.note("web_actions:_apply_filters:page_mode", e)
 
 
 def _pick_start(ui: Any, payload: Dict[str, Any]) -> None:
@@ -381,17 +423,39 @@ def _pick_history(ui: Any) -> None:
 
 
 def _pick_pause(ui: Any) -> None:
+    """暂停/继续。网页是唯一界面：状态必须回到按钮和日志面板上，
+    否则用户点完只看到"什么都没发生"（原生按钮文案早就看不见了）。"""
     if not _worker_alive(ui):
         toast(ui, "当前没有在跑的任务。", "warn")
         return
-    _after(ui, 0, lambda: ui._toggle_pause())
+
+    def go() -> None:
+        ui._toggle_pause()
+        paused = False
+        try:
+            paused = bool(getattr(ui, "pause_event", None) and ui.pause_event.is_set())
+        except Exception as exc:
+            app_log.error("web-pause", exc)
+        _forward(ui, {"type": "pause", "text": "继续" if paused else "暂停"})
+        _forward(ui, {"type": "log", "level": "warn" if paused else "info",
+                      "text": ("已暂停：当前这条跑完后停，不会跳条。" if paused
+                               else "继续流水线。")})
+
+    _after(ui, 0, go)
 
 
 def _pick_stop(ui: Any) -> None:
     if not _worker_alive(ui):
         toast(ui, "当前没有在跑的任务。", "warn")
         return
-    _after(ui, 0, lambda: ui._stop_pipeline())
+
+    def go() -> None:
+        _forward(ui, {"type": "log", "level": "warn",
+                      "text": "正在停止：当前这条收尾后结束，浏览器标签一起关。"})
+        _forward(ui, {"type": "pause", "text": "暂停"})
+        ui._stop_pipeline()
+
+    _after(ui, 0, go)
 
 
 def _open_login(ui: Any) -> None:
@@ -497,7 +561,6 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     # 登录
     "login": lambda ui, p: _open_login(ui),
     # 店铺真实数据
-    "shop_refresh": lambda ui, p: hydrate(ui, "home"),
 }
 
 

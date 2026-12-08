@@ -97,6 +97,8 @@ h1 s{text-decoration:none;font-size:12px;font-weight:400;color:var(--ink3);lette
 .inp:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,139,61,.14)}
 .inp.num{width:70px;text-align:center;font-variant-numeric:tabular-nums}
 .chk{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink2);cursor:pointer}
+.chk.on{color:var(--ink1)}
+.chk.on i{background:linear-gradient(160deg,#8ea0ac,#cfe0ea);border-color:#8ea0ac}
 .chk i{width:14px;height:14px;border-radius:4px;border:1px solid var(--line3);background:var(--paper);box-shadow:var(--sh2);display:inline-block}
 .hint{font-size:11.5px;color:var(--ink3);letter-spacing:.2px}
 /* 进度 */
@@ -223,8 +225,8 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
             <div class="sp"><span class="seg"><button>额度优先</button><button class="on">仅网页</button></span></div></div>
           <div class="body">
             <div class="grid2">
-              <div class="fld"><label>抓取区间</label><input class="inp num" value="1"><span class="hint">→</span><input class="inp num" value="20"><span class="hint">名 · 每页</span><input class="inp num" value="20"><span class="hint">条 · 上限 500</span></div>
-              <div class="fld"><label>跳页</label><span class="chk"><i></i>按页跳</span><input class="inp num" value="1"><span class="hint">→</span><input class="inp num" value="1"><span class="hint">页 · 预估 20 名约 76 秒</span></div>
+              <div class="fld"><label>抓取区间</label><input class="inp num" id="run-start-rank" value="1"><span class="hint">→</span><input class="inp num" id="run-end-rank" value="20"><span class="hint">名 · 每页</span><input class="inp num" value="20" readonly title="FastMoss 榜单固定每页 20 名"><span class="hint">条 · 上限 500</span></div>
+              <div class="fld"><label>跳页</label><span class="chk" id="run-page-mode" data-act="run_page_mode"><i></i>按页跳</span><input class="inp num" id="run-start-page" value="1"><span class="hint">→</span><input class="inp num" id="run-end-page" value="1"><span class="hint">页 · 预估 20 名约 76 秒</span></div>
             </div>
             <div class="hr" style="margin:12px 0"></div>
             <div style="display:flex;align-items:center;gap:14px">
@@ -386,12 +388,24 @@ function pickFilters(){
     var on = r.querySelector('.chip.on');
     if(on) out[k] = on.textContent.trim();
   });
+  /* 运行控制：名次区间 / 按页跑，原生那边用同一套变量，改了就立刻生效 */
+  var pm = document.getElementById('run-page-mode');
+  var byPage = !!(pm && pm.classList.contains('on'));
+  out.page_mode = byPage ? '1' : '0';
+  var sr = document.getElementById('run-start-rank'), er = document.getElementById('run-end-rank');
+  if(sr && sr.value.trim()) out.start_rank = sr.value.trim();
+  if(er && er.value.trim()) out.end_rank = er.value.trim();
+  var sp = document.getElementById('run-start-page'), ep = document.getElementById('run-end-page');
+  if(sp && sp.value.trim()) out.start_page = sp.value.trim();
+  if(ep && ep.value.trim()) out.end_page = ep.value.trim();
   return out;
 }
 document.addEventListener('click', function(e){
   var b = e.target.closest('[data-act]'); if(!b) return;
   if(!window.__xyPost) return;
   var act = b.getAttribute('data-act');
+  /* 纯前端的开关，不上报原生 */
+  if(act === 'run_page_mode'){ b.classList.toggle('on'); return; }
   var idx = b.getAttribute('data-i');
   var payload = {};
   if(idx !== null && idx !== '') payload.idx = Number(idx);
@@ -443,12 +457,14 @@ function startRunClock(){
   RUN.timer = setInterval(pickElapsed, 1000);
   pickElapsed();
 }
-window.__xyProgress = function(done, total, text){
+window.__xyProgress = function(done, total, text, dup){
   if(!RUN.t0) startRunClock();
   var bar = document.getElementById('run-bar');
   if(bar) bar.style.width = (total ? Math.min(100, done/total*100) : 0).toFixed(1) + '%';
   var d = document.getElementById('run-done'); if(d) d.textContent = done;
   var t = document.getElementById('run-total'); if(t) t.textContent = total;
+  var k = document.getElementById('run-dup');
+  if(k && typeof dup === 'number') { RUN.dup = dup; k.textContent = dup; }
   if(text) window.__xyLog(text, 'info');
 };
 window.__xyLog = function(text, level){
@@ -461,6 +477,10 @@ window.__xyLog = function(text, level){
     window.__xyLogPending = true;
     setTimeout(function(){ window.__xyLogPending = false; renderLogs(); }, 260);
   }
+};
+window.__xyPause = function(label){
+  var b = document.querySelector('[data-act="pick_pause"]');
+  if(b) b.textContent = label || '暂停';
 };
 window.__xyRow = function(p){
   if(!p) return;
@@ -483,6 +503,7 @@ window.__xyState = function(kind, text){
   if(kind === 'done' || kind === 'error'){
     if(RUN.timer){ clearInterval(RUN.timer); RUN.timer = 0; }
     pickElapsed();
+    if(window.__xyPause) window.__xyPause('暂停');
   }
   if(text) window.__xyLog(text, kind === 'error' ? 'error' : 'ok');
   if(kind === 'done') window.__xyToast && window.__xyToast('本轮采集完成，共入池 ' + RUN.rows.length + ' 条', 'ok');

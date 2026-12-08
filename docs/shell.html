@@ -124,6 +124,16 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#04080b;}
     return (box.classList.contains('on') && f) ? (f.getAttribute('data-k') || '') : '';
   };
 
+  /* 宿主往当前页推事件（日志 / 进度 / 结果行 / 状态）：postMessage 只到顶层文档，
+     业务函数在 iframe 里，必须由这层转一次，否则推送全部落空。 */
+  window.xyPageCall = function(name, args){
+    var f = active(), w = f ? f.contentWindow : null;
+    if(!w) return false;
+    var fn = w[name];
+    if(typeof fn !== 'function') return false;
+    try{ fn.apply(w, args || []); return true; }catch(e){ return false; }
+  };
+
   window.xyOpenView = function(k){
     if(!VIEW[k]) return false;
     var f = frameOf(k);

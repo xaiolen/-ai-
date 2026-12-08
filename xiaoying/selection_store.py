@@ -577,17 +577,42 @@ def record_run_start(run_id: str, platform: str, params: Dict[str, Any],
 
 
 def record_run_progress(run_id: str, done: int, total: int) -> None:
-    """每采到一条刷新一次进度；断点续跑也读这里。"""
+    """每采到一条刷新一次进度；断点续跑也读这里。
+
+    这一路只是"显示用的进度"，绝不能拖住界面：连接超时压到 1.5s、最多重试 3 次，
+    仍写不进去（采集线程正好在写同一张表）就放弃这一次，下一条进度再补。
+    以前这里等满 8s 才抛 database is locked，等于把主线程按在库里。
+    """
+    if not str(run_id or "").strip():
+        return
     init_db()
-    conn = _connect()
-    try:
-        conn.execute(
-            "UPDATE runs SET done=?, total=?, status='running' WHERE run_id=?",
-            (int(done or 0), int(total or 0), str(run_id)),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    last = None
+    for attempt in range(3):
+        conn = None
+        try:
+            conn = sqlite3.connect(str(DB_PATH), timeout=1.5)
+            conn.execute("PRAGMA busy_timeout=1500")
+            conn.execute(
+                "UPDATE runs SET done=?, total=?, status='running' WHERE run_id=?",
+                (int(done or 0), int(total or 0), str(run_id)),
+            )
+            conn.commit()
+            return
+        except sqlite3.OperationalError as exc:
+            last = exc
+            if "locked" not in str(exc).lower():
+                break
+            time.sleep(0.08 * (attempt + 1))
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error as exc:
+                    last = last or exc
+    if last is not None:
+        # 进度只是显示用的，丢一帧不影响结果（终态由 record_run_finish 兜底）；
+        # 这里只记一行应用日志，不进"异常账本"，免得收尾摘要误报「数据可能不全」。
+        app_log.info("selection-progress", "进度落库跳过一次：%s" % str(last)[:80])
 
 
 def record_run_finish(run_id: str, status: str, done: int, total: int,

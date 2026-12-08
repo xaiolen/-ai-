@@ -3008,13 +3008,6 @@ class Workbench(tk.Toplevel):
         except Exception:
             pass
 
-    def _raise_selection(self) -> None:
-        """旧原生选品页已下线：这里只把黑色底幕抬到原生页之上，绝不翻出旧界面。"""
-        try:
-            self._veil.lift()
-        except Exception:
-            pass
-
     def _busy_show(self, text: str = "正在准备工作台…") -> None:
         """首次构建工作台要花几秒（四个页面一起搭好），这段时间盖一块提示板，
         而不是让用户看旧页面发呆、也不是露出窗口底色。"""
@@ -3084,8 +3077,6 @@ class Workbench(tk.Toplevel):
             self.after(30, lambda: self._first_build(first_build_platform))
             return
         self._switch_selection_tab(kind)
-        if show:
-            self._raise_selection()
 
     def _open_web_page(self, key: str) -> None:
         """在 shell 文档内展示对应业务页；宿主不可用时静默。"""
@@ -4899,6 +4890,7 @@ class Workbench(tk.Toplevel):
         self.status_var.set(f"等待{name}登录")
         self.log(f"检测到{name}还没登录：自动打开登录页，把登录面板摆到前台。", "warn")
         self.log("请在弹出的内置浏览器里扫码，或输入手机号收验证码；登录成功后会自动开始，不用再点。")
+        self._web_log(f"等待{name}登录：正在打开登录页，登录后自动开跑（不用再点开始）。", "warn")
 
         def check() -> bool:
             try:
@@ -4909,7 +4901,7 @@ class Workbench(tk.Toplevel):
         def work() -> None:
             res = auto_login.ensure_login(
                 platform, check,
-                log=lambda m: self._ui_post(lambda m=m: self.log(m)),
+                log=lambda m: self._ui_post(lambda m=m: self._log_both(m)),
                 timeout=240.0,
                 on_present=lambda info: self._ui_post(self._focus_login),
                 on_wait=lambda sec: self._ui_post(
@@ -4918,6 +4910,18 @@ class Workbench(tk.Toplevel):
             self._ui_post(lambda: self._after_login(res))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _web_log(self, text: str, level: str = "info") -> None:
+        """把一行日志推到网页层的日志面板（网页是唯一界面，原生日志用户看不到）。"""
+        try:
+            from . import web_actions
+            web_actions._forward(self, {"type": "log", "level": level, "text": str(text or "")})
+        except Exception:
+            pass
+
+    def _log_both(self, text: str, level: str = "info") -> None:
+        self.log(text, level)
+        self._web_log(text, level)
 
     def _focus_login(self) -> None:
         """把内置浏览器和本窗口都提到最前，让登录面板就在眼前。"""
@@ -4946,14 +4950,10 @@ class Workbench(tk.Toplevel):
         self.status_var.set("未登录 · 已暂停")
         if not cfg:
             return
-        if messagebox.askyesno(
-                "还没检测到登录",
-                "登录页已打开，但没等到登录成功。\n\n"
-                "点是 = 先不登录，只用公开榜单行继续跑（详情/主图会缺）；\n"
-                "点否 = 先不跑，登录好后再点“开始选品”。",
-                parent=self):
-            self.log("按选择跳过登录，直接采公开数据。", "warn")
-            self._launch_pipeline(cfg)
+        # 网页界面上弹不出原生对话框（主窗是隐藏的），等登录超时就按"先采公开榜单"继续，
+        # 只在页面日志里说清楚少了什么，用户想补登录随时点开始即可。
+        self._log_both("没等到登录：先用公开榜单行继续跑，详情/主图可能缺；登录好后再点开始可补全。", "warn")
+        self._launch_pipeline(cfg)
 
     # ------------------------------------------------------------ 蜂群鼠标
     def _ui_post(self, fn) -> None:
@@ -5697,13 +5697,12 @@ class Workbench(tk.Toplevel):
         }
 
     def _start_pipeline(self) -> None:
+        # 网页是唯一界面：这里的提示一律写到页面日志，不再弹 messagebox 卡住主线程。
         if self.worker and self.worker.is_alive():
-            messagebox.showinfo("正在跑", "流水线还在运行，先等它跑完或点停止。", parent=self)
+            self._log_both("流水线还在跑：先等它跑完或点停止，不用重复点开始。", "warn")
             return
         if self._login_flowing:
-            messagebox.showinfo("正在等登录",
-                                "登录面板已经打开了，扫码或输手机号验证码后会自动开始；不登录也可以等它超时后再点开始。",
-                                parent=self)
+            self._log_both("登录面板已打开：登录后会自动开始；也可以在设置里改用已登录的账号。", "warn")
             return
         cfg = self._validate()
         if not cfg:
@@ -5712,7 +5711,43 @@ class Workbench(tk.Toplevel):
 
     def _begin_run(self, cfg: Dict[str, Any]) -> None:
         """登录态先行：没登录就自动把登录面板摆到用户面前，登录成功后自动接着跑。"""
-        if self._is_logged():
+        # 这一步以前全程静默：浏览器卡住时用户只看到「点了开始没反应」。
+        # 记一行探测结果和耗时，出问题能直接在 app 日志里定位。
+        t0 = time.time()
+        state = ""
+        try:
+            state = self._probe_auth()
+        except Exception as exc:
+            app_log.error("selection.auth", exc)
+        logged = "已登录" in state
+        # 「浏览器未开」不是「没登录」：上次点停止会把浏览器一起关掉，
+        # 这时直接拉起浏览器（登录态在 cookie 里）再探一次，能省掉整段登录等待。
+        if not logged and ("未开" in state or "未打开" in state):
+            try:
+                t1 = time.time()
+                r = browser().ensure(timeout=25)
+                if (r or {}).get("ok"):
+                    state = self._probe_auth()
+                    logged = "已登录" in state
+                # 冷启动时浏览器停在空白页/首页，「未打开 FastMoss」不等于没登录。
+                # 先把榜单站首页打开再探一次，cookie 还在就直接开跑，省掉整段登录流程。
+                if not logged and "未登录" not in state:
+                    try:
+                        from .selection_pipeline import FASTMOSS_BASE as _home
+                        browser().open(_home + "/zh", wait=12)
+                    except Exception as exc:
+                        app_log.warn("selection.auth-home", exc, "打开 FastMoss 首页失败")
+                    state = self._probe_auth()
+                    logged = "已登录" in state
+                app_log.info("selection.auth", "拉起浏览器后复探：%s（%.1fs）→ %s"
+                             % (state or "-", time.time() - t1,
+                                "直接开跑" if logged else "先走登录"))
+            except Exception as exc:
+                app_log.error("selection.auth-boot", exc)
+        app_log.info("selection.auth", "登录态探测：%s（%.1fs）→ %s"
+                     % (state or "探测失败", time.time() - t0,
+                        "直接开跑" if logged else "先走登录"))
+        if logged:
             self._launch_pipeline(cfg)
             return
         self._auto_login_then_run(cfg)
@@ -5847,6 +5882,33 @@ class Workbench(tk.Toplevel):
             except Exception:
                 pass
 
+    def _persist_progress(self, done: int, total: int) -> None:
+        """进度落库丢到后台线程：库里正被采集线程写时，主线程绝不陪着等锁。
+
+        单飞：同一时刻只有一个写线程，写入期间来的新进度只更新"待写值"，
+        写线程回头取最新那一份再写一次，不排队、不堆积。
+        """
+        self._prog_pending = (int(done), int(total))
+        if getattr(self, "_prog_flight", False):
+            return
+        self._prog_flight = True
+
+        def run() -> None:
+            try:
+                while True:
+                    d, t = getattr(self, "_prog_pending", (0, 0))
+                    try:
+                        selection_store.record_run_progress(self._active_run_id, d, t)
+                    except Exception as exc:
+                        app_log.warn("进度落库", exc)
+                        return
+                    if getattr(self, "_prog_pending", (0, 0)) == (d, t):
+                        return
+            finally:
+                self._prog_flight = False
+
+        threading.Thread(target=run, name="run-progress", daemon=True).start()
+
     def _handle(self, ev: Dict[str, Any]) -> None:
         kind = ev.get("type")
         if kind == "log":
@@ -5876,10 +5938,7 @@ class Workbench(tk.Toplevel):
                         or done - self._last_persisted_done >= 25):
                     self._last_progress_ts = now_p
                     self._last_persisted_done = done
-                    try:
-                        selection_store.record_run_progress(self._active_run_id, done, total)
-                    except Exception as exc:
-                        app_log.warn("进度落库", exc)
+                    self._persist_progress(done, total)
             self._save_resume(self._last_rank, done, total)
             # 每采到一条，光标就往进度条、表格、日志各飞一次（有节流，别一直抖）
             now_t = time.time()
@@ -5932,6 +5991,13 @@ class Workbench(tk.Toplevel):
         self._search_idx = {}
         self._refresh_tree()
         self._refresh_unified_status()
+        # 收尾把完整结果整体回灌一次：逐条推送在切页/重绘时会漏几行，
+        # 结束时以库为准对齐一次，页面上不会出现"跑了 10 条只看到 7 条"。
+        try:
+            from . import web_shell
+            web_shell.refresh_hydrate(self)
+        except Exception as exc:
+            app_log.warn("结果回灌", exc)
         if self.rows:
             self._auto_export()
             self.status_var.set(
