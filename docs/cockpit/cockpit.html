@@ -158,7 +158,7 @@ html,body{width:100%;height:100%;background:#03070a;overflow:hidden;font-family:
 @keyframes bl{50%{opacity:.25}}
 /* pages */
 #pages{flex:1;position:relative;min-height:0}
-.page{position:absolute;inset:0;display:grid;grid-template-columns:repeat(12,1fr);gap:12px;opacity:0;pointer-events:none;transition:opacity .3s}
+.page{position:absolute;inset:0;display:grid;grid-template-columns:repeat(12,1fr);gap:12px;opacity:0;pointer-events:none}
 .page.on{opacity:1;pointer-events:auto}
 .kpirow{display:grid;gap:12px}
 .kpi{display:flex;flex-direction:column;justify-content:space-between;padding:11px 13px 7px}
@@ -728,34 +728,26 @@ function ec(id){
 }
 function reg(id, fn){ BUILDERS.push({id:id, fn:fn}); }
 var _buildGen = 0;
+/* 一次性把 4 个页面的图表全部建好（首屏分批，每帧 2 张），切页只切显示、不再重建。
+   以前是「离页销毁、回页重建」，切过去要等图重画，镜头里就是先空一片再长出来；
+   17 张 2D canvas 常驻的内存开销可以忽略，流畅优先。 */
 function buildAll(){
   var p = P(), d = D(p);
-  var list = [];
-  BUILDERS.forEach(function(b){
-    var el = document.getElementById(b.id);
-    if(!el) return;
-    // 离页隐藏容器不 init/setOption，避免多页 canvas 常驻占内存与 GPU；
-    // 切回该页时 setPage 的 60ms 延迟构建会按需补上。
-    var sec = el.closest ? el.closest('.page') : null;
-    if(sec && !sec.classList.contains('on')) return;
-    list.push(b);
-  });
-  // 分批渲染：一帧最多建 2 张图。17 张表同帧布局会在首屏留下 130ms 长任务（掉到 58 帧的根因），
-  // 拆开后每帧只做一两张，视觉上仍是依次浮现，主线程不再卡顿。
+  var list = BUILDERS.filter(function(b){ return !!document.getElementById(b.id); });
   var gen = ++_buildGen, i = 0;
   (function step(){
-    if(gen !== _buildGen) return;          // 期间又切页：放弃旧批次，避免重复渲染
+    if(gen !== _buildGen) return;          // 数据已变，新批次接管
     var n = 0;
     while(i < list.length && n < 2){
       var b = list[i++]; n++;
       var c = ec(b.id);
-      if(c){
-        var opt = b.fn(p, d);
-        // 首屏十几张图同时跑 1 秒入场动画，会把主线程占满、一进页面就滚必然掉帧；
-        // 首次构建直接出图（卡片本身仍有依次浮现的入场），之后的数据刷新照旧带过渡动画。
-        if(_firstBuild && opt) opt.animation = false;
-        c.setOption(opt, true);
-      }
+      if(!c) continue;
+      var opt = b.fn(p, d);
+      // 首屏十几张表同时跑 1 秒入场动画，会把主线程占满、一进页面就滚必然掉帧；
+      // 隐藏页的图表也看不见，动画一并关掉，只让当前页有过渡。
+      var sec = c.getDom() && c.getDom().closest ? c.getDom().closest('.page') : null;
+      if(opt && (_firstBuild || (sec && !sec.classList.contains('on')))) opt.animation = false;
+      c.setOption(opt, true);
     }
     if(i < list.length) requestAnimationFrame(step);
     else _firstBuild = false;
@@ -1430,21 +1422,17 @@ function _chartsIn(pageKey){
 }
 var __pageBuildT = null;
 function setPage(key){
+  var cur = document.querySelector('.page.on');
+  if(cur && cur.id === 'p-'+key) return;     // 已经在这一页，别白折腾
   document.querySelectorAll('.page').forEach(function(el){ el.classList.toggle('on', el.id === 'p-'+key); });
   document.querySelectorAll('#nav button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pg')===key); });
-  // 离页图表销毁回收，避免多页 canvas 常驻占内存；回页时由 buildAll 按需重建。
-  Object.keys(CHARTS).forEach(function(k){
-    var c = CHARTS[k]; if(!c) return;
-    var el = c.getDom(); if(!el) return;
-    var sec = el.closest ? el.closest('.page') : null;
-    if(sec && sec.id !== 'p-'+key){ try{ c.dispose(); }catch(e){} CHARTS[k] = null; }
-  });
-  // 重复切页先清旧构建定时器，避免多个 60ms 回调堆积重复 buildAll/resize。
-  if(__pageBuildT){ clearTimeout(__pageBuildT); __pageBuildT = null; }
-  __pageBuildT = setTimeout(function(){
-    __pageBuildT = null;
-    buildAll(); _chartsIn(key).forEach(function(c){ try{c.resize();}catch(e){} });
-  }, 60);
+  // 图表全部常驻，切页只切显示；这里只做一次尺寸校正（切页那一帧就完成，不会有空白期）。
+  var list = _chartsIn(key);
+  if(!list.length){
+    // 首屏还没建到这一页的图：立刻补建，保证切过去就是画好的。
+    buildAll();
+  }
+  list.forEach(function(c){ try{ c.resize(); }catch(e){} });
   if(window.CVFunnel) window.CVFunnel.sync();
 }
 document.getElementById('nav').addEventListener('click', function(e){
@@ -1839,7 +1827,7 @@ var __live = false;
 </script>
 
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.57" defer></script>
+<script src="../js/xy-keys.js?v=3.24.58" defer></script>
 </body>
 </html>
 
