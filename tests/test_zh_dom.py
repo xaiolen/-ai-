@@ -220,6 +220,26 @@ class GuardTest(unittest.TestCase):
         self.assertIn("blocked-danger", js)
         self.assertIn("ant-tabs-tab-active", js)
 
+    def test_iife_constants_are_invoked(self):
+        """踩过的坑：脚本写成 `(() => {...})` 忘了最后那对括号，
+        页面里只是「定义了一个函数」从不执行，eval 回来永远是 {},
+        于是弹层探测、Esc 关闭、关引导层全都在假跑而没人发现。"""
+        for name in ("JS_SNAPSHOT", "JS_ROWS", "JS_ESCAPE", "JS_MODAL", "JS_DISMISS"):
+            js = getattr(zh_dom, name).strip()
+            self.assertTrue(js.startswith("("), "%s 不是 IIFE" % name)
+            self.assertTrue(js.endswith(")()"), "%s 少了调用括号，页面里根本没执行" % name)
+        for name in ("JS_CLICK", "JS_WAIT", "JS_PAGER", "JS_FOCUS_ENTER"):
+            js = getattr(zh_dom, name).strip()
+            self.assertTrue(js.startswith("(("), "%s 应该带参数" % name)
+            self.assertTrue(js.endswith("})"), "%s 结尾不对" % name)
+
+    def test_modal_check_ignores_hidden_wrap(self):
+        """页头有个常驻隐藏搜索弹层，只看元素存在会把它当打开。"""
+        js = zh_dom.JS_MODAL
+        self.assertIn("getBoundingClientRect", js)
+        self.assertIn("display", js)
+        self.assertIn("width < 40", js)
+
     def test_repeat_click_is_skipped(self):
         class Fake:
             def __init__(self):

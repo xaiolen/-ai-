@@ -148,7 +148,10 @@ def _lib_delete(ui: Any, payload: Dict[str, Any]) -> None:
 
             def done() -> None:
                 tip = f"已删除 {n} 个商品，30 秒内可以点「撤销」放回来。"
-                toast(ui, tip, "ok")
+                if n < len(items):
+                    tip = ("已删除 %d 个，另有 %d 个在库里没找到（可能在另一台机器删过或重采后换了标识）。"
+                           % (n, len(items) - n))
+                toast(ui, tip, "ok" if n else "warn")
                 if bak:
                     app_log.info("web-lib-delete", "删前备份：%s" % bak)
                 # 删库后重建内存商品库并回灌当前静态稿（内部后台取数→主线程灌表）
@@ -156,6 +159,7 @@ def _lib_delete(ui: Any, payload: Dict[str, Any]) -> None:
                     ui._refresh_products()
                 except Exception as e:
                     swallow.note("web_actions:done:137", e)
+                _repush_library(ui)
         except Exception as exc:
             app_log.error("web-lib-delete", exc)
 
@@ -384,6 +388,19 @@ def _load_library(ui: Any) -> Dict[str, Dict[str, Any]]:
     except Exception as exc:
         swallow.note("web_actions:_load_library", exc)
     return out
+
+
+def _repush_library(ui: Any) -> None:
+    """删/撤销之后，把库里的最新行重新推给网页商品库。
+
+    以前只调 ``_refresh_products()``，那只刷原生表格；网页层是 iframe，
+    不重新 hydrate 就会一直停在删除前的那一屏，看着像「撤销没生效」。
+    """
+    try:
+        _load_library(ui)
+        hydrate(ui, "products")
+    except Exception as exc:  # noqa: BLE001
+        swallow.note("web_actions:repush", exc)
 
 
 def hydrate(ui: Any, key: str) -> None:
@@ -826,6 +843,7 @@ def _lib_undo(ui: Any, payload: Dict[str, Any]) -> None:
                     ui._refresh_products()
                 except Exception as e:  # noqa: BLE001
                     swallow.note("web_actions:undo:refresh", e)
+                _repush_library(ui)
 
             _after(ui, 0, done)
         except Exception as exc:  # noqa: BLE001
@@ -913,21 +931,20 @@ def _item_bundle(platform: str, key: str) -> Dict[str, Any]:
     reviews = selection_store.load_reviews(platform, key, limit=500)
     summary = selection_pipeline.classify_reviews(reviews) if reviews else {}
     # 采集档案：这条数据是哪次采的、花了多久、缺哪块 —— 详情页直接显示，不用翻日志
-    payload = {}
-    try:
-        payload = json.loads(row.get("payload_json") or "{}") if row.get("payload_json") else {}
-    except ValueError:
-        payload = {}
+    # 注意 get_product() 返回的就是 payload 本身（不是行，不带 payload_json 字段），
+    # 以前这里再 json.loads(row["payload_json"]) 会永远拿到空字典，采集档案整块不显示。
+    payload = dict(row)
     read = payload.get("读取标记") or {}
     gather = {
-        "采集时间": str(row.get("last_seen") or ""),
-        "采集次数": int(row.get("update_count") or 0),
+        "采集时间": str(payload.get("采集时间") or payload.get("最近采集时间") or ""),
+        "采集次数": int(payload.get("采集次数") or 0),
         "表数": read.get("表数"),
-        "投流条数": (payload.get("投流明细") or []).__len__(),
+        "投流条数": len(payload.get("投流明细") or []),
         "评论实得": payload.get("评论实得"),
         "缺块": payload.get("缺块") or [],
         "采集耗时": payload.get("采集耗时") or {},
         "结构变更": payload.get("结构变更") or [],
+        "结构告警": payload.get("结构告警") or {},
     }
     # 数据不全：关键字段成片缺失就直说，别让「—」冒充「真的是 0」
     need = ("标题", "店铺", "类目", "佣金比例", "上架时间")

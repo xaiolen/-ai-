@@ -739,6 +739,8 @@ def fetch_zhenghe_detail(pid: str, title: str = "") -> Dict[str, Any]:
         swallow.note("zhenghe_detail:ads_total", e)
     # 评论受套餐限制（郑和只放出 10-15 条），实际抓到几条就记几条，不写 20 凑数
     extra["评论实得"] = len(reviews or [])
+    # 「采集档案」里的时间必须是这一次的，不能拿上次入库时间冒充
+    extra["采集时间"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
     return {"ok": True, "row": row, "trend": trend, "trend_full": trend_full,
             "reviews": reviews, "ads": ads, "splits": splits, "extra": extra,
@@ -2558,7 +2560,14 @@ class SelectionPipeline:
         detail: Optional[Dict[str, Any]] = None
         if self.platform == "fastmoss":
             href = item.get("href") or ""
-            if href and not self.list_only:
+            if href and self.list_only and not self.detail_warned:
+                # 实测（2026-12-08）：FastMoss 游客态详情页仍然给出标题、店铺、销量、GMV，
+                # 只是主图和部分深度字段拿不到。所以游客态也去读一次详情，能落多少落多少，
+                # 以前一刀切跳过详情，结果入库的是「标题未识别」这种残数据。
+                self.log("FastMoss 游客态：详情页能读到的字段照常入库（标题/店铺/销量），"
+                         "主图和深度字段可能缺；登录后重跑可补全。", "warn")
+                self.detail_warned = True
+            if href:
                 # 详情失败原来是「重试 1 次、固定等 2 秒」，再失败整条商品的详情字段全丢。
                 # 现在按统一退避重试 2 次（1.2s / 2.4s，带抖动），失败才落回榜单行。
                 for attempt in range(3):
@@ -2572,10 +2581,9 @@ class SelectionPipeline:
                 if not detail:
                     self._note_decision("失败", "详情页三次都没打开，只保留榜单行字段",
                                         rank, fallback.get("标题") or "")
-            elif href and self.list_only:
-                if not self.detail_warned:
-                    self.log("未登录模式：只采榜单行，详情/主图跳过；不把未知字段当 0。", "warn")
-                    self.detail_warned = True
+            elif href and not self.detail_warned:
+                self.log("详情链接缺失，只保留榜单行字段。", "warn")
+                self.detail_warned = True
         elif self.platform == "feigua":
             href = item.get("href") or ""
             if href and not self.list_only:

@@ -1718,10 +1718,23 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
     conn = _connect()
     try:
         now = _now()
+        done: List[Tuple[str, str]] = []
         for p, k in todo:
             row = conn.execute(
                 "SELECT payload_json FROM products WHERE platform=? AND product_key=?",
                 (p, k)).fetchone()
+            if not row:
+                # 前端缓存里可能留着旧的 product_key（同一商品重采后 key 会变），
+                # 用「id:<商品ID>|」前缀再找一次，别让用户点了删除却什么也没发生。
+                pid = str(k).split("|")[0]
+                if pid:
+                    row = conn.execute(
+                        "SELECT payload_json FROM products WHERE platform=? AND product_key LIKE ?",
+                        (p, pid + "|%")).fetchone()
+                    if row:
+                        k = str(conn.execute(
+                            "SELECT product_key FROM products WHERE platform=? AND product_key LIKE ?",
+                            (p, pid + "|%")).fetchone()[0])
             if not row:
                 continue
             conn.execute(
@@ -1729,10 +1742,16 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
                 " VALUES(?,?,?,?) ON CONFLICT(platform, product_key) DO UPDATE SET"
                 " payload_json=excluded.payload_json, deleted_at=excluded.deleted_at",
                 (p, k, row[0], now))
-        conn.executemany(
-            "DELETE FROM products WHERE platform=? AND product_key=?", todo)
+            done.append((p, k))
+        n = 0
+        for p, k in done:
+            cur = conn.execute(
+                "DELETE FROM products WHERE platform=? AND product_key=?", (p, k))
+            n += max(0, int(cur.rowcount or 0))
         conn.commit()
-        return len(todo)
+        # 返回真的删掉几条：executemany 的 rowcount 会把「参数条数」当结果（实测删 0 行也报 1），
+        # 所以改成逐条 DELETE 累加，数字必须和库里的变化对得上。
+        return n
     finally:
         conn.close()
 

@@ -154,7 +154,7 @@ JS_DISMISS = r"""
     if (hit) { hit.click(); return {ok: true, word: w}; }
   }
   return {ok: false, why: 'no-overlay'};
-})
+})()
 """
 
 # 「查看表格」会开一个弹层，弹层不关掉会挡住评论分页器。Escape 是最通用的关法。
@@ -163,10 +163,38 @@ JS_ESCAPE = r"""
   const ev = {key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true};
   document.dispatchEvent(new KeyboardEvent('keydown', ev));
   document.dispatchEvent(new KeyboardEvent('keyup', ev));
-  const mask = document.querySelector('.ant-modal-wrap');
-  const open = mask && getComputedStyle(mask).display !== 'none';
-  return {ok: true, modalOpen: !!open};
-})
+  const mask = document.querySelector('.ant-modal-wrap, .ant-drawer-open, .ant-image-preview-wrap');
+  // 没有弹层时不能直接算样式，否则 getComputedStyle(null) 会把整个 eval 打回空对象
+  let open = false;
+  if (mask) {
+    const st = getComputedStyle(mask);
+    const r = mask.getBoundingClientRect();
+    open = st.display !== 'none' && st.visibility !== 'hidden'
+           && r.width > 40 && r.height > 40;
+  }
+  return {ok: true, modalOpen: open};
+})()
+"""
+
+# 看当前有没有弹层、弹层里有几张表
+# 注意：站点页头常驻一个隐藏的搜索弹层（ant-modal-wrap），只看「元素存在」会误判成打开，
+# 所以必须量真实尺寸 + 算样式，宽高为 0 的算没开。
+JS_MODAL = r"""
+(() => {
+  const wraps = [...document.querySelectorAll('.ant-modal-wrap, .ant-drawer-open, .ant-image-preview-wrap')];
+  for (const mask of wraps) {
+    const st = getComputedStyle(mask);
+    const r = mask.getBoundingClientRect();
+    if (st.display === 'none' || st.visibility === 'hidden') continue;
+    if (r.width < 40 || r.height < 40) continue;
+    const inner = mask.querySelector('.ant-modal, .ant-drawer-content, .ant-image-preview-img-wrapper') || mask;
+    const ri = inner.getBoundingClientRect();
+    if (ri.width < 40 || ri.height < 40) continue;
+    return {open: true, tables: mask.querySelectorAll('table').length,
+            cls: String(mask.className || '').slice(0, 40)};
+  }
+  return {open: false, tables: 0};
+})()
 """
 
 JS_CLICK = r"""
@@ -379,7 +407,7 @@ def _audit(b: Any, label: str, out: Dict[str, Any]) -> None:
 
 
 def _click(b: Any, label: str, gap: float = 1.5, expect_rows: bool = False,
-           timeout: float = 6.0) -> Dict[str, Any]:
+           timeout: float = 6.0, expect_modal: bool = False) -> Dict[str, Any]:
     """点一个只读控件。
 
     四道关：1.5 秒内重复点直接跳过；同一控件整轮最多 6 次；
@@ -432,6 +460,22 @@ def _click(b: Any, label: str, gap: float = 1.5, expect_rows: bool = False,
             else:
                 out["why"] = "no-effect"
                 out["ok"] = False
+
+    if out.get("ok") and expect_modal:
+        # 「查看表格」这类按钮的效果是「弹层打开」，行数根本不会变，
+        # 用行数当标准会把成功判成失败，所以单独等弹层出现。
+        deadline = time.time() + timeout
+        seen = {"open": False, "tables": 0}
+        while time.time() < deadline:
+            time.sleep(0.4)
+            m = (b.eval(JS_MODAL) or {}).get("result") or {}
+            if isinstance(m, dict) and m.get("open"):
+                seen = m
+                break
+        out["modal"] = seen
+        out["ok"] = bool(seen.get("open"))
+        if not out["ok"]:
+            out["why"] = "no-modal"
 
     if out.get("ok"):
         _LAST_CLICK[key] = now
@@ -594,10 +638,15 @@ def capture(b: Any, pid: str, base_url: str, wait: float = 12.0,
     if hit.get("ok"):
         time.sleep(1.4)
         tables += ((_snap(b) or {}).get("tables") or [])
-    # 「查看表格」常开在弹层里：弹层不关会挡住后面的评论分页器，读完就按 Esc 关掉
-    esc = b.eval(JS_ESCAPE)
-    if ((esc or {}).get("result") or {}).get("ok"):
-        cap["marks"]["关表格弹层"] = True
+        # 实测这版是把 canvas 原地换成表（画布 3→2、表 7→8、行 19→29）；
+        # 但站点若改成弹层，这里也能认出来并关掉，不至于挡死后面的评论分页。
+        modal = (b.eval(JS_MODAL) or {}).get("result") or {}
+        cap["marks"]["表格弹层"] = "无" if not modal.get("open") else "%s表" % int(modal.get("tables") or 0)
+        if modal.get("open"):
+            esc = (b.eval(JS_ESCAPE) or {}).get("result") or {}
+            time.sleep(0.8)
+            left = (b.eval(JS_MODAL) or {}).get("result") or {}
+            cap["marks"]["关表格弹层"] = bool(esc.get("ok") and not left.get("open"))
     time.sleep(0.6)
 
     # 各页签：点开才会把对应表格挂进 DOM；每个页签单独存一份快照，方便回溯
@@ -1045,7 +1094,9 @@ def to_row(cap: Dict[str, Any], title: str = "") -> Dict[str, Any]:
     cards = parse_cards(src)
     row.update(header)
     row.update(cards)
-    if title:
+    if title and not row.get("标题"):
+        # 页面自己读到的标题才是准的；调用方传进来的常常是列表里截断的短标题，
+        # 直接覆盖会把「[Harga Spesial] MLAN Bulu Mata …」写成「MLAN」。
         row["标题"] = title
     # 总销量比 30 天销量小是不可能的：宁可丢掉，也不留自相矛盾的两个数
     ts, s30 = row.get("总销量"), row.get("近30天销量")

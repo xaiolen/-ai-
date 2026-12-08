@@ -519,7 +519,8 @@
     return '<div class="xid-sec"><h4>采集档案</h4><div class="xid-tb"><table><tbody>'
       + bits.map(function (r) {
         return '<tr><td class="ads-s">' + esc(r[0]) + '</td><td>' + esc(String(r[1])) + '</td></tr>';
-      }).join('') + '</tbody></table></div>' + warn + '</div>
+      }).join('') + '</tbody></table></div>' + warn + '</div>';
+  }
 
   function render(root) {
     root.innerHTML = headHTML((state.data && state.data.item) || {}) + '<div class="xid-b">'
