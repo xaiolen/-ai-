@@ -41,10 +41,13 @@
   }
 
   XYTable.prototype.headHTML = function(from, extra){
-    var html = this.head.map(function(h){
+    var self = this;
+    var html = this.head.map(function(h, c){
       var right = typeof h === "string" && h.charAt(0) === "#";
       var name = right ? h.slice(1) : h;
-      return '<th' + (right ? ' class="r"' : '') + '>' + name + '</th>';
+      var cls = right ? 'r' : '';
+      if(c < self.freezeCols){ cls = cls ? cls + ' xy-frz' : 'xy-frz'; }
+      return '<th' + (cls ? ' class="' + cls + '"' : '') + '>' + name + '</th>';
     }).join('');
     return '<thead><tr>' + html + (extra || '') + '</tr></thead>';
   };
@@ -92,6 +95,7 @@
       return;
     }
     this.render(true);
+    this._applyFrzLefts();
     h.scrollTop = st;
     var self = this;
     if(!this._wired){
@@ -175,8 +179,32 @@
     this.raf = requestAnimationFrame(function(){ self.raf = 0; self.render(false); });
   };
 
+  /* 多列冻结：第 0 列 left:0，其后每列的 left 按前序冻结列实测宽度累加。
+     单列冻结时首列 left 由 CSS 兜 0，这里不回填。 */
+  XYTable.prototype._applyFrzLefts = function(){
+    if(!this.table || this.freezeCols <= 1) return;
+    var ths = this.table.tHead ? this.table.tHead.querySelectorAll('th') : [];
+    var acc = 0;
+    for(var c = 0; c < this.freezeCols; c++){
+      var th = ths[c]; if(!th) continue;
+      th.style.left = acc + 'px';
+      acc += th.offsetWidth || 0;
+    }
+    var rows = this.tbody ? this.tbody.querySelectorAll('tr.xy-row') : [];
+    for(var r = 0; r < rows.length; r++){
+      var tds = rows[r].querySelectorAll('td');
+      var acc2 = 0;
+      for(var k = 0; k < this.freezeCols; k++){
+        var td = tds[k]; if(!td) continue;
+        td.style.left = acc2 + 'px';
+        acc2 += td.offsetWidth || 0;
+      }
+    }
+  };
+
   XYTable.prototype.render = function(force){
     if(!this.tbody) return;
+    var self = this;
     var host = this.host;
     if(this.loading){
       this.tbody.innerHTML = this.skeleton(6);
@@ -201,12 +229,16 @@
     var rest = 0, out = [], i;
     if(start > 0) out.push('<tr class="xy-sp"><td colspan="' + this.head.length + '" style="height:' + (start * rowH) + 'px"></td></tr>');
     for(i = start; i < end; i++){
-      out.push('<tr class="xy-row">' + this.build(i).map(function(c){ return '<td>' + c + '</td>'; }).join('') + '</tr>');
+      out.push('<tr class="xy-row">' + this.build(i).map(function(c, ci){
+        var frz = ci < self.freezeCols ? ' class="xy-frz"' : '';
+        return '<td' + frz + '>' + c + '</td>';
+      }).join('') + '</tr>');
     }
     rest = this.count - end;
     if(rest > 0) out.push('<tr class="xy-sp"><td colspan="' + this.head.length + '" style="height:' + (rest * rowH) + 'px"></td></tr>');
     this.tbody.innerHTML = out.join('');
     if(!this.rowH) this.measure();
+    this._applyFrzLefts();
   };
 
   /* 行数变了但结构没变：直接刷新窗口，不重挂 DOM，滚动位置也不动 */

@@ -90,19 +90,30 @@ h1 s{text-decoration:none;font-size:12px;font-weight:400;color:var(--ink3);lette
    所以底色和分隔线画在整行上，不画在 th 上。 */
 #pick-table thead tr{background:var(--paper2);box-shadow:inset 0 -1px 0 var(--line)}
 #pick-table thead th{background:transparent;border-bottom:0;box-shadow:none}
-.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;position:relative}
 .chip{font-size:12.5px;line-height:1;padding:7px 12px;border-radius:999px;border:1px solid var(--line);
   display:inline-flex;align-items:center;justify-content:center;
   background:var(--paper);color:var(--ink2);cursor:pointer;transition:.14s;box-shadow:var(--sh2);white-space:nowrap}
 .chip:hover{color:var(--ink);border-color:var(--line3)}
 .chip.on{background:linear-gradient(180deg,#ff9b52,#e5732a);color:#fff;border-color:#c85f1c;box-shadow:inset 0 1px 0 rgba(255,255,255,.16)}
 .chip.more{color:var(--ink3);border-style:dashed;background:transparent;box-shadow:none}
-/* 多平台：连跑下拉 */
-.chip.plat-pick{border-style:dashed;background:transparent;box-shadow:none;color:var(--ink2);gap:4px}
-.chip.plat-pick b{font-weight:500}
-.plat-menu{position:relative;z-index:30;flex-basis:100%;margin-top:2px;padding:8px;border-radius:14px;
-  background:var(--paper);border:1px solid var(--line);box-shadow:0 8px 24px rgba(0,0,0,.08)}
-.pm-h{font-size:11px;color:var(--ink3);padding:2px 8px 6px}
+/* 多平台：选择平台下拉 + 连跑状态胶囊 */
+.plat-sel{display:inline-flex;align-items:center;gap:7px;height:31px;padding:0 12px;border-radius:10px;
+  background:var(--paper);border:1px solid var(--line);box-shadow:var(--sh2);cursor:pointer;
+  font-size:12.5px;color:var(--ink);transition:.14s;white-space:nowrap}
+.plat-sel:hover{border-color:var(--line3)}
+.plat-sel .ps-k{color:var(--ink3)}
+.plat-sel .ps-dot{color:var(--ink3);opacity:.7}
+.plat-sel b{font-weight:500}
+.plat-sel.open{border-color:var(--accent);box-shadow:0 0 0 3px rgba(0,113,227,.10)}
+.ps-caret{font-size:9px;color:var(--ink3);line-height:1}
+.chip.plat-run{background:var(--paper3);border-color:transparent;box-shadow:none;color:var(--ink2);cursor:default}
+.plat-menu{position:absolute;top:calc(100% + 6px);left:0;width:272px;z-index:60;padding:6px;border-radius:14px;
+  background:var(--paper);border:1px solid var(--line);box-shadow:0 10px 28px rgba(0,0,0,.10)}
+.pm-h{font-size:11px;color:var(--ink3);padding:4px 8px 7px}
+.pm-cat{font-size:11px;color:var(--ink3);padding:7px 8px 5px;letter-spacing:.02em;
+  border-top:1px solid var(--line);margin-top:2px}
+.pm-cat:first-of-type{border-top:0;margin-top:0;padding-top:2px}
 .pm-row{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:9px;cursor:pointer;font-size:12.5px;color:var(--ink2)}
 .pm-row:hover{background:var(--paper3);color:var(--ink)}
 .pm-chk{width:15px;height:15px;border-radius:4px;border:1px solid var(--line3);flex:none;position:relative}
@@ -198,12 +209,12 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .xy-toast.error .bar{background:var(--bad)}
 @keyframes xytoast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.87">
-<script src="../js/xy-table.js?v=3.24.87"></script>
-<script src="../js/xy-extra.js?v=3.24.87"></script>
-<link rel="stylesheet" href="../css/scroll-perf.css?v=3.24.87">
-<script src="../js/scroll-perf.js?v=3.24.87" defer></script>
-<link rel="stylesheet" href="../css/perf-guard.css?v=3.24.87"><script src="../js/perf-guard.js?v=3.24.87" defer></script>
+<link rel="stylesheet" href="../css/app.css?v=3.24.88">
+<script src="../js/xy-table.js?v=3.24.88"></script>
+<script src="../js/xy-extra.js?v=3.24.88"></script>
+<link rel="stylesheet" href="../css/scroll-perf.css?v=3.24.88">
+<script src="../js/scroll-perf.js?v=3.24.88" defer></script>
+<link rel="stylesheet" href="../css/perf-guard.css?v=3.24.88"><script src="../js/perf-guard.js?v=3.24.88" defer></script>
 </head>
 <body class="xy">
 <!--
@@ -298,9 +309,9 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 <script>
 /* ═════════ 筛选数据：以宿主推来的平台元信息为准，页面自带的只当首屏占位 ═════════ */
 var PLATS = [
-  { key: 'fastmoss', name: 'FastMoss' },
-  { key: 'zhenghe', name: '郑和数据' },
-  { key: 'feigua', name: '飞瓜数据' }
+  { key: 'fastmoss', name: 'FastMoss', cat: 'TikTok Shop 选品', sub: '榜单 + 详情' },
+  { key: 'zhenghe', name: '郑和数据', cat: 'TikTok Shop 选品', sub: '榜单 + 详情' },
+  { key: 'feigua', name: '飞瓜数据', cat: 'TikTok Shop 选品', sub: '榜单 + 详情' }
 ];
 var F = {
   plat: 'fastmoss',
@@ -346,29 +357,40 @@ function togglePlat(k){
 }
 function platMenuHTML(){
   if(!window.__platOpen) return '';
-  var rows = PLATS.map(function(p){
-    var on = F.plats.indexOf(p.key) >= 0;
-    return '<div class="pm-row" data-toggle="' + p.key + '">'
-      + '<span class="pm-chk' + (on ? ' on' : '') + '"></span>'
-      + '<span class="pm-name">' + p.name + '</span>'
-      + '<span class="pm-sub">' + (p.market || '') + '</span></div>';
+  /* 两级：先按类目分组（TikTok Shop 选品…），类目下面是三个平台 */
+  var cats = [], byCat = {};
+  PLATS.forEach(function(p){
+    var c = p.cat || '其他';
+    if(cats.indexOf(c) < 0){ cats.push(c); byCat[c] = []; }
+    byCat[c].push(p);
+  });
+  var body = cats.map(function(c){
+    var rows = byCat[c].map(function(p){
+      var on = F.plats.indexOf(p.key) >= 0;
+      return '<div class="pm-row" data-toggle="' + p.key + '">'
+        + '<span class="pm-chk' + (on ? ' on' : '') + '"></span>'
+        + '<span class="pm-name">' + p.name + '</span>'
+        + '<span class="pm-sub">' + (p.sub || '') + '</span></div>';
+    }).join('');
+    return '<div class="pm-cat">' + c + '</div>' + rows;
   }).join('');
   return '<div class="plat-menu">'
-    + '<div class="pm-h">勾选要跑的平台，按勾选顺序连着跑</div>' + rows + '</div>';
+    + '<div class="pm-h">勾选要跑的平台，按勾选顺序连着跑</div>' + body + '</div>';
 }
 /* 筛选区 */
 function renderFilters(){
   var h = '';
-  var plats = PLATS.map(function(p){
-    var on = F.plats.indexOf(p.key) >= 0;
-    return '<span class="chip' + (on ? ' on' : '') + '" data-plat="' + p.key + '">' + p.name + '</span>';
-  }).join('');
   var names = F.plats.map(platNameOf);
+  var sumTxt = names.length > 1
+    ? (names[0] + ' 等 ' + names.length + ' 个')
+    : (names[0] || '未选');
   h += '<div class="frow" data-k="platform"><div class="k">数据源</div>'
-    + '<div class="chips">' + plats
-    + '<span class="chip plat-pick" id="plat-pick"><b>'
-    + (names.length > 1 ? ('连跑 ' + names.length + ' 个平台') : (names[0] || '选择平台'))
-    + '</b> ▾</span>' + platMenuHTML()
+    + '<div class="chips">'
+    + '<span class="plat-sel' + (window.__platOpen ? ' open' : '') + '" id="plat-pick">'
+    + '<span class="ps-k">选择平台</span><span class="ps-dot">·</span><b>' + sumTxt + '</b><span class="ps-caret">▾</span></span>'
+    + '<span class="chip plat-run">'
+    + (names.length > 1 ? ('连跑 ' + names.length + ' 个平台') : '单平台运行')
+    + '</span>' + platMenuHTML()
     + '</div></div>';
   var groups = [
     ['rank', '榜单', F.list[0], F.list[1]],
@@ -433,13 +455,14 @@ window.__chipOpen = {};
     }
     var prow = e.target.closest('.pm-row');
     if(prow){ togglePlat(prow.getAttribute('data-toggle')); return; }
-    var c = e.target.closest('.chip'); if(!c) return;
-    /* 平台多选菜单开关 */
-    if(c.id === 'plat-pick'){
+    /* 选择平台：点框展开类目 → 平台两级菜单 */
+    if(e.target.closest('#plat-pick')){
       window.__platOpen = !window.__platOpen;
       renderFilters();
       return;
     }
+    var c = e.target.closest('.chip'); if(!c) return;
+    if(c.classList.contains('plat-run')) return;   /* 连跑状态胶囊只展示，不接点击 */
     /* 数据源：换平台要整体换筛选体系，不能只在本地改个高亮 */
     var plat = c.getAttribute('data-plat');
     if(plat){ togglePlat(plat); return; }
@@ -1034,8 +1057,8 @@ document.addEventListener('keydown', function(e){
 renderFilters(); renderTables(); renderLogs();
 setPage(INIT_PAGE);
 </script>
-<script src="../js/apple-motion.js?v=3.24.87" defer></script>
-<script src="../js/xy-keys.js?v=3.24.87" defer></script>
+<script src="../js/apple-motion.js?v=3.24.88" defer></script>
+<script src="../js/xy-keys.js?v=3.24.88" defer></script>
 </body></html>
 
 

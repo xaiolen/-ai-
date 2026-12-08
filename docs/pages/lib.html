@@ -283,12 +283,12 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 .dupe-row{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:13px}
 .dupe-row .clamp{flex:1;min-width:0}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.87">
-<script src="../js/xy-table.js?v=3.24.87"></script>
-<script src="../js/xy-extra.js?v=3.24.87"></script>
-<link rel="stylesheet" href="../css/scroll-perf.css?v=3.24.87">
-<script src="../js/scroll-perf.js?v=3.24.87" defer></script>
-<link rel="stylesheet" href="../css/perf-guard.css?v=3.24.87"><script src="../js/perf-guard.js?v=3.24.87" defer></script>
+<link rel="stylesheet" href="../css/app.css?v=3.24.88">
+<script src="../js/xy-table.js?v=3.24.88"></script>
+<script src="../js/xy-extra.js?v=3.24.88"></script>
+<link rel="stylesheet" href="../css/scroll-perf.css?v=3.24.88">
+<script src="../js/scroll-perf.js?v=3.24.88" defer></script>
+<link rel="stylesheet" href="../css/perf-guard.css?v=3.24.88"><script src="../js/perf-guard.js?v=3.24.88" defer></script>
 </head>
 <body class="xy">
 <!--
@@ -603,7 +603,7 @@ function renderTables(){
     window.__libVT.refresh(VIEW.length, build);
   } else {
     if(window.__libVT === null) el('lib-table').innerHTML = '';
-    window.__libVT = xyTable('lib-table', libHead, build, VIEW.length, { emptyHTML: emptyHTML, colKey: 'xy.lib.colw' });
+    window.__libVT = xyTable('lib-table', libHead, build, VIEW.length, { emptyHTML: emptyHTML, colKey: 'xy.lib.colw', freezeCols: 3 });
   }
   /* 列开关按来源各存一份，切来源不会把郑和的列设置套到 FastMoss 上 */
   try {
@@ -1089,9 +1089,9 @@ renderTables();
 applyView();
 setPage(INIT_PAGE);
 </script>
-<script src="../js/apple-motion.js?v=3.24.87" defer></script>
-<script src="../js/item.js?v=3.24.87" defer></script>
-<script src="../js/xy-keys.js?v=3.24.87" defer></script>
+<script src="../js/apple-motion.js?v=3.24.88" defer></script>
+<script src="../js/item.js?v=3.24.88" defer></script>
+<script src="../js/xy-keys.js?v=3.24.88" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){
