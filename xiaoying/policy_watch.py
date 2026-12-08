@@ -35,13 +35,13 @@ SOURCES: List[Dict[str, str]] = [
 # 标题命中这些词才视为政策 / 费用条目；避免把普通导航链接录进来。
 _KEYWORDS = ("政策", "规则", "佣金", "费率", "保证金", "罚款", "处罚", "物流",
              "新规", "更新", "公告", "调整", "收费", "结算", "售后", "禁售",
-             "资质", "入驻", "履约", "罚款", "扣分")
+             "资质", "入驻", "履约", "扣分")
 
 _MAX_TITLE = 80
 
 
 def _is_policy_title(title: str) -> bool:
-    t = (title or "").strip()
+    t = str(title or "").strip()
     if len(t) < 4 or len(t) > _MAX_TITLE:
         return False
     return any(k in t for k in _KEYWORDS)

@@ -47,8 +47,12 @@ def find_groups(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     输入行需含 _key / _platform_key / 标题 / 商品ID。
     返回 [{keep, members:[{key, platform, title}], reason}]，只返回 ≥2 成员的组。
     """
+    if not isinstance(rows, list):
+        return []
     items: List[Dict[str, Any]] = []
     for r in rows:
+        if not isinstance(r, dict):
+            continue
         pid = str(r.get("商品ID") or "").strip()
         items.append({
             "key": str(r.get("_key") or ""),

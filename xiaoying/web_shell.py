@@ -162,6 +162,18 @@ def _create(ui):
             except Exception:
                 pass
             return
+        # 命令面板直达：动作 id 直通热键动作表（与按键同一套 run_action）
+        if text.startswith("action:"):
+            aid = text[len("action:"):].strip()
+            app = getattr(ui, "app", None)
+            if app is not None:
+                try:
+                    from . import hotkeys
+                    ui.after(0, lambda a=aid: hotkeys.run_action(app, a))
+                except Exception as e:
+                    from . import swallow
+                    swallow.note("web_shell.action", e, level=swallow.MANUAL)
+            return
         # 三页静态稿侧栏点击：在同一 shell 文档内切显隐，不做整文档导航
         if text.startswith("page:"):
             key = text[len("page:"):].strip()
@@ -199,6 +211,14 @@ def _create(ui):
                 except Exception as e:
                     from . import swallow
                     swallow.note("web_shell.hotkey_run", e, level=swallow.MANUAL)
+                # 全局搜索：除聚焦指令框外，把壳层命令面板一并弹出来
+                if aid == "search":
+                    try:
+                        host = (st or {}).get("host")
+                        if host is not None and hasattr(host, "js"):
+                            host.js("window.__xyOpenCommandPanel&&window.__xyOpenCommandPanel()")
+                    except Exception:
+                        pass
             else:
                 try:
                     app.log(f"网页按键 {spec} 未绑定动作", "info")

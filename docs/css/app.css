@@ -317,7 +317,7 @@ body.xy #pick-lightbox img{box-shadow:var(--sh3);border-radius:12px}
 body.xy .xy-toast{
   background:rgba(255,255,255,.96)!important;color:var(--ink)!important;
   border:1px solid var(--line)!important;box-shadow:var(--sh3)!important;border-radius:12px;
-  font-size:13px;backdrop-filter:saturate(180%) blur(18px)
+  font-size:13px
 }
 body.xy .xy-toast .bar{background:var(--accent)}
 /* toast 挪到右下角堆叠，不再压住页面标题 */
@@ -353,7 +353,7 @@ body.xy .card:nth-of-type(4){animation-delay:.12s}
 }
 /* ═══════════ 基础件：确认框 / 抽屉 / 菜单 / 列设置 / 校验 / 空态 ═══════════ */
 body.xy .xy-mask{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;
-  background:rgba(0,0,0,.18);opacity:0;transition:opacity .18s var(--ease);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
+  background:rgba(0,0,0,.18);opacity:0;transition:opacity .18s var(--ease)}
 body.xy .xy-mask.on{opacity:1}
 body.xy .xy-modal{width:380px;max-width:calc(100vw - 40px);background:var(--paper);border-radius:18px;
   box-shadow:0 24px 60px rgba(0,0,0,.18);padding:22px 22px 16px;transform:translateY(8px) scale(.99);

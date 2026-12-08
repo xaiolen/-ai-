@@ -32,7 +32,7 @@ def site_key(step_type: str, params: Dict[str, Any]) -> str:
 
     抽不到返回空串——空串不参与站点冷却（本地/桌面类步骤无站点概念）。
     """
-    p = params or {}
+    p = params if isinstance(params, dict) else {}
     for k in ("url", "host", "domain", "site"):
         v = str(p.get(k) or "").strip()
         if v:
@@ -77,7 +77,11 @@ class BackoffPolicy:
         return BackoffPolicy(base, self.factor, self.max_delay, self.jitter, self._rng)
 
     def delay(self, attempt: int, base: Optional[float] = None) -> float:
-        attempt = max(1, int(attempt))
+        try:
+            attempt = int(attempt)
+        except (TypeError, ValueError, OverflowError):
+            attempt = 1
+        attempt = max(1, min(60, attempt))
         policy = self if base is None else self._with_base(base)
         raw = policy.base * (policy.factor ** (attempt - 1))
         raw = min(policy.max_delay, raw)
@@ -112,13 +116,16 @@ class SiteCooldown:
         )
 
     def remaining(self, key: str) -> float:
-        """返回该站点剩余冷却秒数；0 表示未冷却。"""
+        """返回该站点剩余冷却秒数；0 表示未冷却。过期条目顺手清掉，避免长期累积。"""
         if not self.enabled or not key:
             return 0.0
         st = self._state.get(key)
         if not st:
             return 0.0
-        return max(0.0, st["until"] - self._clock())
+        left = max(0.0, st["until"] - self._clock())
+        if left <= 0:
+            self._state.pop(key, None)
+        return left
 
     def cooled(self, key: str) -> bool:
         return self.remaining(key) > 0

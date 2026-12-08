@@ -609,7 +609,15 @@
   window.__profitSetPage = function (k) {
     document.querySelectorAll('.page').forEach(function (p) { p.classList.toggle('on', p.id === 'p-' + k); });
     document.querySelectorAll('#nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-pg') === k); });
-    setTimeout(function () { Object.keys(CHARTS).forEach(function (x) { CHARTS[x].resize(); }); }, 60);
+    /* resize 走 rAF 合并；隐藏页容器宽高为 0，跳过不做无用测量与重绘 */
+    if (window.__pfRaf) cancelAnimationFrame(window.__pfRaf);
+    window.__pfRaf = requestAnimationFrame(function () {
+      Object.keys(CHARTS).forEach(function (x) {
+        var c = CHARTS[x];
+        var el = c && c.getDom ? c.getDom() : null;
+        if (el && el.offsetWidth > 0 && el.offsetHeight > 0) c.resize();
+      });
+    });
   };
   window.__xyToast = function (msg, kind) {
     kind = kind || 'info';
@@ -633,7 +641,10 @@
   });
   (function () {
     function hb() { try { if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage('hb'); } catch (e) {} }
-    hb(); setInterval(hb, 1000);
+    hb();
+    /* 探活阈值 20s，3s 间隔仍有 6 次以上余量；隐藏期跳过，回前台立即补发重置计时 */
+    setInterval(function () { if (!document.hidden) hb(); }, 3000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) hb(); });
   })();
 
   var stage = document.getElementById('stage');

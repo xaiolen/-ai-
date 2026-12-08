@@ -15,8 +15,8 @@ from typing import Any, Dict, List
 _RULES: List[Dict[str, Any]] = [
     {
         "tag": "侵权嫌疑", "level": "risk",
-        "keys": ["迪士尼", "disney", "漫威", "marvel", "漫威", "芭比", "barbie",
-                 "海绵宝宝", "皮卡丘", "pokemon", "宝可梦", "动漫联名", "漫威",
+        "keys": ["迪士尼", "disney", "漫威", "marvel", "芭比", "barbie",
+                 "海绵宝宝", "皮卡丘", "pokemon", "宝可梦", "动漫联名",
                  "耐克", "nike", "阿迪", "adidas", "lv", "gucci", "香奈儿", "chanel",
                  "卡通形象", "同款联名", "明星同款"],
         "reason": "标题含品牌 / IP / 联名词，注意商标与版权侵权",

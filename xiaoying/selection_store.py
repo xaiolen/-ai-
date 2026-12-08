@@ -126,13 +126,22 @@ def _connect() -> sqlite3.Connection:
     # 在收尾线程 close；连接本身每次方法内独立使用，不跨线程共享同一语句游标。
     def _open() -> sqlite3.Connection:
         c = sqlite3.connect(str(DB_PATH), timeout=20, check_same_thread=False)
-        c.row_factory = sqlite3.Row
-        c.execute("PRAGMA journal_mode=WAL")
-        c.execute("PRAGMA busy_timeout=8000")
-        c.execute("PRAGMA foreign_keys=ON")
-        # 库页数超过阈值时按页自动 checkpoint，避免 WAL 长期不落盘越滚越大（v3）
-        c.execute("PRAGMA wal_autocheckpoint=400")
+        try:
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA busy_timeout=8000")
+            c.execute("PRAGMA foreign_keys=ON")
+            # 库页数超过阈值时按页自动 checkpoint，避免 WAL 长期不落盘越滚越大（v3）
+            c.execute("PRAGMA wal_autocheckpoint=400")
+        except Exception:
+            # 开库 / 设参数阶段失败的连接困在局部变量里，这里先显式关掉再重抛，避免句柄残留。
+            try:
+                c.close()
+            except Exception:
+                pass
+            raise
         return c
+    conn: Optional[sqlite3.Connection] = None
     try:
         conn = _open()
         # 打开后探一次页头；坏库（截断/非 db）可能在连接阶段不报错，
@@ -140,11 +149,18 @@ def _connect() -> sqlite3.Connection:
         conn.execute("PRAGMA user_version").fetchone()
         return conn
     except sqlite3.Error:
-        # 坏库（截断/非 db）在打开、设 WAL 或探页头时就报错：先归档坏文件再建新库。
+        # 坏库（截断/非 db）在打开、设 WAL 或探页头时就报错：先关掉探测阶段失败的连接，
+        # 再归档坏文件并建新库；_open 内部失败的连接已在其内部关闭。
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
         try:
             _rebuild_corrupt_db(None)
         except Exception as e:
             swallow.note("selection_store:_connect:88", e)
+        conn = None
         conn = _open()
         conn.execute("PRAGMA busy_timeout=8000")
         return conn

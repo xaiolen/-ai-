@@ -64,6 +64,26 @@ class RowCheckTest(unittest.TestCase):
         row = {"上架时间": "", "佣金比例": "", "总销量": ""}
         self.assertEqual(page_eye.check_row(row), [])
 
+    def test_new_ratio_field_over_100_cleared(self):
+        for key in ("视频占比", "直播占比", "广告流量占比", "成交占比可信"):
+            row = {key: 120.0}
+            page_eye.check_row(row)
+            self.assertEqual(row[key], "")
+
+    def test_rating_over_5_cleared(self):
+        row = {"评分": 4.9}
+        self.assertEqual(page_eye.check_row(row), [])
+        row = {"评分": 9.8}
+        bad = page_eye.check_row(row)
+        self.assertEqual(row["评分"], "")
+        self.assertEqual(bad[0]["field"], "评分")
+
+    def test_negative_count_cleared(self):
+        for key in ("评论数", "库存", "视频数"):
+            row = {key: -3}
+            page_eye.check_row(row)
+            self.assertEqual(row[key], "")
+
 
 if __name__ == "__main__":
     unittest.main()

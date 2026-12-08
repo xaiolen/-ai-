@@ -209,12 +209,12 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .xy-toast.error .bar{background:var(--bad)}
 @keyframes xytoast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.88">
-<script src="../js/xy-table.js?v=3.24.88"></script>
-<script src="../js/xy-extra.js?v=3.24.88"></script>
-<link rel="stylesheet" href="../css/scroll-perf.css?v=3.24.88">
-<script src="../js/scroll-perf.js?v=3.24.88" defer></script>
-<link rel="stylesheet" href="../css/perf-guard.css?v=3.24.88"><script src="../js/perf-guard.js?v=3.24.88" defer></script>
+<link rel="stylesheet" href="../css/app.css?v=3.24.99">
+<script src="../js/xy-table.js?v=3.24.99"></script>
+<script src="../js/xy-extra.js?v=3.24.99"></script>
+<link rel="stylesheet" href="../css/scroll-perf.css?v=3.24.99">
+<script src="../js/scroll-perf.js?v=3.24.99" defer></script>
+<link rel="stylesheet" href="../css/perf-guard.css?v=3.24.99"><script src="../js/perf-guard.js?v=3.24.99" defer></script>
 </head>
 <body class="xy">
 <!--
@@ -323,6 +323,9 @@ var F = {
   ],
   region: [['马来西亚','美国','印度尼西亚','英国','越南','泰国','菲律宾','西班牙','墨西哥','德国','法国','意大利','巴西','日本','新加坡'], ['马来西亚']],
   cat: [['全部','美妆个护','女装与女士内衣','保健','时尚配饰','运动与户外','手机与数码','居家日用','食品饮料','汽车与摩托车','男装与男士内衣','玩具与爱好','厨房用品','家装建材','电脑办公','箱包','鞋靴','五金工具','家纺布艺','家电','宠物用品','珠宝与衍生品','图书音像','母婴用品','家具','儿童时尚','穆斯林时尚','二手','预订券和优惠券','虚拟商品'], ['全部']],
+  catTree: [],
+  cat2: [[], ['全部']],
+  cat3: [[], ['全部']],
   shop: [['全部','跨境店','本土店'], ['全部']]
 };
 var LOGS = [];
@@ -330,6 +333,23 @@ var LOGS = [];
 <script>
 /* ═════════ 渲染与交互 ═════════ */
 function el(id){ return document.getElementById(id); }
+
+/* 类目树查找：按上级选中项取下级名列表 */
+function treeFind(nodes, name){
+  if(!Array.isArray(nodes)) return null;
+  for(var i=0;i<nodes.length;i++){ if(nodes[i].name===name) return nodes[i]; }
+  return null;
+}
+function l2Opts(){
+  var n = treeFind(F.catTree, F.cat[1][0]);
+  return n && n.children ? n.children.map(function(c){ return c.name; }) : [];
+}
+function l3Opts(){
+  var n = treeFind(F.catTree, F.cat[1][0]);
+  if(!n) return [];
+  var m = treeFind(n.children || [], F.cat2[1][0]);
+  return m && m.children ? m.children.map(function(c){ return c.name; }) : [];
+}
 
 /* 平台多选：勾中的按顺序连跑，第一个＝主平台（决定国家/类目体系） */
 function platNameOf(k){
@@ -348,6 +368,10 @@ function togglePlat(k){
   if(primary !== F.plat){
     if(window.__xyPost) window.__xyPost('act:pick_platform:' + JSON.stringify({ platform: primary }));
     F.plat = primary;
+    /* 本地先清空类目树与二三级，不单纯等后端回推，避免回推延迟时残留旧平台子类目 */
+    F.catTree = [];
+    F.cat2 = [[], ['全部']];
+    F.cat3 = [[], ['全部']];
     window.__chipOpen = {};
   }
   renderFilters();
@@ -395,11 +419,24 @@ function renderFilters(){
   var groups = [
     ['rank', '榜单', F.list[0], F.list[1]],
     ['country', '国家 / 地区', F.region[0], F.region[1]],
-    ['cat', '商品分类', F.cat[0], F.cat[1]],
     ['shop', '店铺类型', F.shop[0], F.shop[1]]
   ];
   var LIMIT = 8;
-  groups.forEach(function(g, gi){
+  function chipRow(kind, label, options, selected){
+    if(!options.length) return '';
+    var many = options.length > LIMIT && !window.__chipOpen[kind];
+    var list = many ? options.slice(0, LIMIT) : options;
+    var chips = list.map(function(n){
+      return '<span class="chip' + (selected.indexOf(n) >= 0 ? ' on' : '') + '" data-cat="' + kind + '">' + n + '</span>';
+    }).join('');
+    if(many){
+      chips += '<span class="chip more" data-open="' + kind + '">＋ 其余 ' + (options.length - LIMIT) + ' 项</span>';
+    } else if(options.length > LIMIT){
+      chips += '<span class="chip more" data-open="' + kind + '">收起</span>';
+    }
+    return '<div class="frow" data-k="' + kind + '"><div class="k">' + label + '</div><div class="chips">' + chips + '</div></div>';
+  }
+  groups.forEach(function(g){
     if(!g[2].length) return;
     var many = g[2].length > LIMIT && !window.__chipOpen[g[0]];
     var list = many ? g[2].slice(0, LIMIT) : g[2];
@@ -413,6 +450,10 @@ function renderFilters(){
     }
     h += '<div class="frow" data-k="' + g[0] + '"><div class="k">' + g[1] + '</div><div class="chips">' + chips + '</div></div>';
   });
+  /* 类目级联：一级 → 二级 → 三级，选项随上级选中项联动 */
+  h += chipRow('cat', '商品分类', F.cat[0], F.cat[1]);
+  h += chipRow('cat2', '二级类目', l2Opts(), F.cat2[1]);
+  h += chipRow('cat3', '三级类目', l3Opts(), F.cat3[1]);
   if(F.periods && F.periods.length){
     var per = F.periods.map(function(n, i){
       return '<span class="chip' + (i === 0 ? ' on' : '') + '">' + n + '</span>';
@@ -432,6 +473,9 @@ window.__xyMeta = function(m){
   F.list = [m.ranks || [], (m.ranks || []).slice(0, 1)];
   F.region = [m.countries || [], (m.countries || []).slice(0, 1)];
   F.cat = [m.categories || [], ['全部']];
+  F.catTree = m.category_tree || [];
+  F.cat2 = [[], ['全部']];
+  F.cat3 = [[], ['全部']];
   F.shop = [m.shops || [], (m.shops || []).slice(0, 1)];
   window.__chipOpen = {};
   var t = document.getElementById('filter-title');
@@ -466,6 +510,24 @@ window.__chipOpen = {};
     /* 数据源：换平台要整体换筛选体系，不能只在本地改个高亮 */
     var plat = c.getAttribute('data-plat');
     if(plat){ togglePlat(plat); return; }
+    /* 类目级联：选上级后刷新下级，下级选中归零 */
+    var catKind = c.getAttribute('data-cat');
+    if(catKind){
+      var val = c.textContent.trim();
+      if(catKind === 'cat'){
+        F.cat = [F.cat[0], [val]];
+        F.cat2 = [[], ['全部']];
+        F.cat3 = [[], ['全部']];
+      } else if(catKind === 'cat2'){
+        F.cat2 = [l2Opts(), [val]];
+        F.cat3 = [[], ['全部']];
+      } else if(catKind === 'cat3'){
+        F.cat3 = [l3Opts(), [val]];
+      }
+      renderFilters();
+      try { pickEmptySync(); } catch(e){}
+      return;
+    }
     var wrap = c.parentNode, on = c.classList.contains('on');
     if(!on) wrap.querySelectorAll('.chip.on').forEach(function(x){ x.classList.remove('on'); });
     c.classList.toggle('on', !on);
@@ -523,6 +585,7 @@ function renderTables(){
   if(window.__pickVT && window.__pickVT.tbody && VIEW_ROWS.length){
     window.__pickVT.refresh(VIEW_ROWS.length, build);
   } else {
+    if(window.__pickVT){ try{ window.__pickVT.destroy(); }catch(e){} }
     window.__pickVT = xyTable('pick-table', pickHead, build, VIEW_ROWS.length, {
       emptyText: '还没有选品结果',
       emptyHint: '配好筛选后点右上角「开始选品」，采到的商品会逐条出现在这里',
@@ -547,7 +610,7 @@ function pickEmptySync(){
   var active = (function(){
     try {
       var f = pickFilters();
-      return ['rank', 'country', 'cat', 'shop'].some(function(k){
+      return ['rank', 'country', 'cat', 'cat2', 'cat3', 'shop'].some(function(k){
         return f[k] && f[k] !== '全部';
       });
     } catch(e){ return false; }
@@ -778,7 +841,10 @@ document.addEventListener('click', function(e){
 /* 渲染层心跳：宿主收不到 hb 会判定假死并重载（与网页层同一协议） */
 (function(){
   function hb(){ try{ if(window.__xyPost){ window.__xyPost('hb'); } }catch(e){} }
-  hb(); setInterval(hb, 1000);
+  hb();
+  /* 探活阈值 20s，3s 间隔仍有 6 次以上余量；隐藏期跳过，回前台立即补发重置计时 */
+  setInterval(function(){ if(!document.hidden) hb(); }, 3000);
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden) hb(); });
 })();
 /* ═════════ 运行期回灌：Python 后台引擎把 进度 / 日志 / 行 推到这里 ═════════ */
 var RUN = { t0:0, timer:0, inpool:0, dup:0, fail:0, done:0, total:0, rows:[] };
@@ -1057,9 +1123,11 @@ document.addEventListener('keydown', function(e){
 renderFilters(); renderTables(); renderLogs();
 setPage(INIT_PAGE);
 </script>
-<script src="../js/apple-motion.js?v=3.24.88" defer></script>
-<script src="../js/xy-keys.js?v=3.24.88" defer></script>
+<script src="../js/apple-motion.js?v=3.24.99" defer></script>
+<script src="../js/xy-keys.js?v=3.24.99" defer></script>
 </body></html>
+
+
 
 
 

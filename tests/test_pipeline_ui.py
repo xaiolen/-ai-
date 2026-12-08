@@ -350,5 +350,30 @@ class TestRunControls(unittest.TestCase):
         self.assertEqual(p.resume_skip, 0)
 
 
+class TestBlockMessage(unittest.TestCase):
+    def _msg(self, text):
+        from xiaoying import selection_pipeline as sp
+        return sp._block_message(text)
+
+    def test_legacy_block_hint_still_hits(self):
+        self.assertIn("登录", self._msg("请先登录后查看"))
+        self.assertIn("验证", self._msg("请完成滑块验证"))
+
+    def test_self_heal_quota_and_forbidden(self):
+        self.assertIn("额度", self._msg("今日次数已用完，配额已耗尽"))
+        self.assertIn("权限", self._msg("暂无权限查看该店铺"))
+
+    def test_self_heal_blocked_and_empty(self):
+        self.assertIn("限流", self._msg("操作频繁，请稍后再试"))
+        self.assertIn("空", self._msg("暂无数据，换个类目试试"))
+
+    def test_normal_page_not_blocked(self):
+        self.assertEqual(self._msg("商品 店铺 销量 售价 佣金 排行 排名"), "")
+
+    def test_garbage_input_not_raise(self):
+        for bad in (None, 0, "", [], {}):
+            self.assertEqual(self._msg(bad), "")
+
+
 if __name__ == "__main__":
     unittest.main()

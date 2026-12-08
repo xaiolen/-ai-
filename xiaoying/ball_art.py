@@ -14,6 +14,14 @@ from __future__ import annotations
 import math
 
 _BODY_CACHE: dict = {}
+# 球体按 (size, hover) 缓存；拖拽窗口使尺寸抖动时防止条目无限累积，固定一个小 LRU 上限。
+_BODY_CACHE_MAX = 12
+
+
+def _store_body(key, img) -> None:
+    _BODY_CACHE[key] = img
+    while len(_BODY_CACHE) > _BODY_CACHE_MAX:
+        _BODY_CACHE.pop(next(iter(_BODY_CACHE)), None)
 
 
 def _hex(c: str) -> tuple[int, int, int]:
@@ -34,12 +42,14 @@ def _build_body(size: int, hover: bool):
     """渲染球体 RGBA（含银白光晕，不含表情），同尺寸/同悬停态只算一次。"""
     key = (size, hover)
     if key in _BODY_CACHE:
-        return _BODY_CACHE[key]
+        cached = _BODY_CACHE.pop(key)
+        _BODY_CACHE[key] = cached
+        return cached
     try:
         import numpy as np
         from PIL import Image, ImageDraw
     except Exception:
-        _BODY_CACHE[key] = None
+        _store_body(key, None)
         return None
 
     n = size
@@ -99,7 +109,7 @@ def _build_body(size: int, hover: bool):
     rgb = np.where((dist <= 1.0)[..., None], col, white)
     img = Image.fromarray(np.dstack([rgb.astype(np.uint8), alpha]), "RGBA")
 
-    _BODY_CACHE[key] = img
+    _store_body(key, img)
     return img
 
 

@@ -42,8 +42,9 @@ def bad_word_cloud(rows: List[Dict[str, Any]], top: int = 20) -> List[Dict[str, 
     """
     from .selection_pipeline import classify_reviews
 
-    if not rows:
+    if not isinstance(rows, list) or not rows:
         return []
+    rows = [r for r in rows if isinstance(r, dict)]
     summary = classify_reviews(rows)
     bad_rows = [r for r in rows if str(r.get("sentiment") or "").lower() == "bad"]
     if not bad_rows:
@@ -53,6 +54,8 @@ def bad_word_cloud(rows: List[Dict[str, Any]], top: int = 20) -> List[Dict[str, 
     counter: Counter[str] = Counter()
     topic_counter: Counter[str] = Counter()
     for r in bad_rows:
+        if not isinstance(r, dict):
+            continue
         body = str(r.get("body") or "")
         for t in _topics_from_body(body):
             topic_counter[t] += 1
@@ -92,6 +95,7 @@ def sentiment_summary(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     """好评 / 差评 / 中立计数 + 差评词云，供详情页一次性取用。"""
     from .selection_pipeline import classify_reviews
 
-    summary = classify_reviews(rows or [])
-    summary["bad_cloud"] = bad_word_cloud(rows or [])
+    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    summary = classify_reviews(rows)
+    summary["bad_cloud"] = bad_word_cloud(rows)
     return summary

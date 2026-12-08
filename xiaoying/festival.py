@@ -58,7 +58,7 @@ _BASELINE: List[Dict[str, str]] = [
 
 def _full_date(mmdd: str) -> str:
     year = time.strftime("%Y")
-    return "%s-%s" % (year, mmdd)
+    return "%s-%s" % (year, str(mmdd or ""))
 
 
 def seed_baseline() -> int:

@@ -1,23 +1,49 @@
-# 小莹 RPA 核心依赖（Windows / macOS / Linux 通用）
+# 小莹 RPA 核心依赖（Windows 为主；标注平台的包在其它系统自动跳过）
+# 运行形态：拷目录 + 便携 py\python.exe，不做 pip 安装；本清单用于换机器复现 / 排查缺包。
+# 版本以 requirements.lock（pip freeze 全量锁定）为准，不在此写死版本。
+
+# ---- 截图 / 桌面自动化（必需）----
 pillow>=10.0
 mss>=9.0
 pyautogui>=0.9.54
 pyperclip>=1.8
+pygetwindow>=0.0.9
 pytesseract>=0.3.10
 robotframework>=7.0
-# Excel 指令（读/写 xlsx）
+
+# ---- 表格 / 文档 / PDF / 二维码 ----
 openpyxl>=3.1
-# Word 文档 / 作文生成（v3.12.0）
 python-docx>=1.1
-# 激活窗口指令（仅 Windows 生效，其它平台可忽略）
-pygetwindow>=0.0.9
-# 自定义 AI 操作屏幕（v1.4）：UIA 控件 + 离线 OCR 兜底
+pypdf>=4.0
+qrcode>=8.0
+
+# ---- 数据处理 ----
+numpy>=1.26
+lxml>=6.0
+requests>=2.31
+urllib3>=2.0
+shapely>=2.0
+pyclipper>=1.4
+
+# ---- 视觉 / OCR（离线 onnx，随包模型）----
+opencv-python-headless>=4.10
+rapidocr-onnxruntime>=1.2.3
+onnxruntime>=1.17
+
+# ---- 浏览器自动化 ----
+playwright>=1.40
+
+# ---- Windows 专属：UIA 控件 / COM / 内嵌浏览器 ----
 uiautomation>=2.0.29; platform_system == "Windows"
 comtypes>=1.4.0; platform_system == "Windows"
-rapidocr_onnxruntime>=1.2.3
-onnxruntime>=1.17
-numpy>=1.26
-opencv-python-headless>=4.10
-# 内置浏览器（WebView2 / WinForms）
+pywin32>=306; platform_system == "Windows"
 pythonnet>=3.0.3; platform_system == "Windows"
 pywebview>=5.0; platform_system == "Windows"
+
+# ---- 可选辅助 ----
+websocket-client>=1.7
+colorama>=0.4.6
+
+# ---- 可选功能分支（代码内 try 导入，缺了对应能力降级、不阻断启动）----
+# PyMuPDF(fitz)：PDF 转图片；pyodbc：ODBC 取数；paramiko：SFTP 取数；psutil：内存档位探测
+# 按需安装：pip install pymupdf pyodbc paramiko psutil

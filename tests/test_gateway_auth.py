@@ -145,5 +145,38 @@ class TestGatewayEvalEnabled(unittest.TestCase):
         self.assertIn("eval", data["capabilities"]["browser_actions"])
 
 
+class TestGatewayPortFallback(unittest.TestCase):
+    """首选端口被占用时，网关应顺延到下一可用端口，而不是直接起不来。"""
+
+    def test_port_falls_when_first_occupied(self):
+        import tempfile
+        from xiaoying.gateway import GatewayServer
+
+        held = socket.socket()
+        held.bind(("127.0.0.1", 0))
+        first = held.getsockname()[1]
+        d = Path(tempfile.mkdtemp(prefix="xy_gw_fb_"))
+        cfg = {
+            "_path": str(d / "config.json"),
+            "gateway": {"host": "127.0.0.1", "port": first,
+                        "token_file": "runtime/gateway_token.txt",
+                        "allow_desktop_actions": False, "allow_browser_eval": False},
+            "active_profile": "B8",
+            "llm": {"base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5vl:3b"},
+        }
+        srv = GatewayServer(cfg)
+        base = srv.start()
+        try:
+            self.assertNotEqual(srv.port, first, "首选端口被占应顺延到下一可用端口")
+            self.assertIn(str(srv.port), base, "返回地址应带真实顺延端口")
+            with urllib.request.urlopen(base + "/api/health", timeout=10) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            srv.stop()
+            held.close()
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

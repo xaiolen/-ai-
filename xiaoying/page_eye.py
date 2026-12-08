@@ -166,16 +166,30 @@ def check_row(row: Dict[str, Any], platform: str = "") -> List[Dict[str, str]]:
     if _bad_date(row.get("上架时间")):
         drop("上架时间", "不是日期，疑似读到了相邻列")
 
-    for key in ("佣金比例", "转化率", "商品卡占比", "店铺自营占比", "达人分销占比"):
+    # 比例类：口径 0~100（占比/佣金/转化率）
+    ratio_keys = (
+        "佣金比例", "转化率", "商品卡占比", "店铺自营占比", "达人分销占比",
+        "视频占比", "直播占比", "广告流量占比", "成交占比可信",
+    )
+    for key in ratio_keys:
         val = _f(row.get(key))
         if val is not None and not (0.0 <= val <= 100.0):
             drop(key, "比例应在 0~100 之间，当前 %s" % val)
 
-    for key in ("总销量", "近7天销量", "关联达人", "视频数", "直播总数",
-                "曝光量", "评论数", "SKU数", "库存"):
+    # 计数类：不能为负
+    count_keys = (
+        "总销量", "近7天销量", "关联达人", "视频数", "直播总数",
+        "曝光量", "评论数", "SKU数", "库存",
+    )
+    for key in count_keys:
         val = _f(row.get(key))
         if val is not None and val < 0:
             drop(key, "计数不能为负")
+
+    # 评分：主流五星制 0~5，超出多半读错列
+    rating = _f(row.get("评分"))
+    if rating is not None and not (0.0 <= rating <= 5.0):
+        drop("评分", "评分应在 0~5 之间，当前 %s" % rating)
 
     # 7 天销量比累计总销量还大 → 总销量那一格多半读错了列
     s7, total = _f(row.get("近7天销量")), _f(row.get("总销量"))

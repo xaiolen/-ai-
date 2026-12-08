@@ -25,6 +25,7 @@ from .config import ROOT
 
 _LOCK = threading.RLock()
 _CACHE: Dict[str, str] = {}  # url -> 文本，本轮进程内缓存，避免重复抓同一文件
+_CACHE_MAX = 64  # 单条文本可达 MB 级，封顶防配置仓库文件过多把内存攒起来
 
 _STOPWORDS = {
     "怎么", "什么", "为什么", "可以", "我们", "你们", "这个", "那个", "一个",
@@ -68,7 +69,9 @@ def _fetch(url: str, token: str, timeout: float) -> str:
         return ""
     with _LOCK:
         if url in _CACHE:
-            return _CACHE[url]
+            val = _CACHE.pop(url)
+            _CACHE[url] = val
+            return val
     headers = {"User-Agent": "Mozilla/5.0 (Xiaoying-KnowledgeRepo)"}
     token = str(token or "").strip()
     if token:
@@ -79,6 +82,8 @@ def _fetch(url: str, token: str, timeout: float) -> str:
     text = raw.decode("utf-8", "ignore")
     with _LOCK:
         _CACHE[url] = text
+        while len(_CACHE) > _CACHE_MAX:
+            _CACHE.pop(next(iter(_CACHE)), None)
     return text
 
 

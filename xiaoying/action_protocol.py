@@ -261,7 +261,14 @@ def validate(action: Dict[str, Any]) -> List[str]:
         return [f"动作不允许：{a}"]
     p = action.get("params") or {}
     for k in ("x", "y", "x1", "y1", "x2", "y2"):
-        if k in p and not (0 <= float(p[k]) <= 1000):
+        if k not in p:
+            continue
+        try:
+            v = float(p[k])
+        except (TypeError, ValueError):
+            errs.append(f"{k} 不是数字：{p[k]!r}")
+            continue
+        if v != v or v in (float("inf"), float("-inf")) or not (0 <= v <= 1000):
             errs.append(f"{k}={p[k]} 超出 0-1000")
     if a == "type" and len(str(p.get("text", ""))) > 20000:
         errs.append("输入文本超过 20000 字符")

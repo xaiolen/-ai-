@@ -33,6 +33,15 @@ class OpenCoreCloseTest(unittest.TestCase):
         block = _close_block()
         self.assertIn("_stop.set()", block, "close() 必须置位停止标志，让 worker/scheduler 退出")
 
+    def test_close_joins_background_threads(self):
+        block = _close_block()
+        self.assertIn("join(", block, "close() 必须收口 worker/scheduler 后台线程")
+
+    def test_close_releases_history_and_db(self):
+        block = _close_block()
+        self.assertIn("history.close()", block, "close() 必须关闭运行历史存储")
+        self.assertIn("_conn.close()", block, "close() 必须关闭 sqlite 连接")
+
 
 if __name__ == "__main__":
     unittest.main()

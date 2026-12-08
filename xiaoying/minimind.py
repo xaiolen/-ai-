@@ -42,7 +42,9 @@ def _extract_json(text: str) -> Optional[dict]:
 
 def _clean_texts(texts: Any) -> List[str]:
     out = []
-    for t in texts or []:
+    if not isinstance(texts, list):
+        return out
+    for t in texts:
         if isinstance(t, dict):
             t = t.get("text") or t.get("content") or ""
         t = str(t).strip()

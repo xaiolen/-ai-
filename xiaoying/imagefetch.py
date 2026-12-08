@@ -180,6 +180,22 @@ _THUMB_DIR = ROOT / "runtime" / "selection" / "images" / "thumbs"
 _THUMB_LOCK = threading.Lock()
 _THUMB_MEM: dict = {}
 _THUMB_MEM_MAX = 300
+_THUMB_MEM_MAX_LOW = 120
+_LIMIT_INIT = False
+
+
+def _ensure_limit() -> None:
+    """首次调用时按低配档位设定默认缩略图上限；之后可被外部（测试等）覆写常量。"""
+    global _THUMB_MEM_MAX, _LIMIT_INIT
+    if _LIMIT_INIT:
+        return
+    _LIMIT_INIT = True
+    try:
+        from . import perf
+        if perf.detect().get("low_spec"):
+            _THUMB_MEM_MAX = _THUMB_MEM_MAX_LOW
+    except Exception:
+        pass
 
 
 def _thumb_key(url: str) -> str:
@@ -195,6 +211,7 @@ def get_thumb(url: str, size: int = 44):
     url = str(url or "").strip()
     if not url:
         return None
+    _ensure_limit()
     try:
         from PIL import Image
     except Exception:
@@ -202,6 +219,9 @@ def get_thumb(url: str, size: int = 44):
     with _THUMB_LOCK:
         cached = _THUMB_MEM.get(url)
         if cached is not None:
+            # 命中即移到字典末尾（最近使用），淘汰时从头删最久未用，形成真 LRU。
+            _THUMB_MEM.pop(url, None)
+            _THUMB_MEM[url] = cached
             return cached
     im = None
     if os.path.isfile(url):
@@ -243,10 +263,10 @@ def get_thumb(url: str, size: int = 44):
     if im is None:
         return None
     with _THUMB_LOCK:
-        if len(_THUMB_MEM) >= _THUMB_MEM_MAX:
+        _THUMB_MEM[url] = im
+        while len(_THUMB_MEM) > _THUMB_MEM_MAX:
             try:
                 _THUMB_MEM.pop(next(iter(_THUMB_MEM)), None)
             except Exception:
-                pass
-        _THUMB_MEM[url] = im
+                break
     return im

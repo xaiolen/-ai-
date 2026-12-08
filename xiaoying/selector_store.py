@@ -66,12 +66,6 @@ def _candidates_from_element(item: Dict[str, Any]) -> List[Dict[str, Any]]:
             if tag and tag in ("a", "button", "label", "span", "div"):
                 c["tag"] = tag
             cands.append(c)
-        # 4) 文本 + 标签，适合按钮/链接
-        if text:
-            c = _clean_candidate({"text": text}, "web", 4)
-            if tag and tag in ("a", "button", "label", "span", "div"):
-                c["tag"] = tag
-            cands.append(c)
     if item.get("source") == "uia":
         base = {k: sel.get(k) for k in ("name", "automation_id", "class_name", "control_type", "index")}
         # 1) 最严格：全部可用标识 + 类型

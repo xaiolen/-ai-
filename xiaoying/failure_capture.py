@@ -35,9 +35,16 @@ def capture_failure(run_id: str, index: int, step: Any, message: str = "",
                     "redacted": True})
     except Exception as e:
         out["error"] = str(e)
+    err_meta: Dict[str, Any] = {}
+    try:
+        from . import error_classify
+        ec = error_classify.classify(message)
+        err_meta = {"category": ec.get("category"), "label": ec.get("label")}
+    except Exception:
+        err_meta = {}
     try:
         meta = {**out, "run_id": run_id, "index": int(index), "message": str(message or "")[:2000],
-                "extra": extra or {}}
+                "error_class": err_meta, "extra": extra or {}}
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass

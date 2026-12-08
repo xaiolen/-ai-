@@ -620,8 +620,9 @@ class BrowserService:
         r = self.call("state", {}, timeout=10)
         return r
 
-    def click(self, text: str = "", selector: str = "", index: int = 0) -> Dict[str, Any]:
-        return self.call("click", {"text": text, "selector": selector, "index": index}, timeout=12)
+    def click(self, text: str = "", selector: str = "", index: int = 0,
+              timeout: Optional[float] = 12.0) -> Dict[str, Any]:
+        return self.call("click", {"text": text, "selector": selector, "index": index}, timeout=timeout)
 
     def click_xpath(self, xpath: str, index: int = 0) -> Dict[str, Any]:
         return self.call("click_xpath", {"xpath": xpath, "index": index}, timeout=15)
@@ -673,22 +674,39 @@ class BrowserService:
     def rows(self, max_rows: int = 50) -> Dict[str, Any]:
         return self.call("rows", {"max": int(max_rows)}, timeout=20)
 
-    def wait_for(self, text: str = "", selector: str = "", timeout: float = 20.0) -> Dict[str, Any]:
+    def wait_for(self, text: Any = "", selector: Any = "",
+                 timeout: float = 20.0) -> Dict[str, Any]:
+        """等待元素 / 文案出现。
+
+        selector / text 既接受单个字符串，也接受候选列表：任一命中即过。
+        文案匹配做归一化（去空白、小写），降低平台改版 / 多语言导致的文案偏差。
+        超时返回结构化缺口信息，供上层判空与台账记账。
+        """
+        sels = [selector] if isinstance(selector, str) and selector else list(selector or [])
+        texts = [text] if isinstance(text, str) and text else list(text or [])
         deadline = time.time() + max(1.0, timeout)
         last = None
         while time.time() < deadline:
-            if selector:
-                r = self.eval(f"!!document.querySelector({json.dumps(selector)})")
-                last = r.get("result")
-                if last:
-                    return {"ok": True, "found": True}
-            else:
-                r = self.eval(f"!!(document.body && document.body.innerText.includes({json.dumps(text)}))")
-                last = r.get("result")
-                if last:
-                    return {"ok": True, "found": True}
+            hit = False
+            if sels:
+                js = ("(()=>{const S=" + json.dumps(sels, ensure_ascii=False) +
+                      ";return S.some(s=>!!document.querySelector(s));})()")
+                r = self.eval(js)
+                last = bool(r.get("result"))
+                hit = last
+            elif texts:
+                js = ("(()=>{const n=s=>(s||'').replace(/\\s+/g,'').toLowerCase();"
+                      "const b=document.body?n(document.body.innerText):'';"
+                      "const T=" + json.dumps(texts, ensure_ascii=False) +
+                      ".map(n);return T.some(t=>b.includes(t));})()")
+                r = self.eval(js)
+                last = bool(r.get("result"))
+                hit = last
+            if hit:
+                return {"ok": True, "found": True}
             time.sleep(0.45)
-        return {"ok": False, "found": False, "error": "等待超时", "last": last}
+        return {"ok": False, "found": False, "error": "等待超时", "last": last,
+                "selector": selector or None, "text": text or None}
 
     def screenshot(self, path: str = "") -> Dict[str, Any]:
         p = Path(path) if path else (RUNTIME / "browser_shot.png")

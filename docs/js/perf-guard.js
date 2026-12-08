@@ -53,6 +53,7 @@
   }
 
   function judge() {
+    if (document.hidden) return;
     if (performance.now() - started < WARMUP || deltas.length < 30) return;
     var v = p95(deltas);
     if (v > LOW_P95) {
@@ -68,6 +69,11 @@
       okStreak = 0;
     }
   }
+
+  /* 回前台清空隐藏期攒下的过期帧，重新暖机判定，避免拿旧数据误降级 */
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { deltas.length = 0; started = performance.now(); lowStreak = 0; okStreak = 0; }
+  });
 
   setInterval(judge, CHECK_MS);
   requestAnimationFrame(sample);

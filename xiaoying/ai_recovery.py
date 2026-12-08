@@ -11,7 +11,7 @@ from .assistant import Assistant, Req, is_risky_step, scrub
 
 ACTIONS = ("retry", "re_locate", "rollback", "human")
 ACTION_LABELS = {"retry": "重试本步", "re_locate": "重新定位", "rollback": "回滚", "human": "转人工"}
-CAUSES = ("定位失败", "控件不可用", "权限不足", "数据不符", "超时", "应用崩溃")
+CAUSES = ("定位失败", "控件不可用", "权限不足", "数据不符", "超时", "应用崩溃", "额度不足")
 
 RECOVERY_SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -27,7 +27,7 @@ RECOVERY_SCHEMA: Dict[str, Any] = {
 
 CONSTRAINTS = [
     "诊断只能基于给定现场证据，不得臆测未提供的信息。",
-    "原因候选必须归类为：定位失败 / 控件不可用 / 权限不足 / 数据不符 / 超时 / 应用崩溃 六类之一。",
+    "原因候选必须归类为：定位失败 / 控件不可用 / 权限不足 / 数据不符 / 超时 / 应用崩溃 / 额度不足 七类之一。",
     "suggested_actions 只能取 retry / re_locate / rollback / human。",
     "只要存在任何不确定性，need_human 必须为 true。",
     "不得建议绕过权限、绕过验证码或修改系统安全设置。",

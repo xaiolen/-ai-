@@ -1400,10 +1400,18 @@ def _email_send(ctx, a, b):
         s = smtplib.SMTP_SSL(host, port, timeout=30)
     else:
         s = smtplib.SMTP(host, port, timeout=30); s.starttls()
-    if user and pwd:
-        s.login(user, pwd)
-    s.sendmail(sender, [x.strip() for x in (to + "," + str(a.get("cc") or "") + "," + str(a.get("bcc") or "")).split(",") if x.strip()], msg.as_string())
-    s.quit()
+    try:
+        if user and pwd:
+            s.login(user, pwd)
+        s.sendmail(sender, [x.strip() for x in (to + "," + str(a.get("cc") or "") + "," + str(a.get("bcc") or "")).split(",") if x.strip()], msg.as_string())
+    finally:
+        try:
+            s.quit()
+        except Exception:
+            try:
+                s.close()
+            except Exception:
+                pass
     return _store(ctx, b, True)
 
 
@@ -1454,7 +1462,14 @@ def _ftp_conn(ctx, a, b):
         except ImportError:
             return _err("SFTP 需要 paramiko，当前环境未安装")
         t = paramiko.Transport((host, port)); t.connect(username=a.get("user_name"), password=a.get("password"))
-        sftp = paramiko.SFTPClient.from_transport(t)
+        try:
+            sftp = paramiko.SFTPClient.from_transport(t)
+        except Exception:
+            try:
+                t.close()
+            except Exception:
+                pass
+            raise
         _STORE["ftp"] = {"kind": "sftp", "conn": sftp, "transport": t, "cwd": "/"}
     else:
         f = ftplib.FTP(); f.connect(host, port, timeout=_int(a.get("timeout", 30), 30))
@@ -1547,7 +1562,16 @@ def _ftp_rename(ctx, a, b):
 def _ftp_close(ctx, a, b):
     h = _STORE.pop("ftp", None)
     if h:
-        h["conn"].quit() if h["kind"] == "ftp" else h["conn"].close()
+        if h["kind"] == "ftp":
+            h["conn"].quit()
+        else:
+            h["conn"].close()
+            transport = h.get("transport")
+            if transport is not None:
+                try:
+                    transport.close()
+                except Exception:
+                    pass
     return _store(ctx, b, True)
 
 

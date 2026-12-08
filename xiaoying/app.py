@@ -1296,13 +1296,19 @@ class App(tk.Tk):
         self._cmd_search_job = self.after(140, self._render_cmds)
 
     def _op_match(self, op: Dict[str, Any], cat: str, kw: str) -> bool:
-        """指令命中：名称 / 类目 / 说明 / 别名任一包含关键词即可。"""
+        """指令命中：名称 / 类目 / 说明 / 别名任一包含关键词即可；
+        纯字母数字关键词再按中文首字母命中（如 txs 命中「填写输入框」）。"""
         if not kw:
             return True
         hay = [str(op.get("name") or ""), cat, str(op.get("desc") or "")]
         for al in (op.get("alias") or []):
             hay.append(str(al))
-        return any(kw in h.lower() for h in hay)
+        if any(kw in h.lower() for h in hay):
+            return True
+        if not any("一" <= c <= "鿿" for c in kw):
+            from . import pinyin_min
+            return any(pinyin_min.match_by_initial(h, kw) for h in hay)
+        return False
 
     def _render_cmds(self):
         C = theme.C

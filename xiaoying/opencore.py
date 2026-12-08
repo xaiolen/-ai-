@@ -389,7 +389,8 @@ class OpenCore:
         while not self._stop.is_set():
             job = self._claim()
             if not job:
-                time.sleep(1.0)
+                # 空闲退避到 2s 扫一次库；用停止事件等待，置位后能立即退出，不空睡满。
+                self._stop.wait(2.0)
                 continue
             self.log(f"开始执行作业 {job['name']}（第 {job.get('attempt') or 1} 次）", "ok")
             state, result = "failed", {}
@@ -657,3 +658,18 @@ class OpenCore:
             except Exception:
                 pass
             self._http = None
+        # 收口后台线程：join 带超时，正在跑的作业由 daemon 线程随进程退出兜底，不阻塞关闭。
+        for t in (self._worker, self._scheduler):
+            try:
+                if t and t.is_alive():
+                    t.join(timeout=2.0)
+            except Exception:
+                pass
+        try:
+            self.history.close()
+        except Exception:
+            pass
+        try:
+            self._conn.close()
+        except Exception:
+            pass

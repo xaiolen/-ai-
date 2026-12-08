@@ -134,5 +134,60 @@ class TestAgentMemory(unittest.TestCase):
         self.assertIn("自愈体", self.agent.report())
 
 
+class TestExtraStates(unittest.TestCase):
+    def test_empty_is_not_version_changed(self):
+        res = self_heal.diagnose(_page("暂无数据 暂无结果"), intent="rank_tab")
+        self.assertEqual(res["state"], "empty")
+        self.assertEqual(res["do"], "continue")
+
+    def test_quota_state(self):
+        res = self_heal.diagnose(_page("今日次数已用完，开通会员继续"))
+        self.assertEqual(res["state"], "quota")
+        self.assertEqual(res["do"], "human")
+
+    def test_forbidden_state(self):
+        res = self_heal.diagnose(_page("暂无权限查看该店铺"))
+        self.assertEqual(res["state"], "forbidden")
+        self.assertEqual(res["do"], "skip")
+
+    def test_new_captcha_words(self):
+        for text in ("请完成图形验证", "拼图验证", "点选文字"):
+            self.assertEqual(self_heal.diagnose(_page(text))["state"], "captcha")
+
+    def test_blocked_new_words(self):
+        for text in ("操作频繁", "请求过多", "网络繁忙"):
+            self.assertEqual(self_heal.diagnose(_page(text))["state"], "blocked")
+
+    def test_classify_body_pure_function(self):
+        self.assertEqual(self_heal.classify_body("今日次数已用完")["state"], "quota")
+        self.assertEqual(self_heal.classify_body("暂无权限查看")["state"], "forbidden")
+        self.assertEqual(self_heal.classify_body("暂无数据")["state"], "empty")
+        self.assertEqual(self_heal.classify_body("登录", url="https://x.com/login")["state"],
+                         "login_required")
+        self.assertEqual(self_heal.classify_body("正常的商品榜单内容")["state"], "")
+
+    def test_classify_body_garbage_does_not_raise(self):
+        for bad in (None, 0, [], {}, {"text": None}):
+            self.assertEqual(self_heal.classify_body(bad)["state"], "")
+
+
+class TestExtraIntents(unittest.TestCase):
+    def test_search_box_hit(self):
+        page = _page("搜索商品", [{"text": "搜索商品", "sel": ".q"}])
+        hit = self_heal.locate(page, "search_box")
+        self.assertTrue(hit["ok"])
+
+    def test_filter_panel_alias(self):
+        page = _page("高级筛选", [{"text": "高级筛选", "sel": ".f"}])
+        hit = self_heal.locate(page, "filter_panel")
+        self.assertTrue(hit["ok"])
+
+    def test_click_bonus_does_not_lower_threshold(self):
+        # 文本完全不相关，即使是 button 类型也不应被加权抬过线
+        page = _page("别的东西", [{"text": "别的东西", "sel": "#z", "tag": "button"}])
+        hit = self_heal.locate(page, "img_search_entry")
+        self.assertFalse(hit["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

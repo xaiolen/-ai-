@@ -23,6 +23,7 @@ from urllib.parse import urljoin
 from . import fastmoss_api, selection_store
 from . import imagefetch
 from . import page_eye
+from . import self_heal
 from . import swallow
 from . import zh_dom
 from .browser import browser
@@ -80,6 +81,30 @@ _BLOCK_HINTS = [
     ("开通会员", "该内容需要开通会员或更高权限解锁；当前账号看不到榜单。"),
     ("权限", "该内容需要更高权限解锁；当前账号看不到榜单。"),
 ]
+
+# 自愈归类状态 → 主链路阻断话术（补充 _BLOCK_HINTS 没覆盖的限流/额度/权限/新空态词）
+_STATE_BLOCK_MSG: Dict[str, str] = {
+    "captcha": "页面弹出人机验证；请手动完成验证后重跑。",
+    "blocked": "被平台限流或风控提示，先等一会儿再跑；持续出现请稍后重试。",
+    "login_required": "平台要求登录或登录状态失效；请在内置浏览器登录后重跑。",
+    "quota": "额度/套餐/次数不足；请人工确认后再继续。",
+    "forbidden": "当前账号没有查看该内容的权限，跳过并记录。",
+    "empty": "当前榜单为空（暂无数据）；请换国家/类目或稍后再试。",
+}
+def _block_message(text: str) -> str:
+    """页面文本是否命中阻断状态，返回人话话术；未命中返回空串。
+
+    先走既有 _BLOCK_HINTS，再用自愈归类补充限流/额度/权限/新空态词；加载中不阻断。
+    纯函数，便于脱离浏览器单测。
+    """
+    low = str(text or "").lower()
+    for kw, msg in _BLOCK_HINTS:
+        if kw in low:
+            return msg
+    state = self_heal.classify_body(text).get("state") or ""
+    return _STATE_BLOCK_MSG.get(state, "")
+
+
 IMAGE_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -824,6 +849,7 @@ def classify_reviews(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     good: List[Dict[str, Any]] = []
     bad: List[Dict[str, Any]] = []
     mid: List[Dict[str, Any]] = []
+    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
     for r in rows:
         # 平台自己给了情绪（郑和评论表第四格就是 好评/中评/差评）就以平台为准，
         # 没有星级时才退回到 classify 的关键词判断 —— 别把郑和标好的好评算成中立。
@@ -1101,6 +1127,8 @@ class SelectionPipeline:
         self.structure_changed = ""
         self.applied_category = self.category
         self.filter_fallback = False
+        # 兜底方式：parent=退回上级类目；all=一级也没生效、按全量采集；空=未兜底
+        self.fallback_kind = ""
         self.run_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
         self.store: Optional[selection_store.SelectionStore] = None
         self._pending_commits = 0      # 攒批提交计数（每 50 行或 2 秒落一次盘）
@@ -1591,12 +1619,17 @@ class SelectionPipeline:
         if region == "":
             raise RuntimeError("FastMoss API 缺少明确国家 code，已中止；不会用 MY 兜底。")
         category_id = ""
-        if self.category and self.category != "全部":
+        cat_path = [str(x) for x in (self.category1, self.category2, self.category3)
+                    if str(x or "").strip() and str(x).strip() not in ("全部", "全站")]
+        if not cat_path and self.category and self.category != "全部":
+            cat_path = [self.category]
+        if cat_path:
             cats = fastmoss_api.fetch_categories(region, key=key).get("categories") or []
-            category_id = next((c["id"] for c in cats if str(c.get("name")) == self.category), "")
+            target = cat_path[-1]
+            category_id = next((c["id"] for c in cats if str(c.get("name")) == target), "")
             if not category_id:
                 # 不能静默丢掉类目过滤，否则会把别的类目商品混进来。
-                raise RuntimeError(f"API 类目树里没找到“{self.category}”，改走网页类目筛选")
+                raise RuntimeError(f"API 类目树里没找到“{target}”，改走网页类目筛选")
         pagesize = 100
         start_page = (self.start_rank - 1) // pagesize + 1
         end_page = (self.end_rank - 1) // pagesize + 1
@@ -1771,11 +1804,7 @@ class SelectionPipeline:
                 self.log(f"OCR 复核失败：{e}", "warn")
 
         def _blocked(text: str) -> str:
-            low = text.lower()
-            for kw, msg in _BLOCK_HINTS:
-                if kw in low:
-                    return msg
-            return ""
+            return _block_message(text)
 
         # 一级：本地 OCR 规则判断（离线、不依赖模型服务）。
         if ocr_text.strip():
@@ -2118,20 +2147,31 @@ class SelectionPipeline:
                 self._apply_filter("国家/地区", self.country)
         else:
             self.log("国家/地区：全球/全部，不点筛选，直接采全量。")
-        if self.category and self.category not in ("全部", "全站"):
-            try:
-                self._apply_filter(cat_title, self.category)
-                self.applied_category = self.category
-            except RuntimeError as exc:
-                # 细分是人工猜的词，页面没有该标签时不能硬中止，也不能假装筛成功。
-                # 退回一级类目，并在每行“筛选口径”和日志里写清楚。
-                if self.category1 and self.category1 not in ("全部", self.category):
-                    self.log(f"细分类目“{self.category}”页面不支持，退回一级“{self.category1}”：{exc}", "warn")
-                    self._apply_filter(cat_title, self.category1)
-                    self.applied_category = self.category1
+        # 类目逐级：一级 → 二级 → 三级逐一点选；点不中的级别退回上一级，并在口径里标注。
+        cat_path = [str(x) for x in (self.category1, self.category2, self.category3)
+                    if str(x or "").strip() and str(x).strip() not in ("全部", "全站")]
+        if not cat_path and self.category and self.category not in ("全部", "全站"):
+            cat_path = [self.category]
+        if cat_path:
+            applied: List[str] = []
+            for node in cat_path:
+                try:
+                    self._apply_filter(cat_title, node)
+                    applied.append(node)
+                except RuntimeError as exc:
+                    # 细分是人工猜的词，页面没有该标签时不能硬中止，也不能假装筛成功。
+                    if applied:
+                        self.log(f"细分类目“{node}”页面不支持，退回“{applied[-1]}”：{exc}", "warn")
+                        self.applied_category = applied[-1]
+                        self.fallback_kind = "parent"
+                    else:
+                        self.log(f"一级类目“{node}”页面不支持，按全量处理：{exc}", "warn")
+                        self.applied_category = "全部"
+                        self.fallback_kind = "all"
                     self.filter_fallback = True
-                else:
-                    raise
+                    break
+            else:
+                self.applied_category = applied[-1]
         else:
             self.log(f"{cat_title}：全部，不点筛选。")
 
@@ -2546,7 +2586,14 @@ class SelectionPipeline:
         fallback = list_row(heads, item.get("cells") or [], self.platform, rank=rank,
                             rank_type=self.rank_type, country=self.country,
                             url=item.get("href") or "", extra_aliases=self._aliases)
-        fallback["筛选口径"] = self.applied_category + ("（细分未生效，已退回一级）" if self.filter_fallback else "")
+        if self.filter_fallback:
+            if self.fallback_kind == "all":
+                cat_suffix = "（类目未生效，按全量采集）"
+            else:
+                cat_suffix = "（细分未生效，已退回上级类目「%s」）" % self.applied_category
+        else:
+            cat_suffix = ""
+        fallback["筛选口径"] = self.applied_category + cat_suffix
         if item.get("img"):
             fallback["主图"] = self._download_image(rank, "", item["img"]) or item["img"]
         # 大脑：规则快路径之后，对仍缺失的榜单字段做语义补缺；失败保留规则结果。

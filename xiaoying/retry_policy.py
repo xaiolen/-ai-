@@ -29,6 +29,7 @@ FATAL_KEYWORDS = (
     "登录失效", "未登录", "登录态过期", "登录已失效", "会话过期",
     "未授权", "授权失败", "401", "403", "无权访问",
     "验证码", "captcha", "滑块",
+    "额度不足", "套餐到期", "次数用完", "余额不足", "配额耗尽", "会员专享",
     "二次确认未通过", "未确认，已跳过", "已拦截", "硬黑名单",
     "参数不全", "参数缺失", "配置不全", "缺少商品标识",
 )
@@ -91,7 +92,12 @@ def should_retry(attempt: int, reason: Any, policy: Mapping[str, Any]) -> bool:
     """
     if is_fatal_reason(reason):
         return False
-    max_tries = int(policy.get("max_tries", DEFAULTS["max_tries"]))
+    if not isinstance(policy, Mapping):
+        policy = DEFAULTS
+    try:
+        max_tries = int(policy.get("max_tries", DEFAULTS["max_tries"]))
+    except (TypeError, ValueError):
+        max_tries = DEFAULTS["max_tries"]
     return attempt < max_tries
 
 

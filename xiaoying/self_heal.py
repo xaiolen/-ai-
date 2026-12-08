@@ -55,6 +55,17 @@ INTENTS: Dict[str, Dict[str, Any]] = {
     },
     "export_btn": {"labels": ["导出", "下载表格", "导出数据", "导出CSV"], "kind": "click"},
     "next_page": {"labels": ["下一页", "加载更多", "查看更多"], "kind": "click"},
+    "search_box": {
+        "labels": ["搜索", "搜索商品", "搜一搜", "输入关键词", "商品搜索", "关键词搜索"],
+        "kind": "field",
+    },
+    "filter_panel": {
+        "labels": ["筛选", "筛选器", "筛选条件", "高级筛选", "条件筛选", "组合筛选"],
+        "kind": "click",
+    },
+    "shop_entry": {"labels": ["店铺", "店铺名称", "进店", "店铺主页", "查看店铺"], "kind": "click"},
+    "detail_entry": {"labels": ["详情", "查看详情", "查看", "进入商品", "商品详情"], "kind": "click"},
+    "close_btn": {"labels": ["关闭", "关闭弹窗", "返回", "收起"], "kind": "click"},
 }
 
 # 页面类型 → 出现即认得出来的标志文案（命中数越多越确定）
@@ -80,8 +91,29 @@ ADVICE: Dict[str, Dict[str, str]] = {
     "captcha": {"say": "遇到滑块/安全验证，需要人工点一下。", "do": "human"},
     "blocked": {"say": "被平台限流或风控提示，先等一会儿再跑。", "do": "cool_down"},
     "slow": {"say": "页面还没加载出内容，等它出来再找。", "do": "wait"},
+    "empty": {"say": "页面正常，但当前区块暂无数据（不是改版）。", "do": "continue"},
+    "quota": {"say": "额度/套餐/次数不足，先人工确认后再继续。", "do": "human"},
+    "forbidden": {"say": "当前账号没有查看权限，跳过并记录。", "do": "skip"},
     "unknown": {"say": "页面没认出来（可能是新版本或跳到了别处）。", "do": "human"},
 }
+
+# 各状态在页面正文里的命中词（归一化后做包含匹配）
+STATE_WORDS: Dict[str, List[str]] = {
+    "captcha": ["滑块", "拖动验证", "安全验证", "人机验证", "请完成验证",
+                "图形验证", "拼图验证", "点选文字", "短信验证", "验证码"],
+    "blocked": ["访问频繁", "请求过于频繁", "操作频繁", "请求过多", "请稍后再试",
+                "访问受限", "风控", "网络繁忙", "访问被拒绝"],
+    "login_required": ["扫码登录", "验证码登录", "密码登录", "请登录后", "请先登录",
+                       "立即登录", "登录后查看", "手机号登录", "账号登录"],
+    "quota": ["额度不足", "套餐到期", "次数用完", "今日次数已用完", "会员专享",
+              "开通会员", "余额不足", "配额已用完"],
+    "forbidden": ["暂无权限", "没有权限", "无权访问", "权限不足", "无查看权限", "禁止访问"],
+    "empty": ["暂无数据", "暂无结果", "没有找到相关", "无相关商品", "空空如也",
+              "暂无内容", "没有更多数据", "暂无商品"],
+}
+
+# 按钮/链接类意图优先匹配的控件类型；字段类意图不挑控件类型
+CLICK_TAGS = {"button", "a", "link", "span", "div", "li", "el-button", "el-link"}
 
 _SIM_OK = 0.62  # 模糊相似度阈值：低于它就当没找到，避免"认错东西"
 _MAX_NODES = 4000
@@ -173,33 +205,43 @@ def fingerprint(page: Any) -> Dict[str, Any]:
     return {"kind": best, "score": score, "hits": best_hits}
 
 
+def classify_body(body: Any, url: str = "") -> Dict[str, Any]:
+    """纯文本归类：登录/验证/限流/额度/权限/加载/空态。脱离页面对象，可被主链路复用。
+
+    永不抛异常；认不出返回空 state。强状态优先匹配，空态词面宽泛放最后，避免误判正常页。
+    """
+    try:
+        body_n = _norm(body)
+        url_n = _txt(url).lower()
+
+        def hit(state: str) -> Optional[str]:
+            for k in STATE_WORDS.get(state, []):
+                if _norm(k) and _norm(k) in body_n:
+                    return k
+            return None
+
+        # 强状态优先：验证 / 限流 / 登录 / 额度 / 权限
+        for state in ("captcha", "blocked", "login_required", "quota", "forbidden"):
+            w = hit(state)
+            if w:
+                return {"state": state, "why": "页面命中「%s」" % w}
+        if any(k in url_n for k in ("login", "passport", "signin")):
+            return {"state": "login_required", "why": "URL 指向登录页"}
+        if len(body_n) < 40 and any(k in body_n for k in ("加载", "loading", "请稍候")):
+            return {"state": "slow", "why": "页面仍在加载"}
+        # 空态放最后：词面宽泛，避免把正常页误判成空
+        w = hit("empty")
+        if w:
+            return {"state": "empty", "why": "页面出现空态提示「%s」" % w}
+        return {"state": "", "why": ""}
+    except Exception as e:  # 归类自身出错不阻断主流程
+        swallow.note("self_heal:classify_body", e)
+        return {"state": "", "why": ""}
+
+
 def _locale(page: Any) -> Dict[str, Any]:
-    """登录/验证码/限流/未加载这些"不是改版"的状态先排掉，别当改版去乱找。"""
-    body = _norm(_body(page))
-    url = _url(page)
-    if any(k in body for k in ("滑块", "拖动验证", "安全验证", "人机验证", "请完成验证")):
-        return {"state": "captcha", "why": "页面出现验证控件"}
-    if any(k in body for k in ("访问频繁", "请求过于频繁", "请稍后再试", "访问受限", "风控")):
-        return {"state": "blocked", "why": "平台提示访问频繁/受限"}
-    if any(
-        k in body
-        for k in (
-            "扫码登录",
-            "验证码登录",
-            "密码登录",
-            "请登录后",
-            "请先登录",
-            "立即登录",
-            "登录后查看",
-            "手机号登录",
-        )
-    ):
-        return {"state": "login_required", "why": "页面在要求登录"}
-    if any(k in url for k in ("login", "passport", "signin")):
-        return {"state": "login_required", "why": "URL 指向登录页"}
-    if len(body) < 40 and any(k in body for k in ("加载", "loading", "请稍候")):
-        return {"state": "slow", "why": "页面仍在加载"}
-    return {"state": "", "why": ""}
+    """登录/验证码/限流/未加载/空态这些"不是改版"的状态先排掉，别当改版去乱找。"""
+    return classify_body(_body(page), _url(page))
 
 
 def locate(page: Any, intent: str, stored: str = "") -> Dict[str, Any]:
@@ -233,12 +275,17 @@ def locate(page: Any, intent: str, stored: str = "") -> Dict[str, Any]:
             if key and (key == _norm(n["text"]) or key in _norm(n["text"])):
                 return {"ok": True, "node": n, "by": "alias", "score": 0.86}
 
-    best_node, best_score = None, 0.0
+    want_kind = str(spec.get("kind") or "")
+    best_node, best_score, best_adj = None, 0.0, -1.0
     for n in nodes:
         for label in labels:
             s = _sim(n["text"], label)
-            if s > best_score:
-                best_node, best_score = n, s
+            bonus = 0.0
+            if want_kind == "click" and n.get("tag") in CLICK_TAGS:
+                bonus = 0.05  # 同分优先按钮/链接；不抬达标阈值
+            adj = s + bonus
+            if adj > best_adj:
+                best_node, best_score, best_adj = n, s, adj
     if best_node is not None and best_score >= _SIM_OK:
         return {"ok": True, "node": best_node, "by": "fuzzy", "score": round(best_score, 2)}
     return {

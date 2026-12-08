@@ -35,6 +35,15 @@ def pin_data_dirs():
 
 pin_data_dirs()
 
+# C 层段错误 / 原生卡死时把栈落盘（pythonw 无 stderr，直接写日志文件）。
+try:
+    import faulthandler
+    _fh_dir = ROOT / "runtime" / "logs"
+    _fh_dir.mkdir(parents=True, exist_ok=True)
+    faulthandler.enable(file=open(_fh_dir / "faulthandler.log", "a", encoding="utf-8"))
+except Exception:
+    pass
+
 
 def enable_dpi_awareness():
     """让 Tk 按真实 DPI 渲染，避免 Windows 位数放大造成的发虚/像素感。

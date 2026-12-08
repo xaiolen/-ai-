@@ -319,7 +319,7 @@ def _pick_row(r: Dict[str, Any]) -> Dict[str, Any]:
 
 def _platform_meta(ui: Any) -> Dict[str, Any]:
     """当前平台的筛选项集合：网页的「数据源」切换后靠它重建榜单/国家/类目。"""
-    from . import selection_data
+    from . import selection_data, category_tree
 
     key = str(getattr(ui, "current_platform", "") or "fastmoss")
     meta = selection_data.PLATFORMS.get(key) or selection_data.PLATFORMS["fastmoss"]
@@ -332,7 +332,8 @@ def _platform_meta(ui: Any) -> Dict[str, Any]:
         "ranks": list(meta.get("rank_types") or []),
         "periods": list(meta.get("rank_periods") or []),
         "countries": countries,
-        "categories": list(meta.get("categories") or []),
+        "categories": category_tree.level1_with_all(key),
+        "category_tree": category_tree.to_frontend(key),
         "shops": list(meta.get("shop_types") or []),
         "has_api": bool(meta.get("has_api")),
     }
@@ -604,9 +605,26 @@ def _apply_filters(ui: Any, payload: Dict[str, Any]) -> None:
     plat = str(payload.get("platform") or "").strip()
     if plat and _set_platform(ui, plat):
         _push_meta(ui)
+    # 主键：子类目没随提交带上来时按「全部」清空，避免跨平台残留旧子类目。
     pairs = (("rank", "rank_var"), ("country", "country_var"),
-             ("cat", "category_var"), ("shop", "shop_type_var"))
+             ("cat", "category_var"), ("shop", "shop_type_var"),
+             ("cat2", "subcategory_var"), ("cat3", "subsubcategory_var"))
     for key, attr in pairs:
+        var = getattr(ui, attr, None)
+        if var is None:
+            continue
+        val = str(payload.get(key) or "").strip()
+        if not val and attr in ("subcategory_var", "subsubcategory_var"):
+            val = "全部"
+        if not val:
+            continue
+        try:
+            var.set(val)
+        except Exception as e:
+            swallow.note("web_actions:_apply_filters:324", e)
+    # 兼容旧参数名：仅在有值时覆盖，空值不动主键刚设好的结果。
+    legacy = (("category2", "subcategory_var"), ("category3", "subsubcategory_var"))
+    for key, attr in legacy:
         val = str(payload.get(key) or "").strip()
         var = getattr(ui, attr, None)
         if not val or var is None:
@@ -661,6 +679,22 @@ def _pick_platform(ui: Any, payload: Dict[str, Any]) -> None:
         toast(ui, f"没有这个数据源：{key}", "warn")
         return
     _push_meta(ui)
+
+
+def _sync_categories(ui: Any, payload: Dict[str, Any]) -> None:
+    """刷新平台类目树：FastMoss 走接口写缓存；郑和/飞瓜返回待采集状态。"""
+    from . import category_tree
+
+    plat = str(payload.get("platform")
+               or getattr(ui, "current_platform", "fastmoss") or "fastmoss")
+    res = category_tree.sync_fastmoss() if plat == "fastmoss" else category_tree.sync_web(plat)
+    if res.get("ok"):
+        toast(ui, f"类目已更新：{res.get('platform')} 共 {res.get('count')} 个一级类目", "info")
+        _push_meta(ui)
+    elif res.get("pending"):
+        toast(ui, str(res.get("reason") or "该平台类目需登录后采集"), "warn")
+    else:
+        toast(ui, f"类目拉取失败：{res.get('error') or '未知原因'}", "warn")
 
 
 def _want_platforms(payload: Dict[str, Any]) -> List[str]:
@@ -1465,6 +1499,7 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     # 选品
     "pick_start": lambda ui, p: _pick_start(ui, p),
     "pick_platform": lambda ui, p: _pick_platform(ui, p),
+    "sync_categories": lambda ui, p: _sync_categories(ui, p),
     "pick_resume": lambda ui, p: _pick_resume(ui),
     "pick_history": lambda ui, p: _pick_history(ui),
     "pick_pause": lambda ui, p: _pick_pause(ui),

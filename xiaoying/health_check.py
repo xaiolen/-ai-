@@ -42,8 +42,9 @@ def _r(item_id: str, name: str, ok: bool, detail: str, fix: str = "",
 # ---------------------------------------------------------------- 各项检查
 
 def check_dirs(auto_fix: bool) -> Dict[str, Any]:
-    need = ("runtime", "runtime/selection", "runtime/logs", "runtime/reports",
-            "runtime/tmp", "docs", "docs/js", "docs/pages")
+    need = ("runtime", "runtime/selection", "runtime/selection/images", "runtime/logs",
+            "runtime/reports", "runtime/tmp", "runtime/downloads", "runtime/crash",
+            "runtime/rates", "runtime/browser_data", "docs", "docs/js", "docs/pages")
     miss = [d for d in need if not (ROOT / d).exists()]
     if not miss:
         return _r("dirs", "关键目录", True, "齐全")
@@ -66,16 +67,90 @@ def check_python() -> Dict[str, Any]:
     return _r("python", "便携 Python", True, "存在")
 
 
-def check_deps() -> Dict[str, Any]:
+# 启动 / 核心采集必需；缺了对应主链路不可用
+CRITICAL_DEPS = (
+    ("PIL", "pillow"), ("mss", "mss"), ("pyautogui", "pyautogui"),
+    ("requests", "requests"), ("numpy", "numpy"), ("cv2", "opencv-python-headless"),
+    ("onnxruntime", "onnxruntime"), ("rapidocr_onnxruntime", "rapidocr-onnxruntime"),
+    ("playwright", "playwright"), ("openpyxl", "openpyxl"), ("lxml", "lxml"),
+)
+# 可选能力分支；缺了对应功能降级，不阻断启动
+OPTIONAL_DEPS = (
+    ("uiautomation", "uiautomation"), ("comtypes", "comtypes"),
+    ("webview", "pywebview"), ("win32com", "pywin32"), ("clr", "pythonnet"),
+    ("qrcode", "qrcode"), ("pypdf", "pypdf"), ("shapely", "shapely"),
+    ("websocket", "websocket-client"),
+)
+
+
+def _import_ok(mod: str) -> bool:
     import importlib
-    miss = []
-    for mod in ("playwright", "webview", "requests", "PIL"):
-        try:
-            importlib.import_module(mod)
-        except Exception:  # noqa: BLE001
-            miss.append(mod)
-    return _r("deps", "运行依赖", not miss,
-              "齐全" if not miss else "缺：" + "、".join(miss) + "（需要重装依赖，不自动装）")
+    try:
+        importlib.import_module(mod)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def check_deps() -> Dict[str, Any]:
+    miss_critical = [pkg for mod, pkg in CRITICAL_DEPS if not _import_ok(mod)]
+    miss_optional = [pkg for mod, pkg in OPTIONAL_DEPS if not _import_ok(mod)]
+    if not miss_critical and not miss_optional:
+        return _r("deps", "运行依赖", True, "必需 / 可选依赖齐全")
+    parts = []
+    if miss_critical:
+        parts.append("必需缺：" + "、".join(miss_critical))
+    if miss_optional:
+        parts.append("可选缺：" + "、".join(miss_optional) + "（降级可用）")
+    return _r("deps", "运行依赖", not miss_critical, "；".join(parts),
+              "需要按 requirements.txt 重装依赖，不自动装")
+
+
+def check_vcredist() -> Dict[str, Any]:
+    """检测 VC++ 运行库：便携目录优先，其次系统 System32/SysWOW64。
+
+    便携 py 只带 vcruntime140*，C++ 扩展（numpy/opencv/onnxruntime/pythonnet）
+    还需要 msvcp140*；干净系统没装 Redist 时这些扩展 import 即失败。
+    """
+    dlls = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll")
+    local_dirs = [ROOT / "py", ROOT / "py" / "DLLs", ROOT / "py" / "Lib" / "site-packages"]
+    windir = os.environ.get("WINDIR", r"C:\Windows")
+    sys_dirs = [Path(windir) / "System32", Path(windir) / "SysWOW64"]
+    missing = []
+    for dll in dlls:
+        found = any((d / dll).exists() for d in local_dirs if d) or \
+                any((s / dll).exists() for s in sys_dirs)
+        if not found:
+            missing.append(dll)
+    if not missing:
+        return _r("vcredist", "VC运行库", True, "msvcp140 系列就绪")
+    return _r("vcredist", "VC运行库", False,
+              "缺：" + "、".join(missing) + "（需装 VC++ 2015-2022 Redist，或把这些 DLL 放进 py 目录）")
+
+
+def check_model() -> Dict[str, Any]:
+    """离线读模型配置：只看配置是否齐，不联网探活（探活交给采集时的降级提示）。"""
+    try:
+        from . import config
+        cfg = config.load_config()
+        llm = cfg.get("llm") or {}
+        provider = llm.get("provider") or "local"
+        model = llm.get("model") or ""
+        base = llm.get("base_url") or ""
+        need_key = bool(llm.get("require_api_key"))
+        key = (llm.get("api_key") or "").strip()
+        notes = []
+        if need_key and not key:
+            notes.append("云端模型未填 api_key")
+        if not base:
+            notes.append("未配置模型端点")
+        detail = "provider=%s · model=%s" % (provider, model or "未设")
+        if notes:
+            detail += " · " + "；".join(notes)
+        return _r("model", "模型端点", not notes, detail,
+                  "在设置页填写端点与密钥" if notes else "")
+    except Exception as exc:  # noqa: BLE001
+        return _r("model", "模型端点", False, "读配置失败：%s" % exc)
 
 
 def check_db() -> Dict[str, Any]:
@@ -309,9 +384,9 @@ def check_browser_proc() -> Dict[str, Any]:
     return _r("proc", "后台进程", True, "%d 个 pythonw 进程（不为 0 属正常，宿主+界面各一个）" % n)
 
 
-CHECKS = (check_dirs, check_python, check_deps, check_db, check_tmp, check_locks,
-          check_config, check_fingerprint, check_version, check_webview, check_disk,
-          check_logs, check_backups, check_browser_proc)
+CHECKS = (check_dirs, check_python, check_deps, check_vcredist, check_model, check_db,
+          check_tmp, check_locks, check_config, check_fingerprint, check_version,
+          check_webview, check_disk, check_logs, check_backups, check_browser_proc)
 
 
 def run(auto_fix: bool = True, write_report: bool = True) -> Dict[str, Any]:

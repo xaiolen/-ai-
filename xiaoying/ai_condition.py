@@ -53,8 +53,18 @@ CONSTRAINTS = [
 
 
 def fingerprint(screen: Dict[str, Any]) -> str:
+    if not isinstance(screen, dict):
+        return ""
     els = screen.get("elements") or []
-    key = json.dumps([[e.get("control_id") or "", e.get("name") or ""] for e in els],
+    if not isinstance(els, list):
+        return ""
+
+    def _pair(e: Dict[str, Any]) -> List[str]:
+        if not isinstance(e, dict):
+            return ["", ""]
+        return [e.get("control_id") or "", e.get("name") or ""]
+
+    key = json.dumps([_pair(e) for e in els],
                      ensure_ascii=False, sort_keys=True)
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 
@@ -177,11 +187,17 @@ def _find_elements(name: str, screen: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def evaluate(assertion: Dict[str, Any], screen: Dict[str, Any]) -> Dict[str, Any]:
     """纯规则判定，模型不参与。返回 {verdict: pass|fail|unknown, reason, evidence}。"""
+    if not isinstance(assertion, dict):
+        return {"verdict": "unknown", "reason": "断言不是对象", "evidence": {}}
     et = assertion.get("expr_type")
     op = assertion.get("operator")
     target = str(assertion.get("target") or "")
     exp = assertion.get("expected")
     ev = {"target": target, "expr_type": et, "operator": op}
+    if et not in EXPR_TYPES:
+        return {"verdict": "unknown", "reason": f"未知表达式 {et}", "evidence": ev}
+    if et != "combine" and op not in OPERATORS[et]:
+        return {"verdict": "unknown", "reason": f"{et} 不支持 operator={op}", "evidence": ev}
 
     if et == "combine":
         children = assertion.get("children") or []
@@ -260,6 +276,8 @@ def evaluate(assertion: Dict[str, Any], screen: Dict[str, Any]) -> Dict[str, Any
 
 
 def target_field(assertion: Dict[str, Any]) -> str:
+    if not isinstance(assertion, dict):
+        return "value"
     return str((assertion.get("field") or "value"))
 
 

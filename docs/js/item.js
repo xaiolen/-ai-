@@ -261,7 +261,7 @@
       ? '<s style="color:#a1a1a6;font-weight:400">' + pf(it['售价上限'], it) + '</s>' : '';
     var img = state.data && state.data.img ? state.data.img : '';
     return '<div class="xid-h">'
-      + (img ? '<img class="xid-img" src="' + esc(img) + '" alt="">'
+      + (img ? '<img class="xid-img" src="' + esc(img) + '" alt="" onerror="this.style.visibility=\'hidden\'">'
         : '<div class="xid-img"></div>')
       + '<div class="xid-hm"><h3 class="xid-t">' + esc(txt(it['标题'])) + '</h3>'
       + '<div class="xid-k">'

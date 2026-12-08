@@ -22,7 +22,7 @@ def _num(v: Any) -> Optional[float]:
 
 
 def _direction(sales_inc: Optional[float]) -> str:
-    if sales_inc is None:
+    if not isinstance(sales_inc, (int, float)):
         return "未知"
     if sales_inc > 0:
         return "上升"

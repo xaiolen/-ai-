@@ -144,7 +144,30 @@ class GatewayServer:
         self.token = self._load_or_create_token()
         if not self.token:
             self.allow_actions = False
-        # 启动时把「危险开关」喊出来，别让它在配置里默默生效。
+        gateway = self
+
+        class Handler(_Handler):
+            server_ref = gateway
+
+        # 首选端口被占用时，向后顺延最多 5 个端口；都绑不上再抛可读错误。
+        last_err: Optional[Exception] = None
+        for offset in range(6):
+            candidate = self.port + offset
+            try:
+                self.httpd = ThreadingHTTPServer((self.host, candidate), Handler)
+                self.port = candidate
+                break
+            except OSError as exc:
+                last_err = exc
+                self.httpd = None
+        if self.httpd is None:
+            raise RuntimeError(
+                "网关端口 %d 绑定失败（可能被占用）：%s" % (self.port, last_err))
+        self.httpd.daemon_threads = True
+        self.thread = threading.Thread(target=self.httpd.serve_forever,
+                                       name="xiaoying-gateway", daemon=True)
+        self.thread.start()
+        # 绑定成功后再记日志，端口顺延情况下写真实端口。
         try:
             from . import app_log
             if self.allow_actions:
@@ -158,15 +181,6 @@ class GatewayServer:
                            f"网关 {self.url} 已启动 · token 文件 {self.token_file}")
         except Exception as e:
             swallow.note("gateway:145", e, level=swallow.MANUAL)
-        gateway = self
-
-        class Handler(_Handler):
-            server_ref = gateway
-
-        self.httpd = ThreadingHTTPServer((self.host, self.port), Handler)
-        self.httpd.daemon_threads = True
-        self.thread = threading.Thread(target=self.httpd.serve_forever, name="xiaoying-gateway", daemon=True)
-        self.thread.start()
         return self.url
 
     def stop(self) -> None:

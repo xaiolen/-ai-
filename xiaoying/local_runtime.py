@@ -143,11 +143,17 @@ def start_server(root: str | os.PathLike, models_dir: Optional[str] = None,
     creation = 0
     if sys.platform == "win32":
         creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    f = None
     try:
         f = open(log_path, "ab", buffering=0)
         proc = subprocess.Popen([exe, "serve"], stdout=f, stderr=subprocess.STDOUT,
                                 env=_env(models_dir), creationflags=creation)
     except Exception as e:
+        if f is not None:
+            try:
+                f.close()
+            except Exception:
+                pass
         return {"ok": False, "error": f"启动 ollama serve 失败：{e}"}
     st = wait_health(host, timeout=45)
     return {"ok": bool(st.get("ok")), "started": True, "pid": proc.pid,

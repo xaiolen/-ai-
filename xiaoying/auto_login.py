@@ -100,7 +100,7 @@ _JS_PANEL = r"""
 _JS_LOGGED = r"""
 (() => {
   const txt = (document.body && document.body.innerText) || '';
-  const out = /退出登录|注销|个人中心|会员中心|我的账号|工作台|控制台|Dashboard|My account|Log out/i.test(txt);
+  const out = /退出登录|退出|注销|个人中心|账户中心|账号中心|会员中心|我的账号|我的主页|工作台|控制台|店铺管理|商品管理|数据看板|个人主页|Profile|Account|Dashboard|My account|Log out|Sign out/i.test(txt);
   return JSON.stringify({logged: out});
 })()
 """

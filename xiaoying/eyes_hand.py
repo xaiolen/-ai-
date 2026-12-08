@@ -99,9 +99,29 @@ def mark_drift(target: str, shot) -> None:
         _save(data)
 
 
+def _anchor_box(shot, target: str) -> Optional[Box]:
+    """OCR/视觉都没命中时，用历史锚点的相对坐标还原一个兜底框。
+
+    锚点只作最后手段：坐标可能已漂移，调用方仍需靠点击后复核判断是否真点中。
+    """
+    old = _load().get(_key(shot, target))
+    if not old:
+        return None
+    rx, ry = old.get("rx"), old.get("ry")
+    if rx is None or ry is None:
+        return None
+    bw = max(20, int(old.get("w") or 40))
+    bh = max(12, int(old.get("h") or 20))
+    cx, cy = int(float(rx) * shot.width), int(float(ry) * shot.height)
+    return (cx - bw // 2, cy - bh // 2, cx + bw // 2, cy + bh // 2)
+
+
 # ------------------------------------------------------------------ 眼睛
 def eyes(ctx, shot, target: str, hint: str = "") -> Dict[str, Any]:
-    """返回 {box, source, drift}；box 为屏幕坐标 (x1,y1,x2,y2)，找不到为 None。"""
+    """返回 {box, source, drift}；box 为屏幕坐标 (x1,y1,x2,y2)，找不到为 None。
+
+    定位顺序：OCR 精确词 → 视觉 grounding → 历史锚点坐标兜底。
+    """
     box: Optional[Box] = None
     source = ""
     try:
@@ -116,6 +136,9 @@ def eyes(ctx, shot, target: str, hint: str = "") -> Dict[str, Any]:
             source = source or ("vision" if box else "")
         except Exception:
             box = None
+    if box is None:
+        box = _anchor_box(shot, target)
+        source = source or ("anchor" if box else "")
     drift = _drift_of(shot, target, box) if box else None
     return {"box": box, "source": source, "drift": drift}
 

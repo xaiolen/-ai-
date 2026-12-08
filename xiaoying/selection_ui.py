@@ -30,6 +30,7 @@ except Exception:  # 极少数精简运行库缺少 Pillow 时，主页退回纯
     ImageOps = None
 
 from . import fastmoss_api, selection_data, selection_store, selection_calibration, theme, __version__
+from . import category_tree
 from . import app_log
 from . import swallow
 from .vtable import VirtualTable
@@ -1323,6 +1324,8 @@ class Workbench(tk.Toplevel):
         cv = self.home
         cv.delete("radarbase")
         n = len(labels)
+        if not n:
+            return
         vals = list(vals) if vals else []
         step = 360.0 / n
         ang0 = -90.0
@@ -5480,12 +5483,10 @@ class Workbench(tk.Toplevel):
         self.subcat_btns = {}
         self.subsubcat_btns = {}
         self.subsubcategory_var.set("全部")
-        if self.current_platform != "fastmoss":
-            return
-        subs = selection_data.FASTMOSS_SUBCATEGORIES.get(self.category_var.get(), {})
+        subs = category_tree.children(self.current_platform, self.category_var.get())
         if not subs:
             return
-        options = ["全部"] + list(subs.keys())
+        options = ["全部"] + subs
         self.subcategory_var.set("全部")
         self.subcat_btns = _section(self.subcat_holder, "二级类目", options,
                                     self.subcategory_var, self._pick_subcategory,
@@ -5498,18 +5499,14 @@ class Workbench(tk.Toplevel):
         for w in self.subsubcat_holder.winfo_children():
             w.destroy()
         self.subsubcat_btns = {}
-        if self.current_platform != "fastmoss":
-            return
-        subs = selection_data.FASTMOSS_SUBCATEGORIES.get(self.category_var.get(), {})
-        if not isinstance(subs, dict):
-            return
         level2 = self.subcategory_var.get()
         if level2 in ("", "全部"):
             return
-        level3 = subs.get(level2) or []
+        level3 = category_tree.children(self.current_platform,
+                                        self.category_var.get(), level2)
         if not level3:
             return
-        options = ["全部"] + list(level3)
+        options = ["全部"] + level3
         self.subsubcategory_var.set("全部")
         self.subsubcat_btns = _section(self.subsubcat_holder, "三级类目", options,
                                        self.subsubcategory_var, self._pick_subsubcategory,
@@ -5706,13 +5703,10 @@ class Workbench(tk.Toplevel):
             "rank_type": self.rank_var.get(),
             "period": self.period_var.get() if self.current_platform == "zhenghe" else "",
             "country": self.country_var.get(),
-            "category": (self.subsubcategory_var.get()
-                         if self.current_platform == "fastmoss"
-                         and self.subsubcategory_var.get() not in ("", "全部")
-                         else self.subcategory_var.get()
-                         if self.current_platform == "fastmoss"
-                         and self.subcategory_var.get() not in ("", "全部")
-                         else self.category_var.get()),
+            "category": next((v for v in (self.subsubcategory_var.get(),
+                                          self.subcategory_var.get())
+                              if v not in ("", "全部")),
+                             self.category_var.get()),
             "category1": self.category_var.get(),
             "category2": self.subcategory_var.get(),
             "category3": self.subsubcategory_var.get(),

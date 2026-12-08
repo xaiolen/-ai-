@@ -37,6 +37,7 @@
     this.widths = _loadWidths(this.colKey);
     this.start = -1; this.end = -1; this.raf = 0;
     this.table = null; this.tbody = null; this.headH = 38;
+    this._onScroll = null; this._onResize = null;
     this.mount();
   }
 
@@ -100,12 +101,24 @@
     var self = this;
     if(!this._wired){
       this._wired = true;
-      h.addEventListener('scroll', function(){ self.schedule(); }, { passive: true });
-      window.addEventListener('resize', function(){
+      this._onScroll = function(){ self.schedule(); };
+      this._onResize = function(){
         self.headH = self.table ? self.table.tHead.offsetHeight || 38 : 38;
-        self.render(true);
-      });
+        self.schedule();
+      };
+      h.addEventListener('scroll', this._onScroll, { passive: true });
+      window.addEventListener('resize', this._onResize);
     }
+  };
+
+  /* 重建 / 卸载时解绑 host 滚动与窗口尺寸监听，避免闭包持有旧实例累积。 */
+  XYTable.prototype.destroy = function(){
+    if(this.host && this._onScroll) this.host.removeEventListener('scroll', this._onScroll);
+    if(this._onResize) window.removeEventListener('resize', this._onResize);
+    this._onScroll = null;
+    this._onResize = null;
+    this.table = null;
+    this.tbody = null;
   };
 
   /* 列宽：colgroup 承载各列宽度，宽表按固定布局严格对齐。

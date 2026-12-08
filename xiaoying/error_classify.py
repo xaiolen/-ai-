@@ -45,6 +45,13 @@ _RULES: List[Dict[str, Any]] = [
         "advice": "降低并发 / 等待站点冷却后再采",
     },
     {
+        "category": "quota",
+        "keywords": ["额度不足", "套餐到期", "次数用完", "余额不足", "配额耗尽",
+                     "会员专享", "quota", "insufficient balance", "usage limit"],
+        "label": "额度 / 套餐不足",
+        "advice": "确认账号额度或套餐后再继续，不自动重试",
+    },
+    {
         "category": "network",
         "keywords": ["超时", "timeout", "timed out", "timed-out", "连接拒绝",
                      "connection refused", "network", "断网", "dns",
