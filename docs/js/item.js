@@ -102,6 +102,7 @@
   var CUR_SYM = { IDR: 'Rp', VND: '₫', USD: '$', MYR: 'RM', THB: '฿', PHP: '₱', SGD: 'S$', BRL: 'R$' };
   function curSym(it) {
     var code = String((it && it['币种']) || state.cur || '').toUpperCase();
+    if (!code && state.platform === 'fastmoss') code = 'MYR';
     return CUR_SYM[code] || (code ? '' : '');
   }
   function cur(it) { var s = curSym(it); return s ? s + ' ' : ''; }
@@ -274,7 +275,8 @@
       + '<div class="xid-hb">'
       + '<button class="xid-x" data-xid="close" title="关闭">×</button>'
       + '<button class="xid-btn" data-xid="tiktok">打开 TikTok 商品主页</button>'
-      + '<button class="xid-btn pri" data-xid="fetch">抓取详情</button>'
+      + (state.platform === 'zhenghe'
+        ? '<button class="xid-btn pri" data-xid="fetch">抓取详情</button>' : '')
       + '</div></div>';
   }
 
@@ -468,6 +470,24 @@
         + esc((d && d.why) || '正在读本机商品库…') + '</div></div>';
     }
     var it = d.item || {};
+    /* 每个来源能给的字段不一样：郑和有曝光/转化/投流/评论归类，FastMoss 只有榜单那几列。
+       不把郑和的区块套到 FastMoss 头上显示一排「—」，缺的就说清楚这个来源不提供。 */
+    var src = state.platform || (d.platform || '');
+    if (src !== 'zhenghe') {
+      var rows = [['排名', txt(it['排名'])], ['国家/地区', txt(it['国家/地区'])],
+      ['店铺', txt(it['店铺'])], ['类目', txt(it['类目'])],
+      ['售价', it['售价下限'] ? pf(it['售价下限'], it) : '—'],
+      ['佣金', it['佣金比例'] ? pctv(it['佣金比例']) : '—'],
+      ['近 7 天销量', int(it['近7天销量'])], ['近 7 天销售额', it['近7天销售额'] ? cur(it) + money(it['近7天销售额']) : '—'],
+      ['总销量', int(it['总销量'])], ['总销售额', it['总销售额'] ? cur(it) + money(it['总销售额']) : '—']];
+      return '<div class="xid-sec"><h4>榜单数据</h4><div class="xid-tb"><table><tbody>'
+        + rows.map(function (r) {
+          return '<tr><td class="ads-s">' + esc(r[0]) + '</td><td>' + esc(String(r[1])) + '</td></tr>';
+        }).join('') + '</tbody></table></div>'
+        + '<div class="xid-empty" style="margin-top:12px">这个来源只采到榜单行：曝光量、转化率、'
+        + '关联达人/视频/直播明细、投流、评论都不在榜单页上，所以这里不显示，也不拿空值冒充 0。'
+        + '要这些指标请换成郑和来源的同一商品。</div></div>';
+    }
     return overviewHTML(it) + trendHTML() + shareHTML(it)
       + adHTML(it) + reviewsHTML();
   }
@@ -477,7 +497,8 @@
       + bodyHTML() + '</div><div class="xid-foot">'
       + '<span>商品ID ' + esc(state.pid || '—') + '</span>'
       + '<span style="flex:1"></span>'
-      + '<button class="xid-btn" data-xid="reviews">抓评论</button>'
+      + (state.platform === 'zhenghe'
+        ? '<button class="xid-btn" data-xid="reviews">抓评论</button>' : '')
       + '</div>';
     bindChart(root);
     bind(root);

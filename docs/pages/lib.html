@@ -230,10 +230,21 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 .lib-empty-t{font-size:15px;color:var(--ink,#f5f5f7);font-weight:600;letter-spacing:.2px}
 .lib-empty-s{font-size:12.5px;color:var(--ink3,#86868b);line-height:1.7;max-width:420px;white-space:normal;overflow-wrap:anywhere}
 .lib-empty-a{display:flex;gap:10px;margin-top:8px}
+/* 来源切换：郑和与 FastMoss 字段根本不是一套，列要跟着来源换 */
+.src-tabs{display:inline-flex;gap:2px;padding:2px;border-radius:999px;background:#f0f0f2}
+.src-tab{border:0;background:transparent;border-radius:999px;padding:5px 12px;font-size:12.5px;
+  color:#6e6e73;cursor:pointer;font-family:inherit;transition:background .16s,color .16s;white-space:nowrap}
+.src-tab:hover{color:#1d1d1f}
+.src-tab.on{background:#fff;color:#1d1d1f;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.src-tab b{font-weight:600;color:#86868b;margin-left:4px;font-variant-numeric:tabular-nums}
+.src-tab.on b{color:#0071e3}
+.src-badge{display:inline-block;font-size:11px;line-height:1.5;padding:1px 7px;border-radius:999px;
+  background:#f0f0f2;color:#6e6e73;white-space:nowrap}
+.src-badge.zh{background:#eaf3fe;color:#0071e3}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.74">
+<link rel="stylesheet" href="../css/app.css?v=3.24.78">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.74"></script>
+<script src="../js/xy-extra.js?v=3.24.78"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -278,7 +289,7 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
         <button class="btn sm gh" style="color:var(--bad)" id="lib-del-btn">删除选中</button>
 <button class="btn sm gh" id="lib-restore-btn" title="放回上次删掉的商品">恢复删除</button>
         <div class="sp">
-          <span class="fld"><label>平台</label><select class="inp" style="width:118px"><option>全部平台</option><option>TikTok 马来西亚</option><option>TikTok 泰国</option><option>抖音</option></select></span>
+          <span class="fld"><label>来源</label><span class="src-tabs" id="lib-src"></span></span>
           <span class="fld"><input class="inp" style="width:210px" placeholder="搜索标题 / 类目 / 达人"></span>
           <button class="btn sm" id="lib-cols">列</button>
           <button class="btn sm" id="lib-density">紧凑</button>
@@ -308,7 +319,43 @@ function libKey(r, i){
 function renderTables(){
   var LIB_ROWS = Array.isArray(window.__LIB_ROWS) ? window.__LIB_ROWS : [];
   window.__LIB_ROWS = LIB_ROWS;
-  var libHead = ['','主图','商品标题','店铺','#销量','#销售额','#售价','#曝光量','#转化率','#关联达人','#关联视频','#关联直播','#佣金','#总销量','#上架时间','销量趋势','操作'];
+  /* 每个来源字段本来就不同：郑和有曝光/转化/达人视频直播，FastMoss 只有榜单那几列。
+     不硬拉成同一套列，按来源切表头；「全部」只放两家都有的通用列。 */
+  var SRC_NAME = {zhenghe: '郑和', fastmoss: 'FastMoss'};
+  var COLS = ['chk', 'img', 'title', 'src', 'shop', 'cat', 'com', 'sale', 'gmv', 'price',
+    'imp', 'cvr', 'daren', 'video', 'live', 'total', 'gmvAll', 'launch', 'trend', 'act'];
+  var LABEL = {chk: '', img: '主图', title: '商品标题', src: '来源', shop: '店铺', cat: '类目',
+    com: '佣金', sale: '销量', gmv: '近30天销售额', price: '售价', imp: '曝光量', cvr: '转化率',
+    daren: '关联达人', video: '关联视频', live: '关联直播', total: '总销量',
+    gmvAll: '总销售额', launch: '上架时间', trend: '销量趋势', act: '操作'};
+  var SCHEMAS = {
+    all: ['chk', 'img', 'title', 'src', 'shop', 'cat', 'com', 'sale', 'gmv', 'total', 'launch', 'act'],
+    zhenghe: ['chk', 'img', 'title', 'shop', 'sale', 'gmv', 'price', 'imp', 'cvr', 'daren',
+      'video', 'live', 'com', 'total', 'launch', 'trend', 'act'],
+    fastmoss: ['chk', 'img', 'title', 'shop', 'cat', 'com', 'sale', 'gmv', 'price', 'total', 'gmvAll', 'act']
+  };
+  window.__LIB_SRC = window.__LIB_SRC || '';
+  var src = SCHEMAS[window.__LIB_SRC] ? window.__LIB_SRC : '';
+  var colIds = SCHEMAS[src] || SCHEMAS.all;   /* 全部来源走通用列，别拿空 key 去查 */
+  function headOf(key){
+    return (SCHEMAS[key] || SCHEMAS.all).map(function(id){
+      /* 郑和的销量是 30 天口径、FastMoss 只有 7 天，表头就把口径写清楚 */
+      if(id === 'sale') return key === 'fastmoss' ? '#销量 7天'
+        : (key === 'zhenghe' ? '#销量 30天' : '#销量');
+      if(id === 'gmv') return key === 'fastmoss' ? '#销售额 7天'
+        : (key === 'zhenghe' ? '#销售额 30天' : '#销售额');
+      return (id === 'shop' ? '店铺' : LABEL[id] || '');
+    }).map(function(t){ return t ? (['佣金','销量','销售额','总销量','总销售额','曝光量','转化率',
+      '关联达人','关联视频','关联直播','售价'].indexOf(t.replace(/^#?/, '')) >= 0 ? t : t) : t; });
+  }
+  var libHead = headOf(src);
+  /* 当前来源下的行（保留原表下标：删除/双击都还按 __LIB_ROWS 的下标走） */
+  var VIEW = [], vMap = [];
+  (function(){
+    LIB_ROWS.forEach(function(r, i){
+      if(!src || (r.platform || '') === src){ VIEW.push(r); vMap.push(i); }
+    });
+  })();
   /* 大数字压成「1.12亿 / 4020万」：印尼盾这种十位数直接写出来既占宽又读不出量级，
    列宽一屏就看完了，前提是每格都是人能一眼读出大小的写法。原值留在 title 里。 */
   function fmt(v){
@@ -329,7 +376,8 @@ function renderTables(){
     return '<span class="num" title="' + String(v) + '">' + shown + '</span>';
   }
   function build(i){
-    var r = LIB_ROWS[i] || {}, k = libKey(r, i), on = !!window.__LIB_SEL[k];
+    var r = VIEW[i] || {}, oi = (vMap[i] !== undefined ? vMap[i] : i);
+    var k = libKey(r, oi), on = !!window.__LIB_SEL[k];
     var img = r.img || '';
     var imgCell = img
       ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="" onerror="this.style.visibility=\'hidden\'">'
@@ -343,23 +391,31 @@ function renderTables(){
       ? ('<span class="num price" title="' + (r.price2 && parseFloat(r.price2) > parseFloat(r.price)
         ? '价格区间 ' + r.price + ' ~ ' + r.price2 : '售价 ' + r.price) + '"><b>' + r.price + '</b></span>')
       : '<span class="num">—</span>';
-    return ['<input type="checkbox" class="lib-chk" data-i="' + i + '" data-k="' + k + '"' + (on ? ' checked' : '') + '>',
-      imgCell,
-      '<span class="clamp">' + (r.title||'') + '</span>',
-      shop,
-      '<span class="num" title="' + (r.saleTag ? '近 ' + r.saleTag + '：' + (r.sale || '') : '暂无销量数据') + '">' + fmt(r.sale) + '</span>',
-      '<span class="num" title="' + (r.gmvTag ? '近 ' + r.gmvTag + '：' + (r.gmv30 || '') : '暂无销售额数据') + '">' + fmt(r.gmv30) + '</span>',
-      priceCell,
-      numCell(r.imp),
-      '<span class="num">' + (r.cvr ? (isFinite(parseFloat(r.cvr)) ? parseFloat(r.cvr).toFixed(2) + '%' : r.cvr) : '—') + '</span>',
-      '<span class="num">' + (r.daren ? (r.darenNew ? fmt(r.darenNew) + '/' + fmt(r.daren) : fmt(r.daren)) : '—') + '</span>',
-      '<span class="num">' + (r.video ? (r.videoNew ? fmt(r.videoNew) + '/' + fmt(r.video) : fmt(r.video)) : '—') + '</span>',
-      '<span class="num">' + (r.live ? (r.liveNew ? fmt(r.liveNew) + '/' + fmt(r.live) : fmt(r.live)) : '—') + '</span>',
-      '<span class="num">' + blank(r.com) + '</span>',
-      numCell(r.total),
-      '<span class="num">' + blank(String(r.launch||'').slice(0,10)) + '</span>',
-      spark(r.trend),
-      '<a class="lnk" href="javascript:void(0)" data-act="lib_img_search" data-i="' + i + '">搜同款</a>'];
+    var srcTag = '<span class="src-badge' + ((r.platform || '') === 'zhenghe' ? ' zh' : '')
+      + '">' + (SRC_NAME[r.platform] || r.platform || '—') + '</span>';
+    var cells = {
+      chk: '<input type="checkbox" class="lib-chk" data-i="' + oi + '" data-k="' + k + '"' + (on ? ' checked' : '') + '>',
+      img: imgCell,
+      title: '<span class="clamp">' + (r.title||'') + '</span>',
+      src: srcTag,
+      shop: shop,
+      cat: '<span class="clamp">' + blank(r.cat) + '</span>',
+      com: '<span class="num">' + blank(r.com) + '</span>',
+      sale: '<span class="num" title="' + (r.saleTag ? '近 ' + r.saleTag + '：' + (r.sale || '') : '该来源未给销量') + '">' + fmt(r.sale) + '</span>',
+      gmv: '<span class="num" title="' + (r.gmvTag ? '近 ' + r.gmvTag + '：' + (r.gmv30 || '') : '该来源未给销售额') + '">' + fmt(r.gmv30) + '</span>',
+      price: priceCell,
+      imp: numCell(r.imp),
+      cvr: '<span class="num">' + (r.cvr ? (isFinite(parseFloat(r.cvr)) ? parseFloat(r.cvr).toFixed(2) + '%' : r.cvr) : '—') + '</span>',
+      daren: '<span class="num">' + (r.daren ? (r.darenNew ? fmt(r.darenNew) + '/' + fmt(r.daren) : fmt(r.daren)) : '—') + '</span>',
+      video: '<span class="num">' + (r.video ? (r.videoNew ? fmt(r.videoNew) + '/' + fmt(r.video) : fmt(r.video)) : '—') + '</span>',
+      live: '<span class="num">' + (r.live ? (r.liveNew ? fmt(r.liveNew) + '/' + fmt(r.live) : fmt(r.live)) : '—') + '</span>',
+      total: numCell(r.total),
+      gmvAll: numCell(r.gmv),
+      launch: '<span class="num">' + blank(String(r.launch||'').slice(0,10)) + '</span>',
+      trend: spark(r.trend),
+      act: '<a class="lnk" href="javascript:void(0)" data-act="lib_img_search" data-i="' + oi + '">搜同款</a>'
+    };
+    return colIds.map(function(id){ return cells[id] || ''; });
   }
   function blank(v){ return (v === undefined || v === null || v === '') ? '—' : v; }
   /* 迷你折线：只用抓到的趋势点，没有就给一条灰线，不画假波动 */
@@ -391,16 +447,49 @@ function renderTables(){
     + '<button class="btn pri" data-goto="selection">去半自动选品</button>'
     + '<button class="btn gh" data-act="lib_backup">备份数据库</button>'
     + '</div></div>';
-  if(window.__libVT && window.__libVT.tbody && LIB_ROWS.length){
-    window.__libVT.refresh(LIB_ROWS.length, build);
-  } else {
-    window.__libVT = xyTable('lib-table', libHead, build, LIB_ROWS.length, { emptyHTML: emptyHTML });
+  /* 来源切页：切了就换表头和数据，不把两家的列混在一张表里 */
+  function srcTabsHTML(){
+    var cnt = {all: LIB_ROWS.length};
+    LIB_ROWS.forEach(function(r){
+      var p = r.platform || '';
+      cnt[p] = (cnt[p] || 0) + 1;
+    });
+    var list = [['', '全部', cnt.all], ['zhenghe', '郑和', cnt.zhenghe || 0],
+      ['fastmoss', 'FastMoss', cnt.fastmoss || 0]];
+    return list.map(function(x){
+      var on = (src === x[0]);
+      return '<button class="src-tab' + (on ? ' on' : '') + '" data-src="' + x[0] + '"'
+        + (x[2] ? '' : ' style="opacity:.55"') + '>' + x[1] + '<b>' + x[2] + '</b></button>';
+    }).join('');
   }
-  /* 商品库默认也是精简视图：主图/标题/站点/价格/销量/AI 分 */
+  var tabsEl = el('lib-src');
+  if(tabsEl){
+    tabsEl.innerHTML = srcTabsHTML();
+    if(!tabsEl.__bound){
+      tabsEl.__bound = 1;
+      tabsEl.addEventListener('click', function(e){
+        var b = e.target.closest('.src-tab');
+        if(!b) return;
+        var v = b.getAttribute('data-src') || '';
+        if(v === src) return;
+        window.__LIB_SRC = v;
+        window.__libVT = null;                 /* 表头变了，整张重建 */
+        el('lib-table').innerHTML = '';
+        renderTables();
+      });
+    }
+  }
+  if(window.__libVT && window.__libVT.tbody && VIEW.length){
+    window.__libVT.refresh(VIEW.length, build);
+  } else {
+    if(window.__libVT === null) el('lib-table').innerHTML = '';
+    window.__libVT = xyTable('lib-table', libHead, build, VIEW.length, { emptyHTML: emptyHTML });
+  }
+  /* 列开关按来源各存一份，切来源不会把郑和的列设置套到 FastMoss 上 */
   try {
     if(window.xyApplyCols && window.__libVT && window.__libVT.table){
-      window.xyApplyCols(window.__libVT.table, 'xy.lib.cols.v2',
-        ['列1','主图','商品标题','店铺','销量','销售额','售价','曝光量','转化率','关联达人','关联视频','关联直播','佣金','总销量','上架时间','销量趋势','操作']);
+      window.xyApplyCols(window.__libVT.table, 'xy.lib.cols.v5.' + (src || 'all'),
+        libHead.map(function(h){ return String(h).replace(/[▲▼↑↓\s#]/g, ''); }));
     }
   } catch(e){}
 
@@ -428,7 +517,7 @@ function renderTables(){
   var pct = document.getElementById('lib-kpi-active-pct');
   if(pct) pct.textContent = (n ? (active / n * 100) : 0).toFixed(1) + '%';
   var tot = document.getElementById('lib-total');
-  if(tot) tot.textContent = n;
+  if(tot) tot.textContent = (src ? VIEW.length : n);
 }
 /* 后端真实行回灌：Python 导航完成后注入 __LIB_ROWS 并重渲染商品库表 */
 window.__hydrateLib = function(rows){
@@ -486,10 +575,18 @@ document.addEventListener('click', function(e){
   var all = document.getElementById('lib-check-all');
   var host = document.getElementById('lib-table');
   function selCount(){ return Object.keys(window.__LIB_SEL || {}).length; }
+  /* 全选只作用于当前来源页：在郑和页点全选不能把 FastMoss 的行也勾上 */
+  function viewPairs(){
+    var s = window.__LIB_SRC || '', out = [];
+    (window.__LIB_ROWS || []).forEach(function(r, i){
+      if(!s || (r.platform || '') === s) out.push([r, i]);
+    });
+    return out;
+  }
   function syncAll(){
     if(!all) return;
-    var n = (window.__LIB_ROWS || []).length;
-    all.checked = n > 0 && selCount() >= n;
+    var vp = viewPairs(), sel = window.__LIB_SEL || {};
+    all.checked = vp.length > 0 && vp.every(function(p){ return !!sel[libKey(p[0], p[1])]; });
   }
   /* 虚拟表只挂可视行，勾选状态记在 __LIB_SEL 里（按商品 key），滚出屏幕再滚回来也不丢 */
   if(host){
@@ -505,7 +602,7 @@ document.addEventListener('click', function(e){
     all.addEventListener('change', function(){
       window.__LIB_SEL = {};
       if(all.checked){
-        (window.__LIB_ROWS || []).forEach(function(r, i){ window.__LIB_SEL[libKey(r, i)] = 1; });
+        viewPairs().forEach(function(p){ window.__LIB_SEL[libKey(p[0], p[1])] = 1; });
       }
       renderTables();
     });
@@ -648,8 +745,8 @@ renderTables();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/item.js?v=3.24.74" defer></script>
-<script src="../js/xy-keys.js?v=3.24.74" defer></script>
+<script src="../js/item.js?v=3.24.78" defer></script>
+<script src="../js/xy-keys.js?v=3.24.78" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){
