@@ -151,6 +151,16 @@ body.xy #lib-table table.xy-t{width:auto;min-width:1820px;table-layout:auto}
 #lib-table th:nth-child(15),#lib-table td:nth-child(15){width:112px}
 #lib-table th:nth-child(16),#lib-table td:nth-child(16){width:112px}
 #lib-table th:nth-child(17),#lib-table td:nth-child(17){width:84px}
+/* 数值列一律右对齐 + 等宽数字 + 垂直居中：表头、数字、划线价落在同一条线上，
+   17 列看起来才像一把尺子。售价的划线价跟主价同一行，不许换行把主价顶上去。 */
+#lib-table th,#lib-table td{vertical-align:middle;white-space:nowrap}
+#lib-table tr.xy-row td{height:52px}
+#lib-table th.r{text-align:right}
+#lib-table .num.price{display:flex;align-items:baseline;justify-content:flex-end;gap:5px;
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+#lib-table .num.price b{font-weight:400;color:var(--ink)}
+#lib-table .num.price .cut{font-size:11px;color:var(--ink3);font-weight:400;text-decoration:line-through;
+  flex:0 0 auto;opacity:.8}
 #lib-lightbox{position:fixed;inset:0;z-index:9998;display:none;align-items:center;justify-content:center;
   background:rgba(232,240,244,.78);cursor:zoom-out}
 #lib-lightbox.on{display:flex}
@@ -205,9 +215,9 @@ body.xy #lib-table table.xy-t{width:auto;min-width:1820px;table-layout:auto}
 .lib-empty-s{font-size:12.5px;color:var(--ink3,#86868b);line-height:1.7;max-width:420px;white-space:normal;overflow-wrap:anywhere}
 .lib-empty-a{display:flex;gap:10px;margin-top:8px}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.71">
+<link rel="stylesheet" href="../css/app.css?v=3.24.72">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.71"></script>
+<script src="../js/xy-extra.js?v=3.24.72"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -282,7 +292,7 @@ function libKey(r, i){
 function renderTables(){
   var LIB_ROWS = Array.isArray(window.__LIB_ROWS) ? window.__LIB_ROWS : [];
   window.__LIB_ROWS = LIB_ROWS;
-  var libHead = ['','主图','商品标题','店铺','#销量','#销售额','#售价','#曝光量','#转化率','关联达人','关联视频','关联直播','#佣金','#总销量','#上架时间','销量趋势','操作'];
+  var libHead = ['','主图','商品标题','店铺','#销量','#销售额','#售价','#曝光量','#转化率','#关联达人','#关联视频','#关联直播','#佣金','#总销量','#上架时间','销量趋势','操作'];
   function build(i){
     var r = LIB_ROWS[i] || {}, k = libKey(r, i), on = !!window.__LIB_SEL[k];
     var img = r.img || '';
@@ -292,8 +302,11 @@ function renderTables(){
     var shop = r.shop
       ? '<span class="clamp shop-c">' + r.shop + '</span><span class="sub">' + (r.site||'') + '</span>'
       : '<span class="sub">' + (r.site||'') + '</span>';
+    /* 售价只放最低价：格子宽度有限，把划线价挤在同一行会糊成一片，
+   区间改挂 title，鼠标停上去能看全，列线反而干净。 */
     var priceCell = r.price
-      ? ('<span class="num">' + r.price + (r.price2 && parseFloat(r.price2) > parseFloat(r.price) ? '<s class="cut">' + r.price2 + '</s>' : '') + '</span>')
+      ? ('<span class="num price" title="' + (r.price2 && parseFloat(r.price2) > parseFloat(r.price)
+        ? '价格区间 ' + r.price + ' ~ ' + r.price2 : '售价 ' + r.price) + '"><b>' + r.price + '</b></span>')
       : '<span class="num">—</span>';
     return ['<input type="checkbox" class="lib-chk" data-i="' + i + '" data-k="' + k + '"' + (on ? ' checked' : '') + '>',
       imgCell,
@@ -574,8 +587,8 @@ renderTables();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/item.js?v=3.24.71" defer></script>
-<script src="../js/xy-keys.js?v=3.24.71" defer></script>
+<script src="../js/item.js?v=3.24.72" defer></script>
+<script src="../js/xy-keys.js?v=3.24.72" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){
@@ -585,6 +598,7 @@ document.addEventListener('click', function(e){
 });
 </script>
 </body></html>
+
 
 
 
