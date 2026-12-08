@@ -171,7 +171,7 @@ def fixed_runtime_path(folder: Path) -> str:
 def pick_webview2_runtime(root: Path) -> str:
     """给内置浏览器挑一个能用的运行时目录；返回空串表示用系统 Evergreen。
 
-    系统 Evergreen 优先（会自动更新，驾驶舱用的就是它）；只有本机没装 Evergreen
+    系统 Evergreen 优先（会自动更新，网页层用的就是它）；只有本机没装 Evergreen
     时才退回随包的固定版本，并且先修目录结构，修不好干脆不传，让报错可读。
     """
     try:
@@ -305,10 +305,17 @@ def _ensure_token() -> str:
             raw = TOKEN_PATH.read_text(encoding="utf-8").strip()
             if raw:
                 if secret_vault.is_sealed(raw):
-                    return secret_vault.unseal_text(raw)
-                token = raw
-                TOKEN_PATH.write_text(secret_vault.seal_text(token), encoding="utf-8")
-                return token
+                    try:
+                        return secret_vault.unseal_text(raw)
+                    except Exception as exc:
+                        # 换机器 / 换 Windows 账户后，旧密文用当前账户的 DPAPI 解不开
+                        # （实测 err=0）。令牌只是本机进程间的一次性口令，解不开就重签，
+                        # 不能因此让浏览器永久起不来。
+                        swallow.note("browser.token_unseal", exc)
+                else:
+                    token = raw
+                    TOKEN_PATH.write_text(secret_vault.seal_text(token), encoding="utf-8")
+                    return token
         token = secrets.token_urlsafe(24)
         sealed = secret_vault.seal_text(token)
         tmp = TOKEN_PATH.with_suffix(".tmp")

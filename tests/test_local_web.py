@@ -3,7 +3,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from xiaoying import cockpit_web, local_web
+from xiaoying import web_shell, local_web
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -15,7 +15,7 @@ class LocalWebTest(unittest.TestCase):
     def test_serve_docs_over_loopback(self):
         port = local_web.ensure(ROOT / "docs")
         self.assertGreater(port, 0)
-        home = local_web.url("cockpit/cockpit.html")
+        home = local_web.url("shell.html")
         self.assertTrue(home.startswith("http://127.0.0.1:%d/" % port))
         with urllib.request.urlopen(home, timeout=8) as r:
             body = r.read().decode("utf-8", "ignore")
@@ -29,7 +29,7 @@ class LocalWebTest(unittest.TestCase):
     def test_missing_docs_returns_zero(self):
         local_web.stop()
         self.assertEqual(0, local_web.ensure(ROOT / "definitely-missing"))
-        self.assertEqual("", local_web.url("cockpit/cockpit.html"))
+        self.assertEqual("", local_web.url("shell.html"))
 
 
 class FloatBallTest(unittest.TestCase):
@@ -85,23 +85,34 @@ class FloatBallTest(unittest.TestCase):
 
 
 class CurrentPageTest(unittest.TestCase):
+    def test_shell_page_exists_and_hosts_three_pages(self):
+        """外壳页只承载三业务页：入口在、三个 iframe 都在、旧大屏不再被引用。"""
+        from xiaoying import web_shell
+        shell = ROOT / "docs" / web_shell.SHELL
+        self.assertTrue(shell.exists(), "docs/%s 缺失" % web_shell.SHELL)
+        body = shell.read_text(encoding="utf-8")
+        for rel in web_shell._PAGE_URL.values():
+            self.assertIn(rel, body)
+        self.assertNotIn("cockpit", body.lower())
+        self.assertFalse((ROOT / "docs" / "cockpit" / "cockpit.html").exists())
+
     def test_page_rel_maps_and_falls_back(self):
-        self.assertEqual("pages/profit.html", cockpit_web.page_rel("profit"))
-        self.assertEqual("pages/pick.html", cockpit_web.page_rel("selection"))
-        self.assertEqual("cockpit/cockpit.html", cockpit_web.page_rel("home"))
-        self.assertEqual("cockpit/cockpit.html", cockpit_web.page_rel("不存在"))
+        self.assertEqual("pages/profit.html", web_shell.page_rel("profit"))
+        self.assertEqual("pages/pick.html", web_shell.page_rel("selection"))
+        self.assertEqual("pages/pick.html", web_shell.page_rel("home"))
+        self.assertEqual("pages/pick.html", web_shell.page_rel("不存在"))
 
     class _UI:
-        _cockpit_web_state = {"page": "products"}
+        _web_shell_state = {"page": "products"}
 
     def test_current_page_reads_state(self):
-        self.assertEqual("products", cockpit_web.current_page(self._UI()))
+        self.assertEqual("products", web_shell.current_page(self._UI()))
 
-    def test_current_page_without_state_is_home(self):
+    def test_current_page_without_state_is_selection(self):
         class Bare:
             pass
 
-        self.assertEqual("home", cockpit_web.current_page(Bare()))
+        self.assertEqual("selection", web_shell.current_page(Bare()))
 
 
 if __name__ == "__main__":

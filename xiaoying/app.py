@@ -359,7 +359,7 @@ class App(tk.Tk):
         # 桌面常驻悬浮小球：首帧之后才挂，不抢启动那一帧
         self._float_ball = None
         self.after(800, self._ensure_float_ball)
-        # 首帧之后再干这三件慢事：硬件选档、驾驶舱模块预热、外部资源探测。
+        # 首帧之后再干这三件慢事：硬件选档、网页层模块预热、外部资源探测。
         # 以前都挤在 __init__ 里，点开图标到看见界面要多等 0.6 秒以上。
         self.after(900, self._defer_autoselect)
         # 3.2 秒而不是 1.6 秒：机器忙的时候首屏排版本身就要 1.5 秒以上，
@@ -388,7 +388,7 @@ class App(tk.Tk):
         threading.Thread(target=work, name="autoselect", daemon=True).start()
 
     def _prewarm_heavy(self) -> None:
-        """空闲时先把驾驶舱用到的大模块预热掉（实测依赖链 ≈400ms）。
+        """空闲时先把网页层用到的大模块预热掉（实测依赖链 ≈400ms）。
 
         只导不碰 Tk 的模块：selection_ui 在 import 期间会调 tkfont.families()，
         在子线程里碰 Tk 不稳定，所以界面模块仍留给主线程按需加载。
@@ -492,7 +492,7 @@ class App(tk.Tk):
             # 上屏时机：窗口映射那一刻，客户区还是 Windows 的类背景（白），
             # 直接露出来就是"闪白一下"；而网页层要等 Chromium 交第一帧才有内容，
             # 中间那段空壳看着又像"卡一下"。这里全程 alpha 0，等首页真正画出东西
-            # 再一次性露出来：有网页驾驶舱就等它的首帧信号（cockpit 报
+            # 再一次性露出来：有网页网页层就等它的首帧信号（cockpit 报
             # boot:painted 时会调 _reveal_apply），没有就按短的兜底时间显示。
             wb._reveal_done = False
             wb._reveal_apply = _fade_in
@@ -507,7 +507,7 @@ class App(tk.Tk):
                 except Exception:
                     return
                 waited = time.time() - t_reveal
-                has_web = getattr(wb, "_cockpit_web_state", None) is not None
+                has_web = getattr(wb, "_web_shell_state", None) is not None
                 if waited >= 3.6:            # 网页层最迟 3.6 秒，超时也要露
                     _fade_in()
                     return
@@ -609,8 +609,8 @@ class App(tk.Tk):
                 # 优雅释放 WebView2 宿主与帧钟。
                 try:
                     if wb is not None:
-                        from . import cockpit_web
-                        cockpit_web.shutdown(wb)
+                        from . import web_shell
+                        web_shell.shutdown(wb)
                 except Exception:
                     pass
                 try:
@@ -3177,19 +3177,19 @@ class App(tk.Tk):
             swallow.note("app.float_ball", exc)
 
     def _open_page_in_browser(self):
-        """把驾驶舱当前所在的页交给系统默认浏览器。
+        """把当前所在的业务页交给系统默认浏览器。
 
         页面资源都按站点根引用，file:// 打开会 404，所以先把 docs 挂到
-        127.0.0.1 的本地端口上；取不到当前页就打总览。
+        127.0.0.1 的本地端口上；取不到当前页就打半自动选品。
         """
-        from . import cockpit_web, local_web, swallow
+        from . import web_shell, local_web, swallow
         wb = getattr(self, "_workbench", None)
         try:
-            key = cockpit_web.current_page(wb)
+            key = web_shell.current_page(wb)
         except Exception as exc:
             swallow.note("app.current_page", exc)
-            key = "home"
-        url = local_web.url(cockpit_web.page_rel(key), docs=ROOT / "docs")
+            key = "selection"
+        url = local_web.url(web_shell.page_rel(key), docs=ROOT / "docs")
         if not url:
             try:
                 self.log("浏览器打开失败：本地页面服务没起来", "warn")

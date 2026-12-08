@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>小莹</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+/* 宿主外壳：只负责把三个业务页（半自动选品 / 商品库 / 利润测算）预载并叠在一起，
+   本身没有任何界面元素。切换只切 opacity，不换文档、不重新加载。 */
+html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#04080b;}
+</style>
+</head>
+<body>
+<div id="appview">
+  <iframe class="appframe" data-k="selection" title="半自动选品"></iframe>
+  <iframe class="appframe" data-k="products" title="商品库"></iframe>
+  <iframe class="appframe" data-k="profit" title="利润测算"></iframe>
+</div>
+<style>
+#appview{position:fixed;inset:0;z-index:1;background:transparent;}
+/* 用 opacity 而不是 visibility：visibility:hidden 的 iframe 不参与光栅，
+   第一次露出来要现场把整页画一遍（实测卡 66ms）。opacity:0 的层仍然在合成树里，
+   栅格是热的，切过去当帧就有画。 */
+#appview .appframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#04080b;opacity:0;pointer-events:none}
+#appview .appframe.on{opacity:1;pointer-events:auto}
+</style>
+<script>
+(function(){
+  function send(m){
+    try{
+      if(window.chrome && chrome.webview) chrome.webview.postMessage(m);
+      else if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.host)
+        window.webkit.messageHandlers.host.postMessage(m);
+    }catch(e){}
+  }
+  window.__xySend = send;
+
+  /* 首帧回报：宿主开机全程 alpha 0 等这个信号，收到才把窗口露出来。
+     1.5 秒兜底，绝不让窗口一直藏着。 */
+  (function(){
+    var sent = 0, fallback = null;
+    function done(){
+      if(sent) return;
+      sent = 1;
+      if(fallback){ clearTimeout(fallback); fallback = null; }
+      send('boot:painted');
+    }
+    requestAnimationFrame(function(){ requestAnimationFrame(done); });
+    fallback = setTimeout(done, 2500);
+  })();
+  send('hb'); setInterval(function(){ send('hb'); }, 1000);
+  window.addEventListener('error', function(e){
+    var f = String(e.filename||'').split('/').pop();
+    send('err:'+(e.message||'')+' @'+f+':'+(e.lineno||0));
+  });
+})();
+</script>
+<script>
+(function(){
+  var VIEW = {selection:'pages/pick.html', products:'pages/lib.html', profit:'pages/profit.html'};
+  var ORDER = ['selection','products','profit'];
+  var box = document.getElementById('appview');
+  var loaded = {};
+
+  function frameOf(k){ return box.querySelector('.appframe[data-k="' + k + '"]'); }
+  function frames(){ return box.querySelectorAll('.appframe'); }
+  function active(){ return box.querySelector('.appframe.on'); }
+
+  /* iframe 里 chrome.webview 发的东西宿主收不到（WebView2 只转顶层文档的消息）。
+     加载完就把出口接回父页面：网页自己的 __xyPost 认 __xyHostPost，
+     xy-keys 之类直发 chrome.webview 的顺手劫一份。 */
+  function bridge(f){
+    var w = f.contentWindow;
+    if(!w) return;
+    var relay = function(m){ try{ if(window.__xySend) window.__xySend(m); }catch(e){} };
+    try{ w.__xyHostPost = relay; }catch(e){}
+    try{
+      if(w.chrome && w.chrome.webview && w.chrome.webview.postMessage){
+        w.chrome.webview.postMessage = relay;
+      }
+    }catch(e){}
+  }
+
+  /* 预载：等浏览器空闲再错峰挂三张页面（最迟 3 秒，每页间隔 1.2 秒），
+     既不拖慢首帧，又能在用户真去点之前全部就绪。 */
+  function ensure(k){
+    var f = frameOf(k);
+    if(!f || loaded[k] || f.getAttribute('data-loading') === '1') return;
+    f.setAttribute('data-loading', '1');
+    f.addEventListener('load', function(){
+      loaded[k] = true;
+      bridge(f);
+      flush();
+    });
+    f.src = '/' + VIEW[k];
+  }
+
+  var pend = [];
+  function flush(){
+    var f = active(), w = f ? f.contentWindow : null;
+    if(!w) return;
+    var left = [];
+    for(var i=0;i<pend.length;i++){
+      var it = pend[i], fn = w[it.name];
+      if(typeof fn === 'function'){ try{ fn.call(w, it.data); }catch(e){} }
+      else left.push(it);
+    }
+    pend = left;
+  }
+
+  window.xyHydrate = function(name, data){
+    var on = box.classList.contains('on'), f = active(), w = f ? f.contentWindow : null;
+    if(on && w && typeof w[name] === 'function'){ try{ w[name](data); return; }catch(e){} }
+    pend.push({name:name, data:data});
+    var t0 = Date.now();
+    (function retry(){
+      if(!pend.length || Date.now() - t0 > 6000) return;
+      setTimeout(function(){ flush(); retry(); }, 120);
+    })();
+  };
+
+  window.xyViewKey = function(){
+    var f = active();
+    return (box.classList.contains('on') && f) ? (f.getAttribute('data-k') || '') : '';
+  };
+
+  window.xyOpenView = function(k){
+    if(!VIEW[k]) return false;
+    var f = frameOf(k);
+    if(!f) return false;
+    ensure(k);
+    var all = frames();
+    for(var i=0;i<all.length;i++) all[i].classList.toggle('on', all[i] === f);
+    box.classList.add('on');
+    /* 兜底：窗口拉大缩小时尺寸没跟上，切过来先催一次自适应 */
+    try{ f.contentWindow.dispatchEvent(new Event('resize')); }catch(e){}
+    return true;
+  };
+
+  window.xyCloseView = function(){
+    var all = frames();
+    for(var i=0;i<all.length;i++) all[i].classList.remove('on');
+    box.classList.remove('on');
+    return true;
+  };
+
+  var __preloaded = false;
+  function preloadNow(){
+    if(__preloaded) return;
+    __preloaded = true;
+    var i = 0;
+    (function step(){
+      if(i >= ORDER.length) return;
+      ensure(ORDER[i++]);
+      setTimeout(step, 1200);
+    })();
+  }
+  function armPreload(){
+    /* 只在浏览器空闲时挂，不跟着鼠标走：每张页面要 60~200ms 主线程，
+       刚开就挂或跟着鼠标挂，都会正好卡在用户开始操作的那一下。 */
+    if(window.requestIdleCallback) window.requestIdleCallback(preloadNow, {timeout:3000});
+    else setTimeout(preloadNow, 1600);
+  }
+
+  /* 页面里的组合键：焦点在 iframe 上时由页面自己报给宿主（xy-keys），
+     这里只补 Ctrl+1/2/3 的本地切页。 */
+  window.addEventListener('keydown', function(e){
+    if(e.ctrlKey && e.key >= '1' && e.key <= '3'){
+      var k = ORDER[+e.key - 1];
+      if(k){ window.xyOpenView(k); e.preventDefault(); }
+    }
+  });
+
+  /* 默认就停在半自动选品 */
+  window.xyOpenView('selection');
+  if(document.readyState === 'complete') armPreload();
+  else window.addEventListener('load', armPreload);
+  /* 每 6 秒补一次桥：iframe 里若被重新加载（比如用户按了刷新），出口要重新接 */
+  setInterval(function(){
+    var all = frames();
+    for(var i=0;i<all.length;i++){ if(loaded[all[i].getAttribute('data-k')]) bridge(all[i]); }
+  }, 6000);
+})();
+</script>
+</body>
+</html>

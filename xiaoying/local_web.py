@@ -1,6 +1,6 @@
 """给外部浏览器用的本地静态服务。
 
-驾驶舱里的资源都按站点根引用（``/pages/pick.html``、``/js/xy-keys.js``），
+网页层里的资源都按站点根引用（``/pages/pick.html``、``/js/xy-keys.js``），
 用 ``file://`` 打开会解析成 ``file:///pages/...`` 直接 404；WebView2 走的是
 自建的虚拟域名，普通浏览器也访问不到。所以这里把 ``docs/`` 用 127.0.0.1 的
 随机端口挂起来，外部浏览器直接开 ``http://127.0.0.1:端口/...`` 就能看。
@@ -39,7 +39,7 @@ def ensure(docs) -> int:
         if _server is not None:
             return _port
         root = Path(docs)
-        if not (root / "cockpit" / "cockpit.html").exists():
+        if not (root / "shell.html").exists():
             return 0
         try:
             srv = ThreadingHTTPServer(("127.0.0.1", 0),

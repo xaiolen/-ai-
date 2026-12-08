@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from xiaoying.cockpit_host import CockpitHost  # noqa: E402
+from xiaoying.web_host import WebHost  # noqa: E402
 
 DOCS = ROOT / "docs"
 RUNTIME = ROOT / "runtime" / "webview2"
@@ -111,7 +111,7 @@ def main() -> int:
         root.after(120, root.destroy)
 
     def start() -> None:
-        host = CockpitHost(
+        host = WebHost(
             frame, DOCS, STORAGE,
             webview2_runtime=RUNTIME if (RUNTIME / "msedgewebview2.exe").exists() else None,
             entry=ENTRY, cdp_port=0, on_message=on_message,

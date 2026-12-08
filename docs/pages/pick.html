@@ -180,27 +180,26 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 <!--
   小莹 · 半自动选品
   侧栏 + FastMoss 筛选（左标签 96px / 右内容两列栅格，行仅 1px 分隔线）+ 运行控制与 4px 进度条 + 13 列选品结果表 + 今日概览 + 等宽运行日志
-  视觉走 docs/css/dash.css 的深色大屏主题（与工作台驾驶舱同色板）；表格用 docs/js/xy-table.js 的虚拟滚动，只渲染可视区。
+  视觉走 docs/css/dash.css 的深色大屏主题（与主界面同色板）；表格用 docs/js/xy-table.js 的虚拟滚动，只渲染可视区。
 -->
 <div id="viewport"><div id="stage">
 <aside class="side">
     <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b><s>智能商业矩阵</s></div></div>
     <div class="navlab">主菜单</div>
     <nav class="nav" id="nav">
-      <button data-pg="home"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg>工作台</button>
       <button data-pg="pick" class="on"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品</button>
       <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库</button>
       <button data-pg="profit"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算</button>
     </nav>
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
-    <a class="back" href="#">← 返回工作台</a>
+    
     <div class="stat"><i></i>未配置接口密钥时自动走网页模式</div>
   </aside>
 <div class="main">
 <section class="page on" id="p-pick">
     <div>
-      <div class="crumb">工作台 <b>/</b> 半自动选品</div>
+      <div class="crumb">半自动选品</div>
       <div class="h1row" style="margin-top:8px">
         <h1>半自动选品<s>FastMoss 榜单 · 网页采集 · 逐条入池</s></h1>
         <div class="sp">
@@ -345,7 +344,7 @@ function renderLogs(){
   el('logs').innerHTML = h;
 }
 var INIT_PAGE = 'pick';
-/* 页面可能被驾驶舱当 iframe 内嵌（切页不换文档，才不会黑一下）。iframe 里
+/* 页面可能被网页层当 iframe 内嵌（切页不换文档，才不会黑一下）。iframe 里
    chrome.webview 发出的消息宿主收不到，父页面会挂 __xyHostPost 做转发，
    所以出口统一走这里；独立打开时仍然直发 chrome.webview。 */
 window.__xyPost = function(m){
@@ -358,7 +357,7 @@ function setPage(k){
   document.querySelectorAll('.page').forEach(function(p){ p.classList.toggle('on', p.id === 'p-'+k); });
   document.querySelectorAll('#nav button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pg')===k); });
 }
-var NAV_KEY = {home:'home', pick:'selection', lib:'products', profit:'profit'};
+var NAV_KEY = {pick:'selection', lib:'products', profit:'profit'};
 document.getElementById('nav').addEventListener('click', function(e){
   var b = e.target.closest('button'); if(!b) return;
   var pg = b.getAttribute('data-pg');
@@ -424,7 +423,7 @@ document.addEventListener('click', function(e){
     if(im){ lbImg.src = im.getAttribute('data-full'); lb.classList.add('on'); }
   });
 })();
-/* 渲染层心跳：宿主收不到 hb 会判定假死并重载（与驾驶舱同一协议） */
+/* 渲染层心跳：宿主收不到 hb 会判定假死并重载（与网页层同一协议） */
 (function(){
   function hb(){ try{ if(window.__xyPost){ window.__xyPost('hb'); } }catch(e){} }
   hb(); setInterval(hb, 1000);
@@ -507,5 +506,5 @@ renderFilters(); renderTables(); renderLogs();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.65" defer></script>
+<script src="../js/xy-keys.js?v=3.24.66" defer></script>
 </body></html>

@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # 说明写「按下去会发生什么」，不写「设置某项」——快捷键是动作，不是开关。
 ACTIONS: Tuple[Tuple[str, str, str, str], ...] = (
     ("settings", "打开设置", "模型 / 界面 / 数据 / 快捷键都在这一个窗里", "Ctrl+,"),
-    ("home", "回数据驾驶舱", "主屏总览，切换不丢当前筛选", "Ctrl+1"),
+    ("home", "回工作台", "切到工作台首页，不丢当前筛选", "Ctrl+1"),
     ("selection", "半自动选品", "榜单采集与打分那一页", "Ctrl+2"),
     ("products", "商品库", "已入库的商品、跟品清单", "Ctrl+3"),
     ("profit", "利润测算", "选平台算净利，含成本假设", "Ctrl+4"),
@@ -177,7 +177,7 @@ _STATE: Dict[str, Any] = {"app": None, "map": {}, "bound": set()}
 def _workbench(app):
     """只把工作台对象拿到手，不强行显示。
 
-    为什么不当场 deiconify：驾驶舱是另一个 Toplevel（WebView2 宿主），这时工作台
+    为什么不当场 deiconify：网页层是另一个 Toplevel（WebView2 宿主），这时工作台
     本身是藏起来的宿主窗。硬抬它等于凭空弹一个空壳窗口出来，用户会以为软件坏了。
     真要看哪个窗，交给动作自己的 navigate/host.show() 决定。
     """
@@ -333,7 +333,7 @@ def run_action(app, action_id: str):
 def spec_to_action(spec: str) -> str:
     """网页报上来的组合键 → 动作 id；没绑定就返回空串。
 
-    网页（WebView2 里的驾驶舱/选品页）拿不到 Tk 的按键，只能把组合键原文发过来，
+    网页（WebView2 里的网页层/选品页）拿不到 Tk 的按键，只能把组合键原文发过来，
     由这里按当前配置判一次。键位配置只有一份，网页不缓存。
     """
     canon = parse(spec)

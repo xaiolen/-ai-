@@ -421,7 +421,7 @@ def _pick_scope(rows: List[sqlite3.Row]) -> str:
 
 
 def state(platform: str = "", country: str = "", scope: str = "", date: str = "") -> Dict[str, Any]:
-    """给驾驶舱读的快照：按 平台|国家|店铺 分组，只回真实存在的行。"""
+    """给网页层读的快照：按 平台|国家|店铺 分组，只回真实存在的行。"""
     scope = normalize_scope(scope) if scope else ""
     day = (date or "")[:10]
     conn = connect()

@@ -482,7 +482,7 @@ class Workbench(tk.Toplevel):
         super().__init__(app)
         self.withdraw()
         self.app = app
-        self.title(f"电商数据驾驶舱 · v{__version__}")
+        self.title(f"小莹 · v{__version__}")
         # 先在隐藏状态把首页画完，再一次性显示，避免窗口刚映射时每条 Canvas 文字都触发重绘
         self.withdraw()
         self.configure(bg=C["bg"])
@@ -499,7 +499,7 @@ class Workbench(tk.Toplevel):
         self._target_geometry = saved if _gsane else (
             f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
         self.geometry(self._target_geometry)
-        # 默认整屏：驾驶舱要铺满，不再左右各留一大块桌面。
+        # 默认整屏：网页层要铺满，不再左右各留一大块桌面。
         # 一律最大化启动；存档几何只在"还原窗口"时用（_toggle_geometry）。
         try:
             self.after(120, self._go_fullscreen)
@@ -862,8 +862,8 @@ class Workbench(tk.Toplevel):
         # 尺寸变了先把新几何推给网页窗口（廉价），再等防抖做整页重绘，
         # 否则拖动过程中网页停在旧尺寸，边上会一直露一条底色。
         try:
-            from . import cockpit_web
-            cockpit_web.sync_geometry(self)
+            from . import web_shell
+            web_shell.sync_geometry(self)
         except Exception:
             pass
         if self._home_draw_job:
@@ -1618,10 +1618,10 @@ class Workbench(tk.Toplevel):
     # 口径：数字都能一句话读懂（标题带单位，副标说明怎么来的）；
     # 销售额与实时订单先留空，等店铺数据接入后再实时填。
     def _draw_ecom_dash(self, w: int, h: int) -> bool:
-        """首页 = 驾驶舱网页（docs/cockpit/cockpit.html）。
+        """首页 = 网页层（docs/shell.html 内承载三个业务页）。
 
-        v4 起首页只保留这一套版式：Tk 自绘的「电商数据大屏」已按用户要求删除。
-        两套首页并存时，一换版本就像软件被改坏了。
+        深色数据大屏已按用户要求整体删除；首页默认停在半自动选品，其余两页
+        在同一个 shell 文档里预载，切页只切显隐。
         """
         job = getattr(self, "_dash_anim_job", None)
         if job:
@@ -1631,20 +1631,20 @@ class Workbench(tk.Toplevel):
                 pass
         self._dash_anim_job = None
         try:
-            from . import cockpit_web
-            if cockpit_web.draw(self, w, h):
+            from . import web_shell
+            if web_shell.draw(self, w, h):
                 self._home_size = (w, h)
                 self._home_dirty = False
                 return True
         except Exception as exc:
             try:
-                app_log.warn("驾驶舱网页", exc)
+                app_log.warn("网页层", exc)
             except Exception:
                 pass
         # 引擎没起来：只给一句人话，不再另画一套版式顶上
         cv = self.home
         cv.create_rectangle(0, 0, w, h, fill="#050A10", outline="")
-        self._txt(w / 2, h / 2 - 12, "驾驶舱正在启动", 20, "#E8F1F8",
+        self._txt(w / 2, h / 2 - 12, "正在启动", 20, "#E8F1F8",
                   weight="bold", anchor="center")
         self._txt(w / 2, h / 2 + 20,
                   "网页引擎没起来时，到 设置 → 补取运行资源 重新安装 WebView2",
@@ -2233,7 +2233,7 @@ class Workbench(tk.Toplevel):
         self._txt(x + 20, y + 98, "主菜单", 7, "#8F82BB", "bold")
 
         nav = (
-            ("home", "电商数据驾驶舱", self._noop),
+            ("home", "工作台", self._noop),
             ("selection", "半自动选品", self.show_selection),
             ("products", "商品库", self.show_products),
             ("profit", "利润测算", self.show_profit),
@@ -2588,7 +2588,7 @@ class Workbench(tk.Toplevel):
         self._txt(x + 20, y + 98, "主菜单", 7, "#6B7783", "bold")
 
         nav = (
-            ("home", "电商数据驾驶舱", self._noop),
+            ("home", "工作台", self._noop),
             ("selection", "半自动选品", self.show_selection),
             ("products", "商品库", self.show_products),
             ("profit", "利润测算", self.show_profit),
@@ -2618,7 +2618,7 @@ class Workbench(tk.Toplevel):
 
     def _draw_topbar(self, x: float, right: float, content_w: float,
                      greeting: str, date_text: str, fm_ok: bool) -> None:
-        self._txt(x, 38, "电商数据驾驶舱", 7, "#6B7783", "bold")
+        self._txt(x, 38, "工作台", 7, "#6B7783", "bold")
         self._txt(x, 68, f"{greeting}，欢迎回来", 26, C["text"], "bold")
         self._txt(x, 100, "选品和浏览器都在一个窗口里。今天从哪一步开始？",
                   9, C["sub"])
@@ -2942,12 +2942,12 @@ class Workbench(tk.Toplevel):
     def _veil_watch(self) -> None:
         """每秒看一眼网页渲染进程：崩了就把它藏起来、黑幕接管，绝不会露出旧界面。"""
         try:
-            from . import cockpit_web
-            n, at = cockpit_web.crash_info(self)
+            from . import web_shell
+            n, at = web_shell.crash_info(self)
             if n and (time.time() - at) < 30 and not getattr(self, "_veil_crashed", False):
                 self._veil_crashed = True
                 try:
-                    cockpit_web.set_visible(self, False)
+                    web_shell.set_visible(self, False)
                 except Exception:
                     pass
                 try:
@@ -2997,14 +2997,14 @@ class Workbench(tk.Toplevel):
         os._exit(0)
 
     def _veil_refresh(self) -> None:
-        """底幕上的刷新：把当前网页重新导航一次，等价于点浏览器的刷新。"""
+        """底幕上的刷新：把 shell 文档重新导航一次，等价于点浏览器的刷新。"""
         try:
             self._veil_btn.place_forget()
         except Exception:
             pass
         try:
-            from . import cockpit_web
-            cockpit_web.navigate_page(self, cockpit_web.current_page(self) or "home")
+            from . import web_shell
+            web_shell.reload(self)
         except Exception:
             pass
 
@@ -3088,11 +3088,10 @@ class Workbench(tk.Toplevel):
             self._raise_selection()
 
     def _open_web_page(self, key: str) -> None:
-        """在驾驶舱文档内展示对应业务页；宿主不可用时静默，调用方回退。"""
+        """在 shell 文档内展示对应业务页；宿主不可用时静默。"""
         try:
-            from . import cockpit_web
-            if not cockpit_web.open_view(self, key):
-                cockpit_web.navigate_page(self, key)
+            from . import web_shell
+            web_shell.open_view(self, key)
         except Exception:
             pass
 
@@ -4064,7 +4063,7 @@ class Workbench(tk.Toplevel):
                              font=_font(7, "bold"), tags="rail_ui")
 
         nav = (
-            ("home", "电商数据驾驶舱", "电商数据驾驶舱", self._back_home),
+            ("home", "工作台", "工作台", self._back_home),
             ("selection", "半自动选品", "选品", self.show_selection),
             ("products", "商品库", "商品", self.show_products),
             ("profit", "利润测算", "利润", self.show_profit),
@@ -8010,8 +8009,8 @@ class Workbench(tk.Toplevel):
                 except Exception:
                     pass
                 try:
-                    from . import cockpit_web
-                    cockpit_web.shutdown(self)
+                    from . import web_shell
+                    web_shell.shutdown(self)
                 except Exception:
                     pass
                 try:
@@ -8058,8 +8057,8 @@ class Workbench(tk.Toplevel):
     def _sync_web_hydrate(self) -> None:
         """内存行变化后，若当前正打开选品 / 商品库静态稿，重新回灌一次。"""
         try:
-            from . import cockpit_web
-            cockpit_web.refresh_hydrate(self)
+            from . import web_shell
+            web_shell.refresh_hydrate(self)
         except Exception:
             pass
 

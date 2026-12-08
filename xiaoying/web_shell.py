@@ -1,24 +1,24 @@
-"""驾驶舱 WebView2 集成：把 cockpit.html（本地 ECharts）嵌进首页画布。
+"""WebView2 宿主：把 docs/shell.html 嵌进首页画布。
+
+shell.html 只承载三个业务页（半自动选品 / 商品库 / 利润测算），三页各占一个全尺寸
+iframe 预载，切页只切 opacity——不换文档，所以没有"黑一下"。
 
 - draw(ui, w, h) -> bool：接管首页返回 True；未就绪时先画深底返回 False，
   就绪回调里置 dirty 触发重画，下一帧无缝切到网页版。
-- set_visible(ui, visible)：跳去选品/商品库等业务页时藏起网页窗口，回首页再亮出来。
-- 网页里点「业务入口」→ postMessage('open:xxx') → 这里转调 ui 的对应跳转方法。
+- open_view(ui, key)：在 shell 内切到选品 / 商品库 / 利润测算。
+- set_visible(ui, visible)：藏起 / 亮出网页窗口。
 - 环境变量 XIAOYING_NO_WEB_COCKPIT=1 可退回旧 Tk 位图版。
 """
-import base64
 import contextlib
 import os
 from pathlib import Path
 
-from .cockpit_host import CockpitHost
+from .web_host import WebHost
 
 _APP_DIR = Path(__file__).resolve().parent.parent
-# 宿主目录上移到 docs 根：驾驶舱在 cockpit/ 子目录，三页静态稿在 pages/ 子目录，
-# 同一个 WebView2 实例据此 navigate 到两套页面（路线 A 复用宿主）。
 _DOCS = _APP_DIR / "docs"
 _RUNTIME = _APP_DIR / "runtime" / "webview2"
-_STORAGE = _RUNTIME / "cockpit_storage"
+_STORAGE = _RUNTIME / "web_storage"
 
 _OPEN_MAP = {
     "open:selection": "show_selection",
@@ -26,36 +26,31 @@ _OPEN_MAP = {
     "open:profit": "show_profit",
 }
 
-# 业务静态页 → 相对 docs 根的入口文件；home 回驾驶舱。
+# 业务静态页 → 相对 docs 根的入口文件。
 _PAGE_URL = {
-    "home": "cockpit/cockpit.html",
     "selection": "pages/pick.html",
     "products": "pages/lib.html",
     "profit": "pages/profit.html",
 }
 # 网页内 nav 的 data-pg → 内部页 key
-_PG_TO_KEY = {"home": "home", "pick": "selection", "lib": "products", "profit": "profit"}
+_PG_TO_KEY = {"pick": "selection", "lib": "products", "profit": "profit"}
+# shell 文档本身（宿主 entry，也是外部浏览器打开的默认页）
+SHELL = "shell.html"
 
 
 def _state(ui):
-    return getattr(ui, "_cockpit_web_state", None)
+    return getattr(ui, "_web_shell_state", None)
 
 
 def page_rel(key: str) -> str:
     """页 key → docs 下的入口文件（桌面小球拿它拼外部浏览器地址）。"""
-    return _PAGE_URL.get(str(key or "home"), _PAGE_URL["home"])
+    return _PAGE_URL.get(str(key or "selection"), _PAGE_URL["selection"])
 
 
 def current_page(ui) -> str:
-    """当前停在哪一页：home / selection / products / profit。
-
-    宿主状态里 page 由 open_view / navigate_page 维护；拿不到就当工作台，
-    宁可打开总览，也不要指到一个不存在的页面。
-    """
+    """当前停在哪一页：selection / products / profit，拿不到就当半自动选品。"""
     st = _state(ui)
-    if not st:
-        return "home"
-    return str(st.get("page") or "home")
+    return str((st or {}).get("page") or "selection")
 
 
 def _notify(ui, text: str) -> None:
@@ -77,7 +72,7 @@ def _notify(ui, text: str) -> None:
             except Exception:
                 pass
         tip = tk.Toplevel(ui)
-        tip.title("驾驶舱提示")
+        tip.title("小莹提示")
         tip.overrideredirect(True)
         tip.attributes("-topmost", True)
         tip.configure(bg="#141c22")
@@ -105,17 +100,17 @@ def disabled() -> bool:
 
 def _create(ui):
     docs = _DOCS
-    if not (docs / "cockpit" / "cockpit.html").exists():
+    if not (docs / SHELL).exists():
         return None
-    log_path = _APP_DIR / "runtime" / "logs" / "cockpit_web.log"
+    log_path = _APP_DIR / "runtime" / "logs" / "web_shell.log"
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
     except Exception:
-        log_path = Path(os.environ.get("TEMP", ".")) / "cockpit_web.log"
+        log_path = Path(os.environ.get("TEMP", ".")) / "web_shell.log"
 
     st = {"host": None, "ready": False, "failed": False, "geo": None, "visible": True,
           "log": str(log_path)}
-    os.environ["XIAOYING_COCKPIT_LOG"] = st["log"]
+    os.environ["XIAOYING_WEB_HOST_LOG"] = st["log"]
 
     def on_ready(ok: bool, err: str) -> None:
         st["ready"] = ok
@@ -133,7 +128,7 @@ def _create(ui):
             # 引擎起不来（缺 WebView2 运行时 / 被安全软件拦）时给一句人话，
             # 不然用户看到的只是"首页一直黑着"，完全不知道发生了什么。
             try:
-                _notify(ui, "驾驶舱网页引擎没能启动，已自动回退到旧版绘制。\n"
+                _notify(ui, "网页引擎没能启动，已自动回退到旧版绘制。\n"
                             "如长期如此，可在设置里点「补取运行资源」重新下载 WebView2。\n\n"
                             + (err or "").splitlines()[-1][:160])
             except Exception:
@@ -155,16 +150,11 @@ def _create(ui):
             except Exception:
                 pass
             return
-        # 三页静态稿侧栏点击：在同一宿主内切换 URL，不走 Tk 原生业务页
-        if text == "nav:done":
-            # 新文档已加载：稍等一拍再撤遮罩，让首帧先落到画布上
-            with contextlib.suppress(Exception):
-                ui.after(120, lambda: _veil_hide(ui))
-            return
+        # 三页静态稿侧栏点击：在同一 shell 文档内切显隐，不做整文档导航
         if text.startswith("page:"):
             key = text[len("page:"):].strip()
             if key in _PAGE_URL:
-                ui.after(0, lambda k=key: _goto(ui, k))
+                ui.after(0, lambda k=key: open_view(ui, k))
             return
         # 静态稿按钮动作：跑榜 / 导出 / 备份 / 存库 / 登录等桥接回 Python 流水线
         if text.startswith("act:"):
@@ -185,24 +175,24 @@ def _create(ui):
                 from . import hotkeys
                 aid = hotkeys.spec_to_action(spec)
                 # 走宿主的日志口：这一路出问题时能一眼看出「键到了没 / 绑了没」
-                from .cockpit_host import _log as _hlog
+                from .web_host import _log as _hlog
                 _hlog(f"hot {spec} -> {aid or '未绑定'}")
             except Exception as e:
                 from . import swallow
-                swallow.note("cockpit_web.hotkey", e)
+                swallow.note("web_shell.hotkey", e)
                 return
             if aid:
                 try:
                     ui.after(0, lambda a=aid: hotkeys.run_action(app, a))
                 except Exception as e:
                     from . import swallow
-                    swallow.note("cockpit_web.hotkey_run", e, level=swallow.MANUAL)
+                    swallow.note("web_shell.hotkey_run", e, level=swallow.MANUAL)
             else:
                 try:
                     app.log(f"网页按键 {spec} 未绑定动作", "info")
                 except Exception as e:
                     from . import swallow
-                    swallow.note("cockpit_web.hotkey_log", e)
+                    swallow.note("web_shell.hotkey_log", e)
             return
         fn = _OPEN_MAP.get(text)
         if not fn:
@@ -213,16 +203,16 @@ def _create(ui):
             pass
 
     try:
-        host = CockpitHost(
+        host = WebHost(
             ui, docs, _STORAGE,
             webview2_runtime=_RUNTIME if (_RUNTIME / "msedgewebview2.exe").exists() else None,
             ready_cb=on_ready, on_message=on_message,
-            entry="cockpit/cockpit.html")
+            entry=SHELL)
         host.start()
         st["host"] = host
     except Exception:
         return None
-    ui._cockpit_web_state = st
+    ui._web_shell_state = st
     return st
 
 
@@ -262,17 +252,13 @@ def draw(ui, w: int, h: int) -> bool:
         host.reparent(ui)
 
     cv = ui.home
-    # 切页遮罩期间不许动画布：清屏会把贴在画布上的冻结帧一起删掉，
-    # 底下就是空的（用户看到的又是"黑一下"）。等遮罩撤了再正常接管。
-    veiled = bool(st.get("veil_id"))
-    if not veiled:
-        # 网页就绪前，先把画布刷成同款深底兜底
-        try:
-            cv.delete("all")
-            ui._home_hits = []
-            cv.create_rectangle(0, 0, w, h, fill="#04080b", outline="", tags="web_bg")
-        except Exception:
-            pass
+    # 网页就绪前，先把画布刷成同款深底兜底
+    try:
+        cv.delete("all")
+        ui._home_hits = []
+        cv.create_rectangle(0, 0, w, h, fill="#04080b", outline="", tags="web_bg")
+    except Exception:
+        pass
 
     # 尺寸命令先进队列
     geo = (0, 0, int(w), int(h))
@@ -285,7 +271,7 @@ def draw(ui, w: int, h: int) -> bool:
     # 让网页窗口铺满画布并显示：只在"由藏到显"时发命令。
     # 每次重绘都 ShowWindow + SetWindowPos(HWND_TOP) 会强制整张网页层重新
     # 合成一遍（1920 宽实测一次 90~400ms），拖完窗口那一下的卡顿就出在这。
-    if not st.get("visible") and not veiled:
+    if not st.get("visible"):
         _ambient(ui, False)
         host.show()
         st["visible"] = True
@@ -323,9 +309,9 @@ def sync_geometry(ui) -> None:
 
 
 def open_view(ui, key: str) -> bool:
-    """在驾驶舱文档内切换业务页（选品 / 商品库 / 利润测算 / 回工作台）。
+    """在 shell 文档内切换业务页（选品 / 商品库 / 利润测算）。
 
-    走的是 cockpit.html 里的 #appview 内嵌 iframe，**不做整文档导航**：
+    走 shell.html 里的 #appview 内嵌 iframe，**不做整文档导航**：
     WebView2 换文档会把画布清空几帧，那就是用户一直说的"切页黑一下"。
     返回 True 表示已交给页面处理；False 表示宿主不可用，调用方可回退。
     """
@@ -333,12 +319,9 @@ def open_view(ui, key: str) -> bool:
     if not st or not st.get("host") or not st.get("ready"):
         return False
     host = st["host"]
-    if key == "home":
-        st["page"] = "home"
-        with contextlib.suppress(Exception):
-            host.js("xyCloseView()")
-        return True
-    if key not in _PAGE_URL or key == "home":
+    if key == "home":          # 旧调用口径：回首页 = 回半自动选品
+        key = "selection"
+    if key not in _PAGE_URL:
         return False
     st["page"] = key
     with contextlib.suppress(Exception):
@@ -348,105 +331,33 @@ def open_view(ui, key: str) -> bool:
         web_actions.hydrate(ui, key)
     except Exception as exc:
         from . import swallow
-        swallow.note("cockpit_web.open_view_hydrate", exc)
+        swallow.note("web_shell.open_view_hydrate", exc)
     return True
 
 
-def _goto(ui, key: str) -> None:
-    """页面里点导航：优先同文档切换，宿主不支持时才退回整文档导航。"""
-    if open_view(ui, key):
-        return
-    navigate_page(ui, key)
+def reload(ui) -> None:
+    """整文档重载 shell：渲染进程恢复 / 用户点"刷新页面"时用。
 
-
-def navigate_page(ui, key: str) -> None:
-    """在同一宿主内切换到驾驶舱或三页静态稿（路线 A）。
-
-    key: home / selection / products / profit。宿主未就绪或起不来时静默返回，
-    调用方可回退到 Tk 原生页流程。
-
-    切页是整文档导航，WebView2 会先把画布清成底色几帧——屏幕上看就是"黑一下"，
-    这也是用户反复说的"闪屏"。所以先贴一张当前画面（veil），再把网页层藏起来，
-    等新文档导航完（nav:done）再撤。抓图失败就直接走原流程，遮罩绝不挡操作。
+    正常切页不走这里（切页只切 iframe 显隐），所以这把"重载会黑一下"
+    只出现在异常恢复场景。
     """
-    if key not in _PAGE_URL:
-        return
     st = _state(ui)
     if not st or not st.get("host"):
         return
     host = st["host"]
-    vhost = getattr(host, "vhost", "xiaoying.cockpit")
-    url = f"https://{vhost}/{_PAGE_URL[key]}"
-    veiled = _veil_show(ui)
-    try:
-        host.navigate(url)
+    vhost = getattr(host, "vhost", "xiaoying.web")
+    key = current_page(ui)
+    with contextlib.suppress(Exception):
+        host.navigate(f"https://{vhost}/{SHELL}")
         st["page"] = key
-        if veiled:
-            # 兜底：导航事件丢了也要把画面放出来，不能一直停在旧帧上
-            with contextlib.suppress(Exception):
-                ui.after(2500, lambda: _veil_hide(ui))
-        else:
-            host.show()
-            st["visible"] = True
-        # 导航完成后把内存真实行 / 主图回灌到对应静态稿（内部走 when_ready 排队）
-        try:
-            from . import web_actions
-            web_actions.hydrate(ui, key)
-        except Exception:
-            pass
-    except Exception:
-        _veil_hide(ui)
-
-
-def _veil_show(ui) -> bool:
-    """切页前把"现在这一屏"贴在画布上，然后藏掉网页子窗口。成功返回 True。"""
-    st = _state(ui)
-    if not st or not st.get("host"):
-        return False
-    cv = getattr(ui, "home", None)
-    if cv is None or st.get("veil_id"):
-        return False
+        host.show()
+        st["visible"] = True
     try:
-        png = st["host"].snapshot_png()
-    except Exception:
-        png = None
-    if not png:
-        return False
-    try:
-        import tkinter as tk
-        img = tk.PhotoImage(data=base64.b64encode(png).decode("ascii"))
-        st["veil_img"] = img                       # 必须留引用，否则被回收成空白
-        st["veil_id"] = cv.create_image(0, 0, anchor="nw", image=img)
-        cv.tag_raise(st["veil_id"])
-        st["host"].hide()
-        st["visible"] = False
-        return True
-    except Exception:
-        _veil_hide(ui)
-        return False
-
-
-def _veil_hide(ui) -> None:
-    """撤掉切页遮罩并把网页层放出来。可重复调用。"""
-    st = _state(ui)
-    if not st:
-        return
-    host = st.get("host")
-    if host is not None:
-        with contextlib.suppress(Exception):
-            host.show()
-            st["visible"] = True
-    vid = st.pop("veil_id", None)
-    img = st.pop("veil_img", None)
-    cv = getattr(ui, "home", None)
-    if vid and cv is not None:
-        def _drop(vid=vid, img=img, cv=cv):
-            # 网页层比画布高，多留一帧再删，撤遮罩那一下不会露出画布底
-            with contextlib.suppress(Exception):
-                cv.delete(vid)
-
-        with contextlib.suppress(Exception):
-            cv.after(220, _drop)
+        from . import web_actions
+        web_actions.hydrate(ui, key)
+    except Exception as exc:
+        from . import swallow
+        swallow.note("web_shell.reload_hydrate", exc)
 
 
 def crash_info(ui):
@@ -456,11 +367,6 @@ def crash_info(ui):
     if host is None:
         return (0, 0.0)
     return (getattr(host, "crash_n", 0), getattr(host, "crash_at", 0.0))
-
-
-def current_page(ui) -> str:
-    st = _state(ui)
-    return (st or {}).get("page", "home")
 
 
 def refresh_hydrate(ui) -> None:

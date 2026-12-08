@@ -7,7 +7,7 @@
 <title>小莹 · 单件利润测算</title>
 <script src="../js/echarts.min.js"></script>
 <script>
-/* 图表主题：与工作台驾驶舱同一套色板（青主 / 琥珀次），只补默认字体、网格、图例 */
+/* 图表主题：与主界面同一套色板（青主 / 琥珀次），只补默认字体、网格、图例 */
 (function(){
   if(!window.echarts || window.__apEcharts) return; window.__apEcharts = true;
   echarts.registerTheme('apple', {
@@ -211,27 +211,26 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 <!--
   小莹 · 单件利润测算
   侧栏 + 净利率大数字与环形仪表 + 毛利/保本/扣项/履约四宫格 + 每 1 元售价结构堆叠条 + 全平台参数表（选平台自动带出币种汇率费率，选国家自动切站点口径）
-  视觉走 docs/css/dash.css 的深色大屏主题（与工作台驾驶舱同色板）；表格用 docs/js/xy-table.js 的虚拟滚动，只渲染可视区。
+  视觉走 docs/css/dash.css 的深色大屏主题（与主界面同色板）；表格用 docs/js/xy-table.js 的虚拟滚动，只渲染可视区。
 -->
 <div id="viewport"><div id="stage">
 <aside class="side">
     <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b><s>智能商业矩阵</s></div></div>
     <div class="navlab">主菜单</div>
     <nav class="nav" id="nav">
-      <button data-pg="home"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg>工作台</button>
       <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品</button>
       <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库</button>
       <button data-pg="profit" class="on"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算</button>
     </nav>
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
-    <a class="back" href="#">← 返回工作台</a>
+    
     <div class="stat"><i></i>未配置接口密钥时自动走网页模式</div>
   </aside>
 <div class="main">
 <section class="page on" id="p-profit">
     <div>
-      <div class="crumb">工作台 <b>/</b> 利润测算</div>
+      <div class="crumb">利润测算</div>
       <div class="h1row" style="margin-top:8px">
         <h1>单件利润测算<s>改任一输入即时重算，结果按平台口径分列</s></h1>
         <div class="sp">
@@ -289,7 +288,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 </div><!-- /viewport -->
 <script>
 /* 侧栏导航出口：这页以前侧栏没有任何监听，点了没反应，只能靠顶栏离开。
-   现在统一走 __xyPost——内嵌在驾驶舱里时由父页面转发给宿主，独立打开时直发。 */
+   现在统一走 __xyPost——内嵌在网页层里时由父页面转发给宿主，独立打开时直发。 */
 window.__xyPost = window.__xyPost || function(m){
   try{
     if(window.__xyHostPost){ window.__xyHostPost(m); return; }
@@ -297,7 +296,7 @@ window.__xyPost = window.__xyPost || function(m){
   }catch(e){}
 };
 (function(){
-  var NAV = {home:'home', pick:'selection', lib:'products', profit:'profit'};
+  var NAV = {pick:'selection', lib:'products', profit:'profit'};
   var nav = document.getElementById('nav');
   if(!nav) return;
   nav.addEventListener('click', function(e){
@@ -309,5 +308,5 @@ window.__xyPost = window.__xyPost || function(m){
 </script>
 <script src="../js/profit-core.js"></script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.65" defer></script>
+<script src="../js/xy-keys.js?v=3.24.66" defer></script>
 </body></html>
