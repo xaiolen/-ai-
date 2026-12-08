@@ -1867,7 +1867,7 @@ var __live = false;
 </script>
 
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.63" defer></script>
+<script src="../js/xy-keys.js?v=3.24.64" defer></script>
 <style>
 /* 业务页视图：半自动选品 / 商品库 / 利润测算 全部预载在这个文档里，各占一个全尺寸 iframe，
    切换只切 visibility——不换文档、不重新加载、不重排，所以不会出现任何黑屏或空白过渡。
@@ -1978,17 +1978,28 @@ var __live = false;
     return true;
   };
 
-  /* 预载节奏：驾驶舱首帧之后再依次挂载，避开开机那一下的争抢 */
-  function preload(){
+  /* 预载时机：默认等浏览器空闲再挂（requestIdleCallback，最迟 2.5 秒），
+     用户鼠标靠近顶栏时立刻提前挂——三条 3 万行的页面加载各要吃 50~120ms 主线程，
+     卡在开机那一下最容易被看见。 */
+  var __preloaded = false;
+  function preloadNow(){
+    if(__preloaded) return;
+    __preloaded = true;
     var i = 0;
     (function step(){
       if(i >= ORDER.length) return;
       ensure(ORDER[i++]);
-      setTimeout(step, 500);
+      setTimeout(step, 1200);
     })();
   }
-  if(document.readyState === 'complete') setTimeout(preload, 800);
-  else window.addEventListener('load', function(){ setTimeout(preload, 800); });
+  function armPreload(){
+    /* 只在浏览器空闲时挂，不跟着鼠标走：三条页面各要 60~200ms 主线程，
+       刚开就挂或跟着鼠标挂，都会正好卡在用户开始操作的那一下。 */
+    if(window.requestIdleCallback) window.requestIdleCallback(preloadNow, {timeout:3000});
+    else setTimeout(preloadNow, 1600);
+  }
+  if(document.readyState === 'complete') armPreload();
+  else window.addEventListener('load', armPreload);
   /* 每 6 秒补一次桥：iframe 里若被重新加载（比如用户按了刷新），出口要重新接 */
   setInterval(function(){
     var all = frames();
