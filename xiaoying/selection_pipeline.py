@@ -24,6 +24,7 @@ from . import fastmoss_api, selection_store
 from . import imagefetch
 from . import page_eye
 from . import swallow
+from . import zh_dom
 from .browser import browser
 from .config import ROOT
 from .logsetup import get_logger
@@ -669,49 +670,58 @@ def _trend_from_res(res: Any) -> Dict[str, List[List[Any]]]:
 def fetch_zhenghe_detail(pid: str, title: str = "") -> Dict[str, Any]:
     """单商品按需抓郑和详情（商品库双击 / 详情页「重新抓取」用）。
 
-    和流水线里那套的区别：这里不依赖榜单页行序，直接拿商品ID开详情，
-    所以商品库里的老数据也能事后补详情。失败一律带原因回来，不假装成功。
+    走 ``zh_dom``：只读页面 DOM，所见即所得。
+    概览卡片、趋势日表、投流明细、评论全部由 DOM 直接读，
+    读不到就空着并带回原因，不拿总销量编一条线。
     """
     pid = re.sub(r"[^0-9A-Za-z]", "", str(pid or ""))
     if not pid:
         return {"ok": False, "row": {}, "trend": {}, "why": "没有商品ID，无法定位详情页"}
     b = browser()
-    url = "%s/product/search/detail?id=%s" % (ZHENGHE_BASE, pid)
-    row: Dict[str, Any] = {}
-    why = ""
     try:
-        for attempt in range(2):
-            try:
-                st = b.open(url, wait=5.0)
-                if not (st or {}).get("ok"):
-                    _settle(b, 2.0)
-            except Exception as e:  # noqa: BLE001
-                swallow.note("fetch_zhenghe_detail:open", e)
-            text = b.text(limit=18000).get("text") or ""
-            if len(text) >= 400 and "商品类目" in text:
-                row = parse_detail_text(text, "zhenghe", title=title, url=url,
-                                        rank=0, rank_type="", country="")
-                row["商品ID"] = pid
-                break
-            why = "详情页没内容：郑和未登录或页面被拦"
-            time.sleep(1.2)
+        cap = zh_dom.capture(b, pid, ZHENGHE_BASE, wait=12.0, log=lambda m: None)
     except Exception as e:  # noqa: BLE001
-        why = "%s: %s" % (type(e).__name__, e)
-    trend: Dict[str, List[List[Any]]] = {}
-    if row:
-        try:
-            img = _result(b.eval(_JS_IMAGE)) or ""
-        except Exception as e:  # noqa: BLE001
-            swallow.note("fetch_zhenghe_detail:img", e)
-            img = ""
+        swallow.note("fetch_zhenghe_detail:capture", e)
+        return {"ok": False, "row": {}, "trend": {},
+                "why": "%s: %s" % (type(e).__name__, e)}
+    if not cap.get("ok"):
+        return {"ok": False, "row": {}, "trend": {},
+                "why": cap.get("why") or "详情页没读到内容"}
+
+    row = zh_dom.to_row(cap, title)
+    row["商品ID"] = pid
+    try:
+        img = _result(b.eval(_JS_IMAGE)) or ""
         if img and str(img).lower().startswith("http"):
             row["主图"] = img
-        try:
-            trend = _trend_from_res(_result(b.eval(_JS_ECHARTS_TREND)) or {})
-        except Exception as e:  # noqa: BLE001
-            swallow.note("fetch_zhenghe_detail:trend", e)
-        why = ""
-    return {"ok": bool(row), "row": row, "trend": trend, "why": why}
+    except Exception as e:  # noqa: BLE001
+        swallow.note("fetch_zhenghe_detail:img", e)
+
+    tables = cap.get("tables") or []
+    trend_tbl = next((t for t in tables if "日期" in (t.get("head") or [])), {})
+    trend_full = zh_dom.parse_trend_full(trend_tbl)
+    trend: Dict[str, List[List[Any]]] = {}
+    for key in ("sales", "gmv", "impressions", "cvr"):
+        pts = [[d["date"], d[key]] for d in trend_full if d.get(key) is not None]
+        if len(pts) >= 2:
+            trend[key] = pts
+
+    splits = zh_dom.parse_splits(tables)
+    ads = zh_dom.parse_ads(tables, limit=20)
+    reviews = zh_dom.parse_reviews(tables, limit=20)
+    extra: Dict[str, Any] = {}
+    if ads:
+        extra["投流明细"] = ads
+    if splits.get("带货方式"):
+        extra["带货方式"] = splits["带货方式"]
+    if splits.get("销售渠道"):
+        extra["销售渠道"] = splits["销售渠道"]
+    if cap.get("marks"):
+        extra["读取标记"] = cap["marks"]
+
+    return {"ok": True, "row": row, "trend": trend, "trend_full": trend_full,
+            "reviews": reviews, "ads": ads, "splits": splits, "extra": extra,
+            "extra_note": zh_dom.summarize(cap), "why": ""}
 
 
 _JS_TIKTOK_REVIEWS = r"""
@@ -792,6 +802,12 @@ def classify_reviews(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     bad: List[Dict[str, Any]] = []
     mid: List[Dict[str, Any]] = []
     for r in rows:
+        # 平台自己给了情绪（郑和评论表第四格就是 好评/中评/差评）就以平台为准，
+        # 没有星级时才退回到 classify 的关键词判断 —— 别把郑和标好的好评算成中立。
+        pre = str(r.get("sentiment") or "").strip().lower()
+        if pre in ("good", "bad", "mid"):
+            {"good": good, "bad": bad, "mid": mid}[pre].append(r)
+            continue
         rate = r.get("rating")
         try:
             rate = float(rate) if rate not in (None, "") else None

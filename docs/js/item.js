@@ -47,6 +47,18 @@
     + 'font-size:11px;line-height:1.5;border-radius:8px;padding:6px 9px;opacity:0;transition:opacity .12s;white-space:nowrap;z-index:2}'
     + '.xid-bars{display:grid;gap:8px}'
     + '.xid-bar{display:grid;grid-template-columns:78px 1fr 52px;align-items:center;gap:10px;font-size:12px;color:#6e6e73}'
+    + '.xid-bar.has-u{grid-template-columns:78px 1fr 56px 66px}'
+    + '.xid-bar b{font-weight:600;color:#1d1d1f;text-align:right;font-variant-numeric:tabular-nums}'
+    + '.xid-bar u{text-decoration:none;color:#86868b;text-align:right;font-variant-numeric:tabular-nums}'
+    + '.xid-sub{margin:14px 0 8px;font-size:11px;font-weight:600;color:#86868b;letter-spacing:.4px}'
+    + '.xid-sec h4 + .xid-sub{margin-top:0}'
+    + '.xid-tb{margin-top:12px;overflow:hidden;border:1px solid rgba(0,0,0,.07);border-radius:12px}'
+    + '.xid-tb table{width:100%;border-collapse:collapse;font-size:11.5px}'
+    + '.xid-tb th{background:#fafafa;color:#86868b;font-weight:500;text-align:right;padding:7px 10px;white-space:nowrap}'
+    + '.xid-tb th:first-child{text-align:left}'
+    + '.xid-tb td{padding:7px 10px;text-align:right;color:#1d1d1f;border-top:1px solid rgba(0,0,0,.05);'
+    + 'font-variant-numeric:tabular-nums;white-space:nowrap}'
+    + '.xid-tb td.ads-s{text-align:left;color:#48484a;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
     + '.xid-bar i{display:block;height:7px;border-radius:999px;background:#ececf0;overflow:hidden}'
     + '.xid-bar i em{display:block;height:100%;border-radius:999px;background:#0071e3;width:0;transition:width .6s cubic-bezier(.22,1,.36,1)}'
     + '.xid-two{display:grid;grid-template-columns:1fr 1fr;gap:12px}'
@@ -85,6 +97,25 @@
     var f = n(v);
     return f === null ? '—' : (f >= 1e8 ? (f / 1e8).toFixed(2) + '亿'
       : f >= 1e4 ? (f / 1e4).toFixed(2) + '万' : String(Math.round(f)));
+  }
+  /* 币种符号：郑和页面一条商品只有一个币种，页面别写死 RM（印尼盾/越南盾会全错） */
+  var CUR_SYM = { IDR: 'Rp', VND: '₫', USD: '$', MYR: 'RM', THB: '฿', PHP: '₱', SGD: 'S$', BRL: 'R$' };
+  function curSym(it) {
+    var code = String((it && it['币种']) || state.cur || '').toUpperCase();
+    return CUR_SYM[code] || (code ? '' : '');
+  }
+  function cur(it) { var s = curSym(it); return s ? s + ' ' : ''; }
+  function strim(s, n2) {
+    s = String(s == null ? '' : s);
+    return s.length > n2 ? s.slice(0, n2 - 1) + '…' : s;
+  }
+  function pf(v, it) {
+    var f = n(v);
+    if (f === null) return '—';
+    var s = curSym(it);
+    var body = f >= 1e7 ? (f / 1e4).toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '万'
+      : f.toFixed(f >= 100 ? 0 : 2);
+    return s ? s + ' ' + body : body;
   }
   function txt(v) { return (v === undefined || v === null || v === '' || v === 0 || v === '0') ? '—' : String(v); }
   /* 日期：0 / 空 / 非日期都算没有，别把 0 当成 1970-01-01 或 "0" 显示出来 */
@@ -224,9 +255,9 @@
   function headHTML(it) {
     var price = n(it['售价下限']);
     var price2 = n(it['售价上限']);
-    var priceTxt = price === null ? '—' : ('RM ' + price.toFixed(2));
-    var slash = (price2 && price && price2 > price) ? '<s style="color:#a1a1a6;font-weight:400">RM '
-      + price2.toFixed(2) + '</s>' : '';
+    var priceTxt = price === null ? '—' : pf(it['售价下限'], it);
+    var slash = (price2 && price && price2 > price)
+      ? '<s style="color:#a1a1a6;font-weight:400">' + pf(it['售价上限'], it) + '</s>' : '';
     var img = state.data && state.data.img ? state.data.img : '';
     return '<div class="xid-h">'
       + (img ? '<img class="xid-img" src="' + esc(img) + '" alt="">'
@@ -250,9 +281,9 @@
   function overviewHTML(it) {
     var cards = [
       ['总销量', int(it['总销量']), '件（累计）'],
-      ['总销售额', 'RM ' + money(it['总销售额']), '累计成交'],
+      ['总销售额', cur(it) + money(it['总销售额']), '累计成交'],
       ['近30天销量', it['近30天销量'] ? int(it['近30天销量']) : '—', '郑和口径'],
-      ['近30天销售额', it['近30天销售额'] ? ('RM ' + money(it['近30天销售额'])) : '—', '郑和口径'],
+      ['近30天销售额', it['近30天销售额'] ? (cur(it) + money(it['近30天销售额'])) : '—', '郑和口径'],
       ['曝光量', it['曝光量'] ? int(it['曝光量']) : '—', '同周期'],
       ['转化率', it['转化率'] ? pctv(it['转化率']) : '—', '曝光→成交'],
       ['库存', int(it['库存']), 'SKU'],
@@ -260,7 +291,7 @@
       ['商品评分', it['评分'] ? (it['评分'] + ' / 5') : '—', '商城评分'],
       ['评价数量', int(it['评论数']), '条'],
       ['预估上架', day(it['上架时间']), '郑和推算'],
-      ['最低售价', it['最低售价'] ? ('RM ' + money(it['最低售价'])) : '—', '同周期']
+      ['最低售价', it['最低售价'] ? (cur(it) + money(it['最低售价'])) : '—', '同周期']
     ];
     return '<div class="xid-sec"><h4>商品概览</h4><div class="xid-cards">'
       + cards.map(function (c) {
@@ -280,6 +311,33 @@
   }
 
   function shareHTML(it) {
+    function arr(k) {
+      var v = it[k];
+      if (!Array.isArray(v) && typeof v === 'string') {
+        try { v = JSON.parse(v); } catch (e) { v = null; }
+      }
+      return Array.isArray(v) ? v.filter(function (x) { return x && n(x['占比']) !== null; }) : [];
+    }
+    function bars(title, list) {
+      return '<h5 class="xid-sub">' + title + '</h5><div class="xid-bars">'
+        + list.map(function (r) {
+          var v = Math.max(0, Math.min(100, n(r['占比']) || 0));
+          return '<div class="xid-bar' + (n(r['销量']) !== null ? ' has-u' : '') + '"><span>'
+            + esc(String(r['来源'] || '—')) + '</span>'
+            + '<i><em style="width:' + v + '%"></em></i>'
+            + '<b>' + v.toFixed(2) + '%</b>'
+            + (n(r['销量']) !== null ? '<u>' + int(r['销量']) + '</u>' : '')
+            + '</div>';
+        }).join('') + '</div>';
+    }
+    var byMode = arr('带货方式');
+    var byCh = arr('销售渠道');
+    if (byMode.length || byCh.length) {
+      return '<div class="xid-sec"><h4>销售分析</h4>'
+        + (byMode.length ? bars('带货方式', byMode) : '')
+        + (byCh.length ? bars('销售渠道', byCh) : '')
+        + '</div>';
+    }
     var rows = [['视频', it['视频占比']], ['直播', it['直播占比']],
     ['店铺自营', it['店铺自营占比']], ['达人分销', it['达人分销占比']],
     ['商品卡', it['商品卡占比']]];
@@ -305,20 +363,56 @@
   }
 
   function adHTML(it) {
+    var list = it['投流明细'];
+    if (!Array.isArray(list) && typeof list === 'string') {
+      try { list = JSON.parse(list); } catch (e) { list = null; }
+    }
     var spend = it['广告消耗'];
     var roas = it['广告ROI'];
-    if (!it['投流播放量'] && !it['投流素材数'] && !spend) {
+    if (!(Array.isArray(list) && list.length) && !it['投流播放量'] && !it['投流素材数'] && !spend) {
       return '<div class="xid-sec"><h4>投流分析</h4><div class="xid-empty">'
-        + '这个品在郑和里没有投流数据（未投放或未抓到投流页）。抓取详情后可再看一次。</div></div>';
+        + '这个品在郑和里没有投流数据（未投放或没读到投流页）。点「抓取详情」重读一次。</div></div>';
     }
-    var cards = [
+    if (Array.isArray(list) && list.length) {
+      var sumSpend = 0, sumPlay = 0, sumSales = 0;
+      list.forEach(function (a) {
+        sumSpend += n(a['消耗']) || 0;
+        sumPlay += n(a['播放量']) || 0;
+        sumSales += n(a['销售额']) || 0;
+      });
+      var cards = [
+        ['投流素材', list.length + ' 条', '郑和投流表行数'],
+        ['合计消耗', sumSpend ? (cur(it) + money(sumSpend)) : '—', '按素材累加'],
+        ['合计播放', sumPlay ? int(sumPlay) : '—', '素材带来播放'],
+        ['合计成交额', sumSales ? (cur(it) + money(sumSales)) : '—', '素材带来销售额']
+      ];
+      var head = ['素材', '消耗', '销量', '销售额', 'ROAS', '播放量', '发布'];
+      var body = list.map(function (a) {
+        return '<tr><td class="ads-s" title="' + esc(a['素材']) + '">' + esc(strim(a['素材'], 26)) + '</td>'
+          + '<td>' + (n(a['消耗']) === null ? '—' : cur(it) + money(a['消耗'])) + '</td>'
+          + '<td>' + int(a['销量']) + '</td>'
+          + '<td>' + (n(a['销售额']) === null ? '—' : cur(it) + money(a['销售额'])) + '</td>'
+          + '<td>' + txt(a['ROAS']) + '</td>'
+          + '<td>' + int(a['播放量']) + '</td>'
+          + '<td>' + esc(String(a['发布时间'] || '').slice(0, 10)) + '</td></tr>';
+      }).join('');
+      return '<div class="xid-sec"><h4>投流分析</h4><div class="xid-cards">'
+        + cards.map(function (c) {
+          return '<div class="xid-c"><div class="l">' + c[0] + '</div><div class="v">' + esc(c[1])
+            + '</div><div class="s">' + c[2] + '</div></div>';
+        }).join('') + '</div>'
+        + '<div class="xid-tb"><table><thead><tr>'
+        + head.map(function (h) { return '<th>' + h + '</th>'; }).join('')
+        + '</tr></thead><tbody>' + body + '</tbody></table></div></div>';
+    }
+    var cards2 = [
       ['视频播放量', int(it['投流播放量']), '素材带来的播放'],
       ['素材数', int(it['投流素材数']), '条'],
-      ['预估广告消耗', spend ? ('RM ' + money(spend)) : '—', '郑和估算'],
+      ['预估广告消耗', spend ? (cur(it) + money(spend)) : '—', '郑和估算'],
       ['ROAS', txt(roas), '每 1 元广告带回的成交']
     ];
     return '<div class="xid-sec"><h4>投流分析</h4><div class="xid-cards">'
-      + cards.map(function (c) {
+      + cards2.map(function (c) {
         return '<div class="xid-c"><div class="l">' + c[0] + '</div><div class="v">' + esc(c[1])
           + '</div><div class="s">' + c[2] + '</div></div>';
       }).join('') + '</div></div>';
@@ -363,8 +457,8 @@
       + panel('差评', s.bad || 0, '#ff3b30', s.bad_topics, s.bad_samples)
       + '</div>'
       + '<div class="xid-k" style="margin-top:10px;font-size:11px">'
-      + '<span>中立（3 星）<b>' + (s.mid || 0) + '</b></span>'
-      + '<span>以上结论按真实评论关键词归类，点标签可对照下方原话</span></div></div>';
+      + '<span>中立 / 中评 <b>' + (s.mid || 0) + '</b></span>'
+      + '<span>好评好坏按郑和原表情绪，关键词只用来归类问题点</span></div></div>';
   }
 
   function bodyHTML() {

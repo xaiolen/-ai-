@@ -231,9 +231,9 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 .lib-empty-s{font-size:12.5px;color:var(--ink3,#86868b);line-height:1.7;max-width:420px;white-space:normal;overflow-wrap:anywhere}
 .lib-empty-a{display:flex;gap:10px;margin-top:8px}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.73">
+<link rel="stylesheet" href="../css/app.css?v=3.24.74">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.73"></script>
+<script src="../js/xy-extra.js?v=3.24.74"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -539,6 +539,32 @@ document.addEventListener('click', function(e){
         }
       });
       if(!removed){ window.__xyToast('还没有勾选要删除的商品。', 'warn'); return; }
+      // 全库删除要打字确认：之前五次里三次都是「全选 + 确认」把整库清空，
+      // 二级弹窗挡不住手快，所以这里要求输入「删除全部」四个字。
+      var total = (window.__LIB_ROWS || []).length;
+      if(removed >= total && total > 1){
+        var typed = window.prompt('这会清空整个商品库（' + removed + ' 件）。\n确认请照抄四个字：删除全部');
+        if(typed !== '删除全部'){
+          window.__xyToast('已取消，商品库没动。', 'warn');
+          return;
+        }
+        window.xyConfirm({
+          title: '再确认一次：清空 ' + removed + ' 件？',
+          text: '删掉的会进回收站，可以点「恢复删除」放回来；但顺序会乱。',
+          ok: '清空', cancel: '先不删', danger: true,
+          onOk: function(){
+            window.__LIB_ROWS = rows;
+            window.__LIB_SEL = {};
+            if(picked.length && window.__xyPost){
+              window.__xyPost('act:lib_delete:' + JSON.stringify({ items: picked, all_ok: true }));
+            }
+            renderTables();
+            if(all) all.checked = false;
+            window.__xyToast('已清空 ' + removed + ' 件', 'ok');
+          }
+        });
+        return;
+      }
       window.xyConfirm({
         title: '删除选中的 ' + removed + ' 件商品？',
         text: '只从本机商品库移除，观测历史与结果台账不动。删错了可以点工具栏「恢复删除」放回来。',
@@ -622,8 +648,8 @@ renderTables();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/item.js?v=3.24.73" defer></script>
-<script src="../js/xy-keys.js?v=3.24.73" defer></script>
+<script src="../js/item.js?v=3.24.74" defer></script>
+<script src="../js/xy-keys.js?v=3.24.74" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){

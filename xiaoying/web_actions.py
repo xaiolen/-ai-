@@ -129,6 +129,15 @@ def _lib_delete(ui: Any, payload: Dict[str, Any]) -> None:
     if not items:
         toast(ui, "还没有勾选要删除的商品。", "warn")
         return
+    # 后端再拦一道：整库删除必须带 all_ok。
+    # 前端那个「打字确认」万一被绕过（脚本、旧页面缓存），这里兜住。
+    try:
+        total = int(selection_store.count_products())
+    except Exception:  # noqa: BLE001
+        total = 0
+    if total > 1 and len(items) >= total and not payload.get("all_ok"):
+        toast(ui, "这是整库删除，已被拦下。请逐条挑着删，或在页面里照抄「删除全部」确认。", "warn")
+        return
 
     def work() -> None:
         try:
@@ -396,6 +405,20 @@ def hydrate(ui: Any, key: str) -> None:
             if not cache:
                 cache = _load_library(ui)
             rows = [_lib_row(r) for r in cache.values()]
+            # 迷你折线：payload 里没存 __trend 的（老数据、只回填过详情的），
+            # 从 product_trends 表补一次，别让整列空着。
+            try:
+                from . import selection_store
+                for r, out in zip(cache.values(), rows):
+                    if out.get("trend"):
+                        continue
+                    series = selection_store.load_trends(
+                        str(r.get("_platform_key") or ""), str(r.get("_key") or ""))
+                    pts = series.get("sales") or []
+                    if pts:
+                        out["trend"] = [[str(p[0]), p[1]] for p in pts][:30]
+            except Exception as e:  # noqa: BLE001
+                swallow.note("hydrate:products:trend", e)
             if not rows:
                 return
             host.js_when_ready(_body("__hydrateLib", rows))
@@ -845,9 +868,30 @@ def _item_fetch(ui: Any, payload: Dict[str, Any]) -> None:
             if res.get("ok"):
                 fields = {k: v for k, v in (res.get("row") or {}).items()
                           if not str(k).startswith("__")}
+                fields.update(res.get("extra") or {})
+                # 被一致性校验判死的字段要清掉旧值，否则界面一直显示上一次的错数
+                trust = res.get("row") or {}
+                dead = [k for k in ("曝光量", "转化率", "总销量", "佣金比例", "上架时间")
+                        if k not in trust]
+                if dead:
+                    fields["__清除"] = dead
                 selection_store.merge_payload(platform, key, fields)
                 if res.get("trend"):
                     selection_store.save_trends(platform, key, res["trend"])
+                # 郑和详情页自带评论（含它自己标的好评/差评），顺手入库，
+                # 省得为了几条评论再开一次 TikTok 商城。
+                rows = res.get("reviews") or []
+                if rows:
+                    clean = []
+                    for r in rows:
+                        clean.append({
+                            "review_id": str(r.get("review_id") or ""),
+                            "rating": r.get("star"),
+                            "body": r.get("body") or "",
+                            "created_at": r.get("created_at") or "",
+                            "sentiment": r.get("sentiment") or "mid",
+                        })
+                    selection_store.save_reviews(platform, key, clean)
         except Exception as exc:  # noqa: BLE001
             app_log.error("web-item-fetch", exc)
             res = {"ok": False, "why": "%s: %s" % (type(exc).__name__, exc)}
@@ -856,6 +900,8 @@ def _item_fetch(ui: Any, payload: Dict[str, Any]) -> None:
             data = _item_bundle(platform, key)
             data["fetch_ok"] = bool(res.get("ok"))
             data["fetch_why"] = str(res.get("why") or "")
+            data["fetch_note"] = str(res.get("extra_note") or "")
+            data["review_got"] = len(res.get("reviews") or [])
             host = _host(ui)
             if host is not None:
                 try:

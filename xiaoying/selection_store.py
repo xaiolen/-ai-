@@ -562,6 +562,12 @@ def merge_payload(platform: str, product_key_: str, fields: Dict[str, Any]) -> b
         except Exception:
             payload = {}
         for k, v in fields.items():
+            if k == "__清除":
+                # 这一轮校验判定不可信的字段，要真从 payload 里删掉；
+                # 光靠「不传新值」清不掉上一次留下的旧数（会一直显示错的旧值）。
+                for dead in (v or []):
+                    payload.pop(str(dead), None)
+                continue
             if _blank(v):
                 continue
             payload[k] = v
@@ -681,6 +687,19 @@ def load_reviews(platform: str, product_key: str, sentiment: str = "",
         cur = conn.execute(sql, args)
         cols = [c[0] for c in cur.description]
         return [dict(zip(cols, r)) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def count_products(platform: str = "") -> int:
+    """商品库现有条数。删除前的「是不是整库」判断要用它。"""
+    init_db()
+    conn = _connect()
+    try:
+        if platform:
+            return int(conn.execute("SELECT COUNT(*) FROM products WHERE platform=?",
+                                    (platform,)).fetchone()[0] or 0)
+        return int(conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] or 0)
     finally:
         conn.close()
 
