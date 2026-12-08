@@ -718,6 +718,27 @@ def fetch_zhenghe_detail(pid: str, title: str = "") -> Dict[str, Any]:
         extra["销售渠道"] = splits["销售渠道"]
     if cap.get("marks"):
         extra["读取标记"] = cap["marks"]
+    # 改版留痕：这次读到的页面骨架 + 跟上一次比变了什么，界面上要能看见
+    if cap.get("fp"):
+        extra["页面指纹"] = cap["fp"]
+    extra["结构变更"] = cap.get("shift") or []
+    # 结构变更连续 3 条都一样才升级为告警，单条抖动不吓人
+    extra["结构告警"] = cap.get("告警") or {}
+    extra["缺块"] = cap.get("缺块") or []
+    extra["采集耗时"] = cap.get("timing") or {}
+    extra["弹回重试"] = int(cap.get("retry_home") or 0)
+    # 投流合计 vs 明细求和：对不上说明页面口径变了或读串了
+    try:
+        ads_total = ""
+        for ln in cap.get("head_lines") or []:
+            if "合计消耗" in ln or "总消耗" in ln:
+                ads_total = ln
+                break
+        extra["投流核对"] = zh_dom.check_ads_total(ads or [], ads_total)
+    except Exception as e:  # noqa: BLE001
+        swallow.note("zhenghe_detail:ads_total", e)
+    # 评论受套餐限制（郑和只放出 10-15 条），实际抓到几条就记几条，不写 20 凑数
+    extra["评论实得"] = len(reviews or [])
 
     return {"ok": True, "row": row, "trend": trend, "trend_full": trend_full,
             "reviews": reviews, "ads": ads, "splits": splits, "extra": extra,

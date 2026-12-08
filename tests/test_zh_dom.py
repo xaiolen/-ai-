@@ -205,5 +205,176 @@ class ToRowTest(unittest.TestCase):
         self.assertIn("19", s)
 
 
+class GuardTest(unittest.TestCase):
+    """眼睛和鼠标的护栏：误点禁区、点击幂等、结构指纹。"""
+
+    def setUp(self):
+        # 去重缓存按对象 id 记，测试里对象会被回收复用同一 id，先清干净
+        zh_dom._LAST_CLICK.clear()
+        zh_dom._CLICK_COUNT.clear()
+
+    def test_click_js_has_danger_list(self):
+        js = zh_dom.JS_CLICK
+        for w in ("删除", "清空", "注销", "购买", "解绑"):
+            self.assertIn(w, js, "误点禁区少了 %s" % w)
+        self.assertIn("blocked-danger", js)
+        self.assertIn("ant-tabs-tab-active", js)
+
+    def test_repeat_click_is_skipped(self):
+        class Fake:
+            def __init__(self):
+                self.n = 0
+
+            def eval(self, _js):
+                self.n += 1
+                return {"result": {"ok": True, "tag": "SPAN"}}
+
+        b = Fake()
+        first = zh_dom._click(b, "投流分析")
+        second = zh_dom._click(b, "投流分析")
+        self.assertTrue(first.get("ok"))
+        self.assertEqual(second.get("skipped"), "repeat")
+        self.assertEqual(b.n, 1, "重复点击不该真的再点一次")
+
+    def test_blocked_click_not_cached(self):
+        class Fake:
+            def __init__(self):
+                self.n = 0
+
+            def eval(self, _js):
+                self.n += 1
+                return {"result": {"ok": False, "why": "blocked-danger", "word": "删除"}}
+
+        b = Fake()
+        zh_dom._click(b, "删除整个店铺")
+        self.assertFalse(zh_dom._LAST_CLICK, "被拦下的点击不能记成已点过")
+
+    def test_click_off_site_is_refused(self):
+        """地址跑出郑和/ FastMoss 就不点，防止点到广告页或支付页。"""
+        class Fake:
+            def eval(self, _js):
+                raise AssertionError("站外不该发起点击")
+
+            def state(self):
+                return {"window": {"url": "https://example.com/pay"}}
+
+        r = zh_dom._click(Fake(), "查看表格")
+        self.assertFalse(r.get("ok"))
+        self.assertEqual(r.get("why"), "off-site")
+
+    def test_click_has_cap(self):
+        """同一个控件整轮点到上限就停，防死循环刷接口。"""
+        class Fake:
+            def eval(self, _js):
+                return {"result": {"ok": True, "tag": "SPAN"}}
+
+            def state(self):
+                return {"window": {"url": "https://zhenghedata.com/home"}}
+
+        b = Fake()
+        zh_dom._LAST_CLICK.clear()
+        zh_dom._CLICK_COUNT.clear()
+        out = None
+        for _ in range(zh_dom._CLICK_CAP + 2):
+            zh_dom._LAST_CLICK.clear()      # 绕过 1.5 秒去重，只测次数上限
+            out = zh_dom._click(b, "查看表格")
+        self.assertFalse(out.get("ok"))
+        self.assertEqual(out.get("why"), "too-many-clicks")
+
+    def test_ads_skips_total_row(self):
+        tables = [{"head": ["广告信息"], "rows": [
+            ["Ads 7s", "Rp1.74万", "5,916", "Rp1.36亿", "2.89", "1", "11.44万", "2026-12-03"],
+            ["合计", "Rp2.79万", "7,874", "Rp2.34亿", "", "", "540.60万", ""],
+        ]}]
+        ads = zh_dom.parse_ads(tables)
+        self.assertEqual(len(ads), 1)
+        self.assertEqual(ads[0]["素材"], "Ads 7s")
+
+    def test_ads_total_check(self):
+        ads = [{"消耗": 17400.0}, {"消耗": 10500.0}]
+        ok = zh_dom.check_ads_total(ads, "2.79万")
+        self.assertTrue(ok["ok"])
+        bad = zh_dom.check_ads_total(ads, "5.00万")
+        self.assertFalse(bad["ok"])
+
+    def test_escalate_needs_three_in_a_row(self):
+        import json
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "h.jsonl")
+            old = zh_dom._fp_history_path
+            zh_dom._fp_history_path = lambda src="": p
+            try:
+                diff = ["页签少了 1 项（['投流分析']）"]
+                # 没有历史：第一次发现，先观察不告警
+                self.assertEqual(zh_dom.escalate_shift(diff)["level"], "watch")
+                # 历史里一条同样变化：还在观察
+                with open(p, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"t": "1", "diff": diff}, ensure_ascii=False) + "\n")
+                self.assertEqual(zh_dom.escalate_shift(diff)["level"], "watch")
+                # 两条：连续第三次，升级为告警
+                with open(p, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"t": "2", "diff": diff}, ensure_ascii=False) + "\n")
+                self.assertEqual(zh_dom.escalate_shift(diff)["level"], "alert")
+            finally:
+                zh_dom._fp_history_path = old
+
+    def test_fingerprint_path_per_source(self):
+        self.assertIn("zhenghe", zh_dom._fp_path("zhenghe"))
+        self.assertIn("fastmoss", zh_dom._fp_path("fastmoss"))
+
+    def test_fingerprint_shape(self):
+        cap = {"marks": {"页签:投流分析": True, "页签:商品评论": True, "查看表格": True},
+               "tables": [{"head": ["日期", "曝光量"]}, {"head": []}],
+               "kinds": {"trend": 1}, "preview": 3}
+        fp = zh_dom.fingerprint(cap)
+        self.assertEqual(sorted(fp["tabs"]), sorted(["投流分析", "商品评论"]))
+        self.assertEqual(fp["heads"], ["日期|曝光量"])
+        self.assertTrue(fp["hasTableSwitch"])
+        self.assertEqual(fp["previewBucket"], "few")
+
+    def test_fingerprint_uses_full_tab_list(self):
+        """页签清单要以点之前的全量快照为准，不能用「点过哪几个」当骨架。"""
+        cap = {"tabs_all": ["商品概览", "销售分析", "投流分析", "商品评论"],
+               "marks": {"页签:投流分析": True, "页签:商品评论": True, "查看表格": True},
+               "tables": [{"head": ["日期", "曝光量"]}],
+               "kinds": {"trend": 1}, "preview": 3}
+        fp = zh_dom.fingerprint(cap)
+        self.assertEqual(fp["tabs"],
+                         sorted(["商品概览", "销售分析", "投流分析", "商品评论"]))
+        # 少一个页签（改版）必须报出来
+        import json
+        import os
+        import tempfile
+        cap2 = dict(cap, tabs_all=["商品概览", "销售分析", "投流分析"])
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "fp.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(fp, f, ensure_ascii=False)
+            diff = zh_dom.check_shift(zh_dom.fingerprint(cap2), path=p)
+        self.assertIn("页签少了", " / ".join(diff))
+
+    def test_check_shift_reports_changes(self):
+        import tempfile
+        import os
+        old = {"tabs": ["投流分析", "商品评论"], "heads": ["日期|曝光量"],
+               "kinds": ["trend"], "hasTableSwitch": True, "previewBucket": "few"}
+        new = {"tabs": ["投流分析"], "heads": ["日期|曝光量", "广告|消耗"],
+               "kinds": ["trend"], "hasTableSwitch": False, "previewBucket": "many"}
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "fp.json")
+            import json
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(old, f, ensure_ascii=False)
+            diff = zh_dom.check_shift(new, path=p)
+            joined = " / ".join(diff)
+            self.assertIn("页签少了", joined)
+            self.assertIn("表头多了", joined)
+            self.assertIn("查看表格", joined)
+            # 第二次比对同一个指纹，不该再报
+            self.assertEqual(zh_dom.check_shift(new, path=p), [])
+
+
 if __name__ == "__main__":
     unittest.main()

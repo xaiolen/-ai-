@@ -1737,6 +1737,90 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
         conn.close()
 
 
+def backup_db(tag: str = "auto") -> str:
+    """删之前先备份整库，返回备份路径（失败返回空串）。
+
+    SQLite 在线备份用 backup API，比复制文件安全：复制到一半有写入会拿到半截库。
+    """
+    import time as _t
+
+    init_db()
+    d = Path(__file__).resolve().parent.parent / "runtime" / "selection"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        swallow.note("selection_store:backup_db:mkdir", e)
+        return ""
+    path = str(d / ("_backup_%s_%s.db" % (tag, _t.strftime("%Y%m%d_%H%M%S"))))
+    src = _connect()
+    try:
+        dst = sqlite3.connect(path)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    except Exception as e:  # noqa: BLE001
+        swallow.note("selection_store:backup_db", e)
+        return ""
+    finally:
+        src.close()
+    return path
+
+
+def restore_recent(seconds: int = 30) -> int:
+    """撤销这一批：把最近 N 秒内删掉的商品放回去，返回恢复条数。
+
+    误删是这台机器上真实发生过 3 次的事故，光「拦」不够，还得能后悔。
+    """
+    import datetime as _dt
+
+    init_db()
+    cut = (_dt.datetime.now() - _dt.timedelta(seconds=int(seconds))).strftime("%Y-%m-%d %H:%M:%S")
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT platform, product_key FROM deleted_products WHERE deleted_at >= ?",
+            (cut,)).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        return 0
+    todo = [(str(r[0]), str(r[1])) for r in rows]
+    n = 0
+    conn = _connect()
+    try:
+        for p, k in todo:
+            rec = conn.execute(
+                "SELECT payload_json FROM deleted_products WHERE platform=? AND product_key=?",
+                (p, k)).fetchone()
+            if not rec:
+                continue
+            try:
+                d = json.loads(rec[0] or "{}")
+            except ValueError:
+                continue
+            if not d.get("标题"):
+                continue
+            d = dict(d)
+            d.pop("_key", None)
+            try:
+                st = SelectionStore(p, "undo-delete")
+                try:
+                    st.upsert(d, commit=True)
+                finally:
+                    st.close()
+                n += 1
+            except Exception as e:  # noqa: BLE001
+                swallow.note("selection_store:restore_recent", e)
+                continue
+        conn.executemany(
+            "DELETE FROM deleted_products WHERE platform=? AND product_key=?", todo)
+        conn.commit()
+    finally:
+        conn.close()
+    return n
+
+
 def restore_deleted(limit: int = 0) -> int:
     """把回收站里的商品放回 products，返回恢复条数。
 

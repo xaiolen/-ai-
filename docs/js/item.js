@@ -489,8 +489,37 @@
         + '要这些指标请换成郑和来源的同一商品。</div></div>';
     }
     return overviewHTML(it) + trendHTML() + shareHTML(it)
-      + adHTML(it) + reviewsHTML();
+      + adHTML(it) + gatherHTML(d) + reviewsHTML();
   }
+
+  /* 采集档案：这条数据哪次采的、花多久、缺哪块。界面自己交代清楚，不用去翻日志 */
+  function gatherHTML(d) {
+    var g = d.gather || {};
+    if (!g.采集时间 && !g.表数) return '';
+    var bits = [];
+    if (g.采集时间) bits.push(['采集时间', String(g.采集时间).replace('T', ' ').slice(0, 19)]);
+    if (g.表数) bits.push(['读到表格', g.表数 + ' 张']);
+    var tm = g.采集耗时 || {};
+    if (tm.合计) bits.push(['耗时', tm.合计 + ' 秒']);
+    if (g.投流条数) bits.push(['投流素材', g.投流条数 + ' 条']);
+    if (g.评论实得) bits.push(['评论实得', g.评论实得 + ' 条']);
+    if (g.采集次数) bits.push(['累计采集', g.采集次数 + ' 次']);
+    if (g.表数 || g.缺块) bits.push(['原始读取标记', JSON.stringify({
+      表数: g.表数, 投流: g.投流条数, 评论: g.评论实得, 缺块: g.缺块 || []
+    })]);
+    var warn = '';
+    if (g.数据不全) {
+      warn = '<div class="xid-empty" style="margin-top:10px;color:#b25000">'
+        + '数据不全：缺 ' + esc((g.缺字段 || []).join('、')) + '，这几项不是 0，是没采到。</div>';
+    } else if (g.缺块 && g.缺块.length) {
+      warn = '<div class="xid-empty" style="margin-top:10px">这次没读到：'
+        + esc(g.缺块.join('、')) + '</div>';
+    }
+    if (!bits.length && !warn) return '';
+    return '<div class="xid-sec"><h4>采集档案</h4><div class="xid-tb"><table><tbody>'
+      + bits.map(function (r) {
+        return '<tr><td class="ads-s">' + esc(r[0]) + '</td><td>' + esc(String(r[1])) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' + warn + '</div>
 
   function render(root) {
     root.innerHTML = headHTML((state.data && state.data.item) || {}) + '<div class="xid-b">'

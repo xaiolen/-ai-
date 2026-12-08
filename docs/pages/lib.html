@@ -241,10 +241,24 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 .src-badge{display:inline-block;font-size:11px;line-height:1.5;padding:1px 7px;border-radius:999px;
   background:#f0f0f2;color:#6e6e73;white-space:nowrap}
 .src-badge.zh{background:#eaf3fe;color:#0071e3}
+.src-badge.bad{background:#fff2e8;color:#b25000;margin-left:4px}
+/* 撤销删除：删完 30 秒内挂在这儿，过了自己消失 */
+#lib-undo{position:fixed;left:50%;transform:translateX(-50%) translateY(12px);bottom:26px;z-index:60;
+  display:none;align-items:center;gap:12px;padding:10px 14px;border-radius:14px;background:#1d1d1f;
+  color:#fff;font-size:13px;box-shadow:0 12px 30px rgba(0,0,0,.22);opacity:0;transition:opacity .18s,transform .18s}
+#lib-undo.on{display:flex;opacity:1;transform:translateX(-50%) translateY(0)}
+#lib-undo button{border:0;border-radius:9px;padding:5px 12px;background:#fff;color:#1d1d1f;
+  font-size:13px;font-weight:600;cursor:pointer}
+#lib-undo .sec{opacity:.6;font-variant-numeric:tabular-nums}
+/* 改版告警条：只在真有变化时出现，平时不占地方 */
+#lib-alert{display:none;margin:0 0 10px;padding:9px 12px;border-radius:12px;background:#fff8e6;
+  border:1px solid #f5e3b0;color:#7a5a00;font-size:12.5px;line-height:1.6}
+#lib-alert.on{display:block}
+#lib-alert b{font-weight:600}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.78">
+<link rel="stylesheet" href="../css/app.css?v=3.24.80">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.78"></script>
+<script src="../js/xy-extra.js?v=3.24.80"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -274,7 +288,7 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
     <div>
       <div class="h1row">
         <h1>商品库</h1>
-        <div class="sp"><button class="btn sm gh" data-act="lib_backup">备份数据库</button><button class="btn sm" data-act="lib_export">导出 CSV</button></div>
+        <div class="sp"><button class="btn sm gh" data-act="lib_issues" title="把残缺、对不上的商品列成清单">数据体检</button><button class="btn sm gh" data-act="lib_backup">备份数据库</button><button class="btn sm" data-act="lib_export">导出 CSV</button></div>
       </div>
     </div>
     <div class="band" style="grid-template-columns:repeat(4,1fr)">
@@ -284,6 +298,7 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
       <div><div class="lb">素材完整度</div><div class="v" id="lib-kpi-cover">0<s>%</s></div></div>
     </div>
     <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <div id="lib-alert"></div>
       <div class="ch">
         <label class="chk" style="cursor:pointer"><input type="checkbox" id="lib-check-all" style="width:14px;height:14px;accent-color:var(--sel)"> 全选</label>
         <button class="btn sm gh" style="color:var(--bad)" id="lib-del-btn">删除选中</button>
@@ -305,6 +320,7 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 </div><!-- /main -->
 </div><!-- /stage -->
 </div><!-- /viewport -->
+<div id="lib-undo"><span>已删除，可撤销</span><button id="lib-undo-btn">撤销</button><span class="sec" id="lib-undo-sec">30s</span></div>
 <script>
 /* ═════════ 渲染与交互 ═════════ */
 function el(id){ return document.getElementById(id); }
@@ -392,7 +408,9 @@ function renderTables(){
         ? '价格区间 ' + r.price + ' ~ ' + r.price2 : '售价 ' + r.price) + '"><b>' + r.price + '</b></span>')
       : '<span class="num">—</span>';
     var srcTag = '<span class="src-badge' + ((r.platform || '') === 'zhenghe' ? ' zh' : '')
-      + '">' + (SRC_NAME[r.platform] || r.platform || '—') + '</span>';
+      + '">' + (SRC_NAME[r.platform] || r.platform || '—') + '</span>'
+      // 数据不全就别装完整：缺的字段直接标出来，比一排「—」诚实
+      + (weak(r) ? '<span class="src-badge bad" title="' + weak(r) + '">数据不全</span>' : '');
     var cells = {
       chk: '<input type="checkbox" class="lib-chk" data-i="' + oi + '" data-k="' + k + '"' + (on ? ' checked' : '') + '>',
       img: imgCell,
@@ -418,6 +436,16 @@ function renderTables(){
     return colIds.map(function(id){ return cells[id] || ''; });
   }
   function blank(v){ return (v === undefined || v === null || v === '') ? '—' : v; }
+  /* 缺字段判断：只认「本该有却没有」的几项，避免把正常为空的字段也标成残缺 */
+  function weak(r){
+    var miss = [];
+    if(!r.title || r.title === '（标题未识别）') miss.push('标题');
+    if(!r.shop) miss.push('店铺');
+    if(!r.cat) miss.push('类目');
+    if(!r.com) miss.push('佣金');
+    if(!r.launch) miss.push('上架时间');
+    return miss.length >= 3 ? '缺：' + miss.join('、') : '';
+  }
   /* 迷你折线：只用抓到的趋势点，没有就给一条灰线，不画假波动 */
   function spark(pts){
     if(!Array.isArray(pts) || pts.length < 2){
@@ -658,6 +686,7 @@ document.addEventListener('click', function(e){
             renderTables();
             if(all) all.checked = false;
             window.__xyToast('已清空 ' + removed + ' 件', 'ok');
+            showUndo();
           }
         });
         return;
@@ -675,10 +704,48 @@ document.addEventListener('click', function(e){
           renderTables();
           if(all) all.checked = false;
           window.__xyToast('已删除 ' + removed + ' 件', 'ok');
+          showUndo();
         }
       });
     });
   }
+})();
+/* 撤销删除：删完 30 秒内给一次后悔的机会，过点自动消失 */
+function showUndo(){
+  var box = document.getElementById('lib-undo');
+  var sec = document.getElementById('lib-undo-sec');
+  var btn = document.getElementById('lib-undo-btn');
+  if(!box || !sec || !btn) return;
+  var left = 30;
+  box.classList.add('on');
+  sec.textContent = left + 's';
+  clearInterval(window.__undoTimer);
+  window.__undoTimer = setInterval(function(){
+    left -= 1;
+    sec.textContent = Math.max(left, 0) + 's';
+    if(left <= 0){ clearInterval(window.__undoTimer); box.classList.remove('on'); }
+  }, 1000);
+  btn.onclick = function(){
+    clearInterval(window.__undoTimer);
+    box.classList.remove('on');
+    if(window.__xyPost) window.__xyPost('act:lib_undo:' + JSON.stringify({seconds: 30}));
+  };
+}
+/* 改版告警：只显示真变化，平时整条不出现 */
+(function(){
+  function paint(){
+    var a = window.__XY_ALERT; if(!a) return;
+    var box = document.getElementById('lib-alert'); if(!box) return;
+    var rows = (a.diff || []).slice(0, 3).join('；');
+    if(!rows && !a.text){ box.classList.remove('on'); return; }
+    box.innerHTML = '<b>' + (a.text ? '页面改版告警' : '页面结构有变化') + '</b>　'
+      + (rows || '') + (a.history ? '<span style="opacity:.7">　（历史 ' + a.history + ' 次）</span>' : '');
+    box.classList.add('on');
+  }
+  setTimeout(function(){
+    if(window.__xyPost) window.__xyPost('act:lib_alerts:' + JSON.stringify({source: 'zhenghe'}));
+    setTimeout(paint, 900);
+  }, 1200);
 })();
 /* 渲染层心跳：宿主收不到 hb 会判定假死并重载（与网页层同一协议） */
 (function(){
@@ -745,8 +812,8 @@ renderTables();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/item.js?v=3.24.78" defer></script>
-<script src="../js/xy-keys.js?v=3.24.78" defer></script>
+<script src="../js/item.js?v=3.24.80" defer></script>
+<script src="../js/xy-keys.js?v=3.24.80" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){

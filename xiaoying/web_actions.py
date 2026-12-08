@@ -20,6 +20,7 @@ import re
 import threading
 import time
 import webbrowser
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from . import app_log
@@ -141,10 +142,15 @@ def _lib_delete(ui: Any, payload: Dict[str, Any]) -> None:
 
     def work() -> None:
         try:
+            # 删之前先备份整库：真删错了还能从备份捞回来，不靠运气
+            bak = selection_store.backup_db("before-delete")
             n = selection_store.delete_products(items)
 
             def done() -> None:
-                toast(ui, f"已删除 {n} 个商品。", "ok")
+                tip = f"已删除 {n} 个商品，30 秒内可以点「撤销」放回来。"
+                toast(ui, tip, "ok")
+                if bak:
+                    app_log.info("web-lib-delete", "删前备份：%s" % bak)
                 # 删库后重建内存商品库并回灌当前静态稿（内部后台取数→主线程灌表）
                 try:
                     ui._refresh_products()
@@ -756,6 +762,99 @@ def _lib_img_search(ui: Any, payload: Dict[str, Any]) -> None:
     _start_img_search(ui, img, "lib")
 
 
+def _lib_issues(ui: Any, payload: Dict[str, Any]) -> None:
+    """采集体检：把残缺/对不上的商品列成一张清单，并落一份 CSV 给用户看。"""
+    from . import selection_store
+
+    rows = []
+    for plat in ("zhenghe", "fastmoss"):
+        try:
+            rows += selection_store.latest_rows(plat, 0) or []
+        except Exception as e:  # noqa: BLE001
+            swallow.note("web_actions:issues_rows", e)
+    bad = []
+    for r in rows or []:
+        try:
+            payload_d = json.loads(r.get("payload_json") or "{}")
+        except ValueError:
+            payload_d = {}
+        miss = [k for k in ("标题", "店铺", "类目", "佣金比例", "上架时间")
+                if not str(r.get(k) or "").strip()]
+        lack = payload_d.get("缺块") or []
+        check = payload_d.get("投流核对") or {}
+        if miss or lack or check.get("ok") is False:
+            bad.append({
+                "来源": r.get("platform"), "标题": r.get("title") or "",
+                "缺字段": "、".join(miss), "没读到": "、".join(lack),
+                "投流核对": "对不上" if check.get("ok") is False else "",
+            })
+    if not bad:
+        toast(ui, "体检通过：没有残缺商品。", "ok")
+        return
+    path = ""
+    try:
+        import csv as _csv
+        d = Path(__file__).resolve().parent.parent / "runtime" / "reports"
+        d.mkdir(parents=True, exist_ok=True)
+        path = str(d / ("数据体检_%s.csv" % time.strftime("%Y%m%d_%H%M%S")))
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            w = _csv.DictWriter(f, fieldnames=["来源", "标题", "缺字段", "没读到", "投流核对"])
+            w.writeheader()
+            w.writerows(bad)
+    except OSError as e:
+        swallow.note("web_actions:issues_csv", e)
+        path = ""
+    toast(ui, "发现 %d 条数据不全%s" % (len(bad), ("，清单：" + path) if path else ""), "warn")
+
+
+def _lib_undo(ui: Any, payload: Dict[str, Any]) -> None:
+    """撤销这一批删除：只放回最近 30 秒删掉的，超过就不动（防误点放大）。"""
+    from . import selection_store
+
+    secs = int(payload.get("seconds") or 30)
+
+    def work() -> None:
+        try:
+            n = selection_store.restore_recent(secs)
+
+            def done() -> None:
+                if n:
+                    toast(ui, f"已把 {n} 个商品放回来。", "ok")
+                else:
+                    toast(ui, "30 秒内没有可撤销的删除。", "warn")
+                try:
+                    ui._refresh_products()
+                except Exception as e:  # noqa: BLE001
+                    swallow.note("web_actions:undo:refresh", e)
+
+            _after(ui, 0, done)
+        except Exception as exc:  # noqa: BLE001
+            app_log.error("web-lib-undo", exc)
+            _after(ui, 0, lambda: toast(ui, f"撤销失败：{exc}", "error"))
+
+    threading.Thread(target=work, daemon=True, name="web-lib-undo").start()
+
+
+def _lib_alerts(ui: Any, payload: Dict[str, Any]) -> None:
+    """页面改版告警：读指纹变更历史，给界面一条能看见的提示。"""
+    from . import zh_dom
+
+    src = str(payload.get("source") or "zhenghe")
+    rows = zh_dom.fp_history(src, limit=5)
+    last = rows[-1] if rows else {}
+    alert = ""
+    if last.get("diff"):
+        esc = zh_dom.escalate_shift(last["diff"], src)
+        if esc.get("level") == "alert":
+            alert = "连续 %d 条都读到同一处变化：%s" % (esc.get("hit", 0), esc.get("detail", ""))
+        elif esc.get("level") == "watch":
+            alert = "发现变化（第 %d 条）：%s" % (esc.get("hit", 0), esc.get("detail", ""))
+    ui.eval("window.__XY_ALERT=%s;" % json.dumps({
+        "at": last.get("t"), "diff": last.get("diff") or [], "text": alert,
+        "history": len(rows),
+    }, ensure_ascii=False))
+
+
 def _lib_restore(ui: Any, payload: Dict[str, Any]) -> None:
     """把上次删掉的商品放回商品库（删除时已归档整行，这里重放回去）。"""
     from . import selection_store
@@ -813,6 +912,28 @@ def _item_bundle(platform: str, key: str) -> Dict[str, Any]:
     trends = selection_store.load_trends(platform, key)
     reviews = selection_store.load_reviews(platform, key, limit=500)
     summary = selection_pipeline.classify_reviews(reviews) if reviews else {}
+    # 采集档案：这条数据是哪次采的、花了多久、缺哪块 —— 详情页直接显示，不用翻日志
+    payload = {}
+    try:
+        payload = json.loads(row.get("payload_json") or "{}") if row.get("payload_json") else {}
+    except ValueError:
+        payload = {}
+    read = payload.get("读取标记") or {}
+    gather = {
+        "采集时间": str(row.get("last_seen") or ""),
+        "采集次数": int(row.get("update_count") or 0),
+        "表数": read.get("表数"),
+        "投流条数": (payload.get("投流明细") or []).__len__(),
+        "评论实得": payload.get("评论实得"),
+        "缺块": payload.get("缺块") or [],
+        "采集耗时": payload.get("采集耗时") or {},
+        "结构变更": payload.get("结构变更") or [],
+    }
+    # 数据不全：关键字段成片缺失就直说，别让「—」冒充「真的是 0」
+    need = ("标题", "店铺", "类目", "佣金比例", "上架时间")
+    miss = [k for k in need if not str(row.get(k) or "").strip()]
+    gather["数据不全"] = bool(miss)
+    gather["缺字段"] = miss
     return {
         "ok": True,
         "platform": platform,
@@ -823,6 +944,7 @@ def _item_bundle(platform: str, key: str) -> Dict[str, Any]:
         "review_summary": summary,
         "has_trend": bool(trends),
         "img": _img_url(row.get("主图")),
+        "gather": gather,
     }
 
 
@@ -1019,6 +1141,9 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     "lib_backup": lambda ui, p: _backup_db(ui),
     "lib_export": lambda ui, p: _export_all(ui),
     "lib_delete": lambda ui, p: _lib_delete(ui, p),
+    "lib_undo": lambda ui, p: _lib_undo(ui, p),
+    "lib_issues": lambda ui, p: _lib_issues(ui, p),
+    "lib_alerts": lambda ui, p: _lib_alerts(ui, p),
     "lib_restore": lambda ui, p: _lib_restore(ui, p),
     # 1688 以图搜款
     "pick_img_search": lambda ui, p: _pick_img_search(ui, p),
