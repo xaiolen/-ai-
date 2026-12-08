@@ -1,0 +1,404 @@
+/* 小莹 · 界面主题（浅色 / 单一强调色 / 发丝线 / 克制动效）
+   由 dash.css 深色版重写而来；三个业务页与宿主壳共用一套令牌。 */
+
+:root{
+  --bg:#f5f5f7;
+  --paper:#ffffff;
+  --paper2:#fbfbfd;
+  --paper3:#f2f2f5;
+
+  --ink:#1d1d1f;
+  --ink2:#5f5f66;
+  --ink3:#8e8e93;
+
+  --line:rgba(0,0,0,.08);
+  --line2:rgba(0,0,0,.055);
+  --line3:rgba(0,0,0,.16);
+
+  --accent:#0071e3;
+  --accent-d:#0062c4;
+  --accent-t:rgba(0,113,227,.08);
+  --accent-t2:rgba(0,113,227,.14);
+  --sel:#0071e3;          /* 兼容旧变量名 */
+  --am:#ff9500;           /* 兼容旧变量名，降级为提示色 */
+
+  --ok:#1f8f4e;
+  --ok-t:rgba(31,143,78,.10);
+  --warn:#b26b00;
+  --warn-t:rgba(178,107,0,.10);
+  --bad:#d13b33;
+  --bad-t:rgba(209,59,51,.09);
+
+  --sh:0 1px 2px rgba(0,0,0,.04);
+  --sh2:0 4px 14px rgba(0,0,0,.06);
+  --sh3:0 14px 40px -12px rgba(0,0,0,.18);
+
+  --r-card:16px;
+  --r-ctl:10px;
+  --ease:cubic-bezier(.2,.7,.3,1);
+}
+
+html{background:var(--bg)}
+
+/* ---------- 骨架布局：去掉 1920×1080 固定舞台 ---------- */
+body.xy #stage{
+  width:100%!important;height:100%!important;
+  transform:none!important;zoom:1!important;
+  grid-template-columns:220px 1fr!important;
+  background:var(--bg);
+}
+body.xy #viewport{width:100%;height:100%;display:flex;overflow:hidden}
+
+/* ---------- 侧栏 ---------- */
+body.xy .side{
+  background:transparent!important;border-right:1px solid var(--line)!important;
+  box-shadow:none!important;padding:22px 14px 18px!important;
+}
+body.xy .brand{gap:10px;padding:0 6px 20px}
+body.xy .brand .mark{
+  width:28px;height:28px;border-radius:9px;background:var(--accent)!important;
+  color:#fff;font-size:13px;font-weight:600;box-shadow:none!important;
+  display:grid;place-items:center;letter-spacing:0
+}
+body.xy .brand .mark::after{display:none!important}
+body.xy .brand b{font-size:14.5px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
+body.xy .brand .sub{font-size:11.5px;color:var(--ink3)}
+
+body.xy .navlab{display:none}
+body.xy .nav button{
+  height:38px;border-radius:var(--r-ctl);font-size:14px;font-weight:500;
+  color:var(--ink2);padding:0 12px;gap:12px;transition:background .16s var(--ease),color .16s var(--ease)
+}
+body.xy .nav svg{width:18px;height:18px;stroke-width:1.6}
+body.xy .nav button:hover{background:rgba(0,0,0,.04);color:var(--ink)}
+body.xy .nav button.on{
+  background:#fff!important;color:var(--ink)!important;
+  box-shadow:0 1px 2px rgba(0,0,0,.06),0 0 0 .5px rgba(0,0,0,.05)
+}
+body.xy .nav button.on::before{display:none!important}
+body.xy .nav button .k,.body.xy .nav button .dot{color:var(--ink3)}
+
+body.xy .mini{
+  background:transparent!important;border:0!important;box-shadow:none!important;
+  padding:6px 10px;font-size:11.5px;color:var(--ink3);line-height:1.7
+}
+body.xy .mini .k{font-size:11.5px;color:var(--ink3)}
+body.xy .mini .v{font-size:20px;font-weight:600;color:var(--ink);letter-spacing:-.02em}
+
+/* ---------- 页头 ---------- */
+body.xy .page{padding:26px 30px 28px!important;gap:20px}
+/* 栅格里的表格很长时，别让 min-content 把两栏撑到窗口外 */
+body.xy .page>div[style*="grid"]{min-width:0}
+body.xy .page>div[style*="grid"]>div{min-width:0;min-height:0}
+body.xy .h1row{gap:14px;align-items:center}
+body.xy .h1row h1{font-size:26px;font-weight:600;letter-spacing:-.025em;color:var(--ink)}
+body.xy .crumb{font-size:12px;color:var(--ink3);letter-spacing:0}
+body.xy .spacer{flex:1}
+
+/* 状态胶囊 */
+body.xy .pill{
+  height:28px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:500;
+  color:var(--ink2);background:var(--paper3);border:1px solid transparent;
+  display:inline-flex;align-items:center;gap:7px;letter-spacing:0
+}
+body.xy .pill i{width:6px;height:6px;border-radius:50%;background:var(--ink3);box-shadow:none!important}
+body.xy .pill.run{color:var(--accent);background:var(--accent-t)}
+body.xy .pill.run i{background:var(--accent);animation:xy-breathe 1.6s var(--ease) infinite}
+body.xy .pill.ok{color:var(--ok);background:var(--ok-t)}
+body.xy .pill.ok i{background:var(--ok)}
+body.xy .pill.warn{color:var(--warn);background:var(--warn-t)}
+body.xy .pill.warn i{background:var(--warn)}
+body.xy .pill.err{color:var(--bad);background:var(--bad-t)}
+body.xy .pill.err i{background:var(--bad)}
+@keyframes xy-breathe{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* ---------- 按钮 ---------- */
+body.xy .btn{
+  height:36px;padding:0 14px;border-radius:var(--r-ctl);font-size:13px;font-weight:500;
+  color:var(--ink);background:#fff;border:1px solid var(--line3);box-shadow:none!important;
+  flex:none;white-space:nowrap;
+  transition:background .16s var(--ease),border-color .16s var(--ease),transform .12s var(--ease)
+}
+body.xy .btn:hover{background:#f5f5f7;border-color:rgba(0,0,0,.22)}
+body.xy .btn:active{transform:scale(.98)}
+body.xy .btn[disabled],body.xy .btn:disabled{opacity:.4;cursor:not-allowed;transform:none}
+body.xy .btn.pri{
+  background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important;
+  box-shadow:none!important
+}
+body.xy .btn.pri:hover{background:var(--accent-d)!important;border-color:var(--accent-d)!important}
+body.xy .btn.sm{height:28px;padding:0 10px;font-size:12px;border-radius:8px}
+
+/* 分段控件 */
+body.xy .seg{background:var(--paper3)!important;border-radius:var(--r-ctl);padding:2px;height:34px}
+body.xy .seg button{height:30px!important;border-radius:8px!important;font-size:12.5px;color:var(--ink2);font-weight:500}
+body.xy .seg button.on{background:#fff!important;color:var(--ink)!important;box-shadow:0 1px 2px rgba(0,0,0,.08)!important}
+
+/* ---------- 卡片 ---------- */
+body.xy .card{
+  background:#fff!important;border:1px solid var(--line)!important;border-radius:var(--r-card)!important;
+  box-shadow:var(--sh)!important;backdrop-filter:none!important;overflow:hidden
+}
+body.xy .card::after{display:none!important}
+body.xy .ch{padding:16px 20px 0;gap:10px;align-items:center;flex-wrap:nowrap}
+body.xy .ch .chk{white-space:nowrap;flex:none}
+body.xy .ch h3,body.xy .ch .t{font-size:14px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
+body.xy .ch .meta{font-size:12px;color:var(--ink3)}
+body.xy .card>.body{padding:14px 20px 18px}
+body.xy .hr{background:var(--line2);height:1px;border:0}
+
+/* 表单行 */
+body.xy .frow{gap:10px;align-items:center;border-bottom:1px solid var(--line2);padding:10px 0}
+body.xy .frow:last-child{border-bottom:0}
+body.xy .frow>.k,body.xy .k{width:88px;flex:none;font-size:12.5px;color:var(--ink3);font-weight:500}
+body.xy .frow>div:not(.k){flex:1;min-width:0}
+body.xy .chips{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+body.xy .frow label,body.xy .fld .lb{font-size:12.5px;color:var(--ink2);font-weight:500}
+body.xy .hint{font-size:12px;color:var(--ink3);white-space:nowrap}
+body.xy .meta{display:flex;align-items:center;gap:14px;font-size:12px;color:var(--ink3);white-space:nowrap}
+body.xy .meta b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+body.xy .meta .n{
+  font-size:17px;font-weight:600;color:var(--ink);letter-spacing:-.02em;font-variant-numeric:tabular-nums
+}
+body.xy .grid2{gap:10px 26px}
+body.xy .inp{
+  height:36px;padding:0 11px;border-radius:var(--r-ctl);font-size:13px;color:var(--ink);
+  background:#fff;border:1px solid var(--line3);box-shadow:none!important;
+  transition:border-color .16s var(--ease),box-shadow .16s var(--ease)
+}
+body.xy .inp.num{width:84px;text-align:center}
+body.xy .sel{min-width:150px}
+body.xy .inp:hover{border-color:rgba(0,0,0,.22)}
+body.xy .inp:focus{
+  outline:0;border-color:var(--accent);box-shadow:0 0 0 3.5px var(--accent-t)!important
+}
+body.xy select.inp{appearance:none;background-image:none}
+/* 勾选项：外壳是「方框 + 文案」，不能只按方框定宽 */
+body.xy .chk{
+  display:inline-flex;align-items:center;gap:8px;width:auto;height:auto;border:0;background:none;
+  font-size:12.5px;color:var(--ink2);white-space:nowrap;cursor:pointer
+}
+body.xy .chk>i{
+  width:16px;height:16px;border-radius:5px;border:1px solid var(--line3);background:#fff;
+  display:inline-block;position:relative;flex:none;transition:background .14s var(--ease),border-color .14s var(--ease)
+}
+body.xy .chk:hover>i{border-color:rgba(0,0,0,.28)}
+body.xy .chk.on>i{background:var(--accent);border-color:var(--accent)}
+body.xy .chk.on>i::after{
+  content:"";position:absolute;left:5px;top:2px;width:4px;height:8px;
+  border:1.6px solid #fff;border-top:0;border-left:0;transform:rotate(42deg)
+}
+body.xy .chk input[type="checkbox"]{width:16px;height:16px;accent-color:var(--accent);margin:0}
+
+/* 筛选 chips */
+body.xy .chips{gap:8px;flex-wrap:wrap}
+body.xy .chip{
+  height:28px;padding:0 12px;border-radius:999px;font-size:12.5px;font-weight:500;
+  color:var(--ink2);background:#fff;border:1px solid var(--line);box-shadow:none;
+  transition:background .16s var(--ease),color .16s var(--ease),border-color .16s var(--ease)
+}
+body.xy .chip:hover{background:var(--paper3);color:var(--ink)}
+body.xy .chip.on{
+  background:var(--accent-t2)!important;color:var(--accent)!important;border-color:transparent!important
+}
+body.xy .chip.more{color:var(--accent);border-style:dashed}
+
+/* ---------- 指标带 ---------- */
+body.xy .band{
+  background:#fff!important;border:1px solid var(--line)!important;border-radius:var(--r-card)!important;
+  box-shadow:var(--sh)!important
+}
+body.xy .band>div{padding:16px 20px;border-right:1px solid var(--line2)!important}
+body.xy .band .lb{font-size:12px;color:var(--ink3);letter-spacing:0}
+body.xy .band .v{font-size:26px;font-weight:600;color:var(--ink);letter-spacing:-.03em;margin-top:6px}
+body.xy .band .v s{font-size:12px;color:var(--ink3);font-weight:400}
+body.xy .band .d{font-size:11.5px;color:var(--ink3);margin-top:4px}
+
+/* ---------- 表格 ---------- */
+body.xy .tw{min-height:0;overflow:auto}
+body.xy table.xy-t{width:100%;table-layout:auto}
+body.xy th.asc::after{content:"↑";margin-left:5px;color:var(--accent);font-size:11px}
+body.xy th.desc::after{content:"↓";margin-left:5px;color:var(--accent);font-size:11px}
+body.xy th{transition:color .14s var(--ease)}
+body.xy th:hover{color:var(--ink)}
+body.xy td.xy-empty{padding:0;border:0;background:#fff}
+body.xy .xy-empty-box{
+  min-height:200px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:30px
+}
+body.xy tr.xy-sp td{border:0;background:transparent;padding:0}
+body.xy table{border-collapse:separate;border-spacing:0}
+body.xy th{
+  font-size:12px;font-weight:500;color:var(--ink3);text-transform:none;letter-spacing:0;
+  padding:10px 12px;background:var(--paper2);border-bottom:1px solid var(--line);
+  position:sticky;top:0;z-index:3;box-shadow:0 4px 8px -8px rgba(0,0,0,.18)
+}
+body.xy td.rank{color:var(--ink3);font-variant-numeric:tabular-nums}
+body.xy td.rank.top,body.xy .rank.top{color:var(--ink);font-weight:600}
+body.xy .rank.top{background:rgba(0,0,0,.03);border-radius:6px;padding:2px 7px;display:inline-block}
+body.xy td{
+  font-size:13px;color:var(--ink);padding:9px 12px;border-bottom:1px solid var(--line2);
+  transition:background .12s linear
+}
+body.xy td.n{text-align:right;font-variant-numeric:tabular-nums;color:var(--ink)}
+body.xy th.r,body.xy td.r{text-align:right}
+body.xy .num{display:block;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+body.xy td.sub,body.xy td .sub{color:var(--ink3);font-size:12px}
+body.xy tr:hover td{background:#fafafa}
+body.xy tr.sel td{background:var(--accent-t)}
+body.xy tr.sel td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
+body.xy .prod-img{width:40px;height:40px;border-radius:8px;border:1px solid var(--line);
+  background:var(--paper3)!important;object-fit:cover}
+body.xy .clamp{max-width:300px;color:var(--ink)}
+
+/* ---------- 标签 ---------- */
+body.xy .tag{font-size:11px;padding:3px 8px;border-radius:6px;font-weight:500}
+body.xy .tag.ok{color:var(--ok);background:var(--ok-t)}
+body.xy .tag.wa{color:var(--warn);background:var(--warn-t)}
+body.xy .tag.bd{color:var(--bad);background:var(--bad-t)}
+body.xy .tag.nu{color:var(--ink2);background:var(--paper3)}
+body.xy .tag.ac{color:var(--accent);background:var(--accent-t)}
+body.xy .lnk{color:var(--accent);font-size:12.5px;text-decoration:none}
+body.xy .lnk:hover{text-decoration:underline}
+
+/* ---------- 日志 ---------- */
+body.xy .log{font-size:12px;line-height:2;color:var(--ink2)}
+body.xy .log em{color:var(--ink3)}
+body.xy .log s{color:var(--ink)}
+body.xy .dot{width:5px;height:5px}
+
+/* ---------- 进度 ---------- */
+body.xy .prog{height:6px;border-radius:999px;background:var(--paper3);overflow:hidden}
+body.xy .prog>i{background:var(--accent)!important;border-radius:999px;transition:width .3s var(--ease)}
+
+/* ---------- 空态 / 骨架屏 ---------- */
+body.xy .lib-empty{color:var(--ink2)}
+body.xy .lib-empty-t{font-size:14px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
+body.xy .lib-empty-s{font-size:12.5px;color:var(--ink3);line-height:1.6}
+body.xy .sk{
+  background:linear-gradient(90deg,var(--paper3) 25%,#e9e9ee 37%,var(--paper3) 63%);
+  background-size:400% 100%;border-radius:6px;animation:xy-shimmer 1.3s linear infinite
+}
+@keyframes xy-shimmer{0%{background-position:100% 0}100%{background-position:0 0}}
+
+/* ---------- 横幅 ---------- */
+body.xy .xy-banner{
+  display:none;align-items:center;gap:10px;border-radius:12px;padding:11px 14px;
+  font-size:12.5px;line-height:1.5;border:1px solid transparent
+}
+body.xy .xy-banner.on{display:flex}
+body.xy .xy-banner.info{color:var(--accent);background:var(--accent-t);border-color:rgba(0,113,227,.14)}
+body.xy .xy-banner.warn{color:var(--warn);background:var(--warn-t);border-color:rgba(178,107,0,.16)}
+body.xy .xy-banner.err{color:var(--bad);background:var(--bad-t);border-color:rgba(209,59,51,.16)}
+body.xy .xy-banner .act{margin-left:auto;color:inherit;font-weight:600;cursor:pointer;text-decoration:none}
+
+/* ---------- 浮层 ---------- */
+body.xy #pick-lightbox,body.xy #lib-lightbox{background:rgba(255,255,255,.92)!important}
+body.xy #pick-lightbox .lb-x,body.xy #lib-lightbox .lb-x{color:var(--ink3)!important}
+body.xy #pick-lightbox img,body.xy #lib-lightbox img{box-shadow:var(--sh3);border-radius:12px;max-width:82vw;max-height:82vh}
+body.xy #lib-lightbox{position:fixed;inset:0;z-index:9998;display:none;align-items:center;justify-content:center;cursor:zoom-out}
+body.xy #lib-lightbox.on{display:flex}
+body.xy #lib-lightbox .lb-x{position:absolute;top:22px;right:28px;font-size:26px;line-height:1;cursor:pointer;opacity:.8}
+body.xy #pick-lightbox img{box-shadow:var(--sh3);border-radius:12px}
+body.xy .xy-toast{
+  background:rgba(255,255,255,.96)!important;color:var(--ink)!important;
+  border:1px solid var(--line)!important;box-shadow:var(--sh3)!important;border-radius:12px;
+  font-size:13px;backdrop-filter:saturate(180%) blur(18px)
+}
+body.xy .xy-toast .bar{background:var(--accent)}
+/* toast 挪到右下角堆叠，不再压住页面标题 */
+body.xy #xy-toast-wrap{
+  top:auto!important;bottom:20px;left:auto!important;right:20px;
+  transform:none!important;align-items:flex-end
+}
+
+/* ---------- 滚动条 ---------- */
+body.xy ::-webkit-scrollbar{width:10px;height:10px}
+body.xy ::-webkit-scrollbar-thumb{
+  background:rgba(0,0,0,.16);border-radius:999px;border:3px solid transparent;background-clip:padding-box
+}
+body.xy ::-webkit-scrollbar-thumb:hover{background:rgba(0,0,0,.28);background-clip:padding-box}
+body.xy ::-webkit-scrollbar-track{background:transparent}
+
+/* ---------- 紧凑密度 ---------- */
+body.dense.xy td{padding:5px 12px;font-size:12.5px}
+body.dense.xy .prod-img{width:30px;height:30px}
+
+/* ---------- 键盘可达 ---------- */
+body.xy :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+body.xy .btn:focus-visible,body.xy .chip:focus-visible{outline-offset:1px}
+
+/* ---------- 动效（仅 transform/opacity） ---------- */
+@keyframes xy-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+body.xy .card,body.xy .band{animation:xy-rise .38s var(--ease) both}
+body.xy .card:nth-of-type(2){animation-delay:.04s}
+body.xy .card:nth-of-type(3){animation-delay:.08s}
+body.xy .card:nth-of-type(4){animation-delay:.12s}
+@media (prefers-reduced-motion:reduce){
+  body.xy *{animation:none!important;transition:none!important}
+}
+/* ═══════════ 基础件：确认框 / 抽屉 / 菜单 / 列设置 / 校验 / 空态 ═══════════ */
+body.xy .xy-mask{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;
+  background:rgba(0,0,0,.18);opacity:0;transition:opacity .18s var(--ease);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
+body.xy .xy-mask.on{opacity:1}
+body.xy .xy-modal{width:380px;max-width:calc(100vw - 40px);background:var(--paper);border-radius:18px;
+  box-shadow:0 24px 60px rgba(0,0,0,.18);padding:22px 22px 16px;transform:translateY(8px) scale(.99);
+  transition:transform .2s var(--ease)}
+body.xy .xy-mask.on .xy-modal{transform:none}
+body.xy .xy-modal h3{margin:0 0 8px;font-size:16px;font-weight:600;letter-spacing:-.01em}
+body.xy .xy-modal p{margin:0;font-size:13px;line-height:1.7;color:var(--ink2)}
+body.xy .xy-modal .ft{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+body.xy .btn.danger{background:var(--bad);color:#fff;border-color:transparent}
+body.xy .btn.danger:hover{background:#b8322b}
+body.xy .xy-drawer-mask{position:fixed;inset:0;z-index:8900;background:rgba(0,0,0,.12);opacity:0;transition:opacity .2s var(--ease)}
+body.xy .xy-drawer-mask.on{opacity:1}
+body.xy .xy-drawer{position:absolute;top:0;right:0;height:100%;width:380px;max-width:92vw;background:var(--paper);
+  box-shadow:-18px 0 48px rgba(0,0,0,.12);display:flex;flex-direction:column;transform:translateX(16px);
+  transition:transform .22s var(--ease)}
+body.xy .xy-drawer-mask.on .xy-drawer{transform:none}
+body.xy .xy-drawer .hd{display:flex;align-items:center;justify-content:space-between;padding:18px 20px 12px;
+  border-bottom:1px solid var(--line)}
+body.xy .xy-drawer .hd h3{margin:0;font-size:15px;font-weight:600}
+body.xy .xy-drawer .bd{flex:1;overflow:auto;padding:14px 20px 22px}
+body.xy .xy-run{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:10px 0;
+  border-bottom:1px solid var(--line);font-size:13px}
+body.xy .xy-run:last-child{border-bottom:0}
+body.xy .xy-run s{text-decoration:none;color:var(--ink3);font-size:12px;font-variant-numeric:tabular-nums}
+body.xy .xy-menu{position:fixed;z-index:9100;min-width:180px;padding:6px;background:var(--paper);border-radius:14px;
+  border:1px solid var(--line);box-shadow:0 16px 40px rgba(0,0,0,.14);animation:xy-rise .16s var(--ease) both}
+body.xy .xy-menu button{display:flex;align-items:center;justify-content:space-between;gap:14px;width:100%;
+  height:32px;padding:0 10px;border:0;border-radius:8px;background:none;color:var(--ink);font-size:13px;
+  font-family:inherit;cursor:pointer;text-align:left}
+body.xy .xy-menu button:hover{background:var(--paper3)}
+body.xy .xy-menu button s{text-decoration:none;color:var(--ink3);font-size:12px;font-variant-numeric:tabular-nums}
+body.xy .xy-menu button.on s::before{content:"✓ ";color:var(--accent)}
+body.xy .xy-menu i.sep{display:block;height:1px;margin:5px 8px;background:var(--line)}
+body.xy .err-tip{display:block;margin-top:5px;font-size:12px;color:var(--bad)}
+body.xy .inp.bad{border-color:var(--bad);box-shadow:0 0 0 3px rgba(209,59,51,.12)}
+body.xy .xy-empty-box .btn{margin-top:12px}
+body.xy .xy-empty-box svg{width:30px;height:30px;opacity:.5;margin-bottom:10px}
+
+/* 导航快捷键角标 */
+body.xy .nav button{position:relative}
+body.xy .nav button s{position:absolute;right:10px;top:50%;transform:translateY(-50%);text-decoration:none;
+  font-size:11px;color:var(--ink3);font-variant-numeric:tabular-nums;opacity:0;transition:opacity .16s var(--ease)}
+body.xy .nav button:hover s{opacity:1}
+body.xy .nav button.on s{opacity:.55}
+
+/* 窄屏：侧栏收成图标栏 */
+@media (max-width:1280px){
+  body.xy #stage{grid-template-columns:64px 1fr}
+  body.xy .side{padding:14px 8px;align-items:center}
+  body.xy .brand>div:last-child,body.xy .navlab,body.xy .mini,body.xy .stat,body.xy .nav button s{display:none}
+  body.xy .nav button{justify-content:center;padding:0;height:40px;font-size:0;gap:0}
+  body.xy .nav button svg{width:19px;height:19px}
+}
+
+/* 顶部通栏提示 */
+body.xy .xy-topbar{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 14px;
+  padding:9px 14px;border-radius:12px;background:#fff6e6;color:#7a4a00;font-size:12.5px;
+  border:1px solid rgba(178,107,0,.16);animation:xy-rise .3s var(--ease) both}
+body.xy .xy-topbar a.act{color:var(--accent);cursor:pointer;text-decoration:none;font-weight:500}
+
+/* 校验提示挂在字段下方，不把这一行挤变形 */
+body.xy .fld{position:relative}
+body.xy .err-tip{position:absolute;top:100%;left:2px;margin-top:4px;white-space:nowrap;z-index:3}

@@ -313,6 +313,12 @@ DEFAULTS: Dict[str, Any] = {
         "codfee_myr": 6.5,         # COD 拒收处理费 MYR/次
         "fx_cny_per_local": 0.0,   # 汇率覆盖（1 本币 = ? CNY）；0 回落按国家名匹配离线表
     },
+    # 选品采集口径：默认「全部保留」——采到的每一条都入库，佣金/净利率/店铺价格带
+    # 只写标注（行内「人工复核」+ 决策留痕），不再整条丢弃，留给人去审。
+    "selection": {
+        "collect_all": True,
+        "shop_strict": False,
+    },
     # 在线仓库知识库：知识文档放 GitHub/Gitee 静态仓库，运行时抓 raw 文本按关键词召回。
     # enabled=false 或 owner/repo/files 为空时不联网，静默回落本地记忆。
     "knowledge": {

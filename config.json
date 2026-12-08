@@ -398,6 +398,10 @@
     "codfee_myr": 6.5,
     "fx_cny_per_local": 0.0
   },
+  "selection": {
+    "collect_all": true,
+    "shop_strict": false
+  },
   "knowledge": {
     "enabled": false,
     "platform": "gitee",

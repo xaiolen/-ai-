@@ -685,6 +685,9 @@ class SelectionPipeline:
         self.profit_enabled = bool(self.profit_cfg.get("enabled"))
         self.min_margin = self._resolve_min_margin()
         self.rejected_by_threshold = 0
+        # 全部保留（默认开）：佣金/净利率/店铺价格带只打分、写建议，不再把商品整条丢掉。
+        # 用户口径是「先把品都拉出来，人工再审核」，所以任何门槛都只做标注。
+        self.keep_all = bool(self.cfg.get("collect_all", True))
         # 店铺真实画像：能取到就按真实客单价收窄价格带并给每行打「店铺适配」分；
         # 取不到就明说不约束，绝不拿示例客单价推算。
         self.shop_profile: Dict[str, Any] = {}
@@ -1050,11 +1053,18 @@ class SelectionPipeline:
                 prefetch=st["prefetch"], gap=st["gap"], total=total), "info")
         rows_n = len(self.rows)
         per = (total / rows_n) if rows_n else 0.0
-        self.log(
-            f"本次产出 {rows_n} 条（库内新增 {self.new_count}、更新 {self.update_count}，"
-            f"单条均摊 {per:.1f}s）；跳过：净利率不达标 {self.rejected_by_threshold}、"
-            f"店铺适配不符 {self.rejected_by_shop}、本轮重复 {self.dup_skipped}；失败 {self.failed_rows} 条。",
-            "ok")
+        if getattr(self, "keep_all", True):
+            self.log(
+                f"本次产出 {rows_n} 条，全部入库（库内新增 {self.new_count}、更新 {self.update_count}，"
+                f"单条均摊 {per:.1f}s）；只做标注不丢条：佣金偏低 {self.rejected_by_threshold}、"
+                f"店铺价格带偏离 {self.rejected_by_shop}、本轮重复跳过 {self.dup_skipped}；失败 {self.failed_rows} 条。",
+                "ok")
+        else:
+            self.log(
+                f"本次产出 {rows_n} 条（库内新增 {self.new_count}、更新 {self.update_count}，"
+                f"单条均摊 {per:.1f}s）；跳过：净利率不达标 {self.rejected_by_threshold}、"
+                f"店铺适配不符 {self.rejected_by_shop}、本轮重复 {self.dup_skipped}；失败 {self.failed_rows} 条。",
+                "ok")
         if getattr(self, "incomplete", ""):
             self.log(f"注意：本轮未采完（{self.incomplete}），"
                      f"覆盖到第 {self.produced or len(self.rows)} 名，后面名次需要重跑补齐。", "warn")
@@ -2471,9 +2481,14 @@ class SelectionPipeline:
                         self._note_decision("店铺适配",
                                             f"价格 {price} 明显偏离店铺客单价 {self.shop_profile.get('aov')}，严格模式跳过",
                                             row.get("排名"), row.get("标题") or "")
-                        self.log(f"第 {row.get('排名', '?')} 名价格 {price} 明显偏离店铺客单价 "
-                                 f"{self.shop_profile.get('aov')}，严格模式下跳过。", "warn")
-                        return
+                        if self.keep_all:
+                            row["人工复核"] = "价格偏离店铺客单价，需人工看"
+                            self.log(f"第 {row.get('排名', '?')} 名价格 {price} 偏离店铺客单价 "
+                                     f"{self.shop_profile.get('aov')}，已标注仍入库（全部保留）。", "warn")
+                        else:
+                            self.log(f"第 {row.get('排名', '?')} 名价格 {price} 明显偏离店铺客单价 "
+                                     f"{self.shop_profile.get('aov')}，严格模式下跳过。", "warn")
+                            return
             except Exception as e:
                 swallow.note("selection:shop_fit", e)
         # 估算净利率过滤：仅对可估算（有售价）的行剔除；售价缺失回落佣金口径，不冒充。
@@ -2486,9 +2501,14 @@ class SelectionPipeline:
                                         f"估算净利率 {margin * 100:.1f}% 低于下限 {self.min_margin * 100:.1f}%",
                                         row.get("排名"), row.get("标题") or "",
                                         detail={"margin": margin, "floor": self.min_margin})
-                    self.log(f"第 {row.get('排名', '?')} 名估算净利率 {margin * 100:.1f}% 低于下限 "
-                             f"{self.min_margin * 100:.1f}%，已按估算口径跳过。", "warn")
-                    return
+                    if self.keep_all:
+                        row["人工复核"] = f"估算净利率 {margin * 100:.1f}% 偏低"
+                        self.log(f"第 {row.get('排名', '?')} 名估算净利率 {margin * 100:.1f}% 低于下限 "
+                                 f"{self.min_margin * 100:.1f}%，已标注仍入库（全部保留）。", "warn")
+                    else:
+                        self.log(f"第 {row.get('排名', '?')} 名估算净利率 {margin * 100:.1f}% 低于下限 "
+                                 f"{self.min_margin * 100:.1f}%，已按估算口径跳过。", "warn")
+                        return
             else:
                 self._note_decision("售价缺失", "售价为空，无法估算净利率，回落佣金口径",
                                     row.get("排名"), row.get("标题") or "")
@@ -2503,9 +2523,14 @@ class SelectionPipeline:
                                     f"佣金 {commission:.1f}% 低于下限 {self.min_commission:.1f}%",
                                     row.get("排名"), row.get("标题") or "",
                                     detail={"commission": commission, "floor": self.min_commission})
-                self.log(f"第 {row.get('排名', '?')} 名佣金 {commission:.1f}% 低于下限 "
-                         f"{self.min_commission:.1f}%，已按阈值跳过。", "warn")
-                return
+                if self.keep_all:
+                    row["人工复核"] = f"佣金 {commission:.1f}% 偏低"
+                    self.log(f"第 {row.get('排名', '?')} 名佣金 {commission:.1f}% 低于下限 "
+                             f"{self.min_commission:.1f}%，已标注仍入库（全部保留）。", "warn")
+                else:
+                    self.log(f"第 {row.get('排名', '?')} 名佣金 {commission:.1f}% 低于下限 "
+                             f"{self.min_commission:.1f}%，已按阈值跳过。", "warn")
+                    return
             if commission <= 0:
                 self._note_decision("佣金门槛", "佣金未返回，未按阈值剔除（待补详情）",
                                     row.get("排名"), row.get("标题") or "")

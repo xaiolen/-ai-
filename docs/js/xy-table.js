@@ -5,8 +5,8 @@
    滚动时整张表都在图层里重绘，掉帧就是这么来的。
    这里只把"看得见的那一段"放进 DOM，上下用两条占位行撑起滚动高度，
    行高一致（行高由样式决定），所以滚动条位置和真实内容始终对得上。
-   用法：var t = xyTable('host-id', ['列1','列2'], build, count, {emptyHTML, overscan});
-        build(i) 返回第 i 行每个单元格的 HTML 字符串数组。
+   用法：var t = xyTable('host-id', ['列1','列2'], build, count, {emptyText, overscan});
+        build(i) 返回第 i 行每个单元格的 HTML 字符串数组；t.setLoading(true) 出骨架屏。
    行数变了重新调一次 xyTable 即可（会尽量保留原来的滚动位置）。
    ========================================================================== */
 (function(){
@@ -21,14 +21,44 @@
     this.ov = opts.overscan == null ? 8 : opts.overscan;
     this.emptyHTML = opts.emptyHTML || '';
     this.emptyText = opts.emptyText || '暂无数据';
+    this.emptyHint = opts.emptyHint || '';
     this.rowH = opts.rowH || 0;
+    this.loading = !!opts.loading;
     this.start = -1; this.end = -1; this.raf = 0;
-    this.table = null; this.tbody = null; this.headH = 36;
+    this.table = null; this.tbody = null; this.headH = 38;
     this.mount();
   }
 
-  XYTable.prototype.headHTML = function(){
-    return '<thead><tr>' + this.head.map(function(h){ return '<th>' + h + '</th>'; }).join('') + '</tr></thead>';
+  XYTable.prototype.headHTML = function(from, extra){
+    var html = this.head.map(function(h){
+      var right = typeof h === "string" && h.charAt(0) === "#";
+      var name = right ? h.slice(1) : h;
+      return '<th' + (right ? ' class="r"' : '') + '>' + name + '</th>';
+    }).join('');
+    return '<thead><tr>' + html + (extra || '') + '</tr></thead>';
+  };
+
+  XYTable.prototype.emptyState = function(){
+    if(this.emptyHTML) return this.emptyHTML;
+    return '<div class="xy-empty-box">'
+      + '<div class="lib-empty-t">' + this.emptyText + '</div>'
+      + (this.emptyHint ? '<div class="lib-empty-s">' + this.emptyHint + '</div>' : '')
+      + '</div>';
+  };
+
+  XYTable.prototype.skeleton = function(n){
+    n = n || 6;
+    var cols = this.head.length || 1;
+    var out = [];
+    for(var i = 0; i < n; i++){
+      var cells = [];
+      for(var c = 0; c < cols; c++){
+        var w = c === 0 ? '76%' : (30 + ((c * 17) % 40)) + '%';
+        cells.push('<td><span class="sk" style="display:block;height:11px;width:' + w + '"></span></td>');
+      }
+      out.push('<tr class="xy-row">' + cells.join('') + '</tr>');
+    }
+    return out.join('');
   };
 
   XYTable.prototype.mount = function(){
@@ -36,37 +66,36 @@
     if(!h) return;
     var st = h.scrollTop || 0;
     h.innerHTML = '';
-    if(!this.count){
-      h.innerHTML = '<table class="xy-t">' + this.headHTML() + '<tbody><tr><td class="xy-empty" colspan="'
-        + this.head.length + '">' + (this.emptyHTML || this.emptyText) + '</td></tr></tbody></table>';
-      return;
-    }
     var t = document.createElement('table');
     t.className = 'xy-t';
     t.innerHTML = this.headHTML() + '<tbody></tbody>';
     h.appendChild(t);
     this.table = t;
     this.tbody = t.tBodies[0];
-    this.headH = t.tHead.offsetHeight || 36;
+    this.headH = t.tHead.offsetHeight || 38;
+    if(!this.count && !this.loading){
+      this.tbody.innerHTML = '<tr><td class="xy-empty" colspan="' + (this.head.length || 1) + '">'
+        + this.emptyState() + '</td></tr>';
+      return;
+    }
     this.render(true);
     h.scrollTop = st;
     var self = this;
     if(!this._wired){
       this._wired = true;
       h.addEventListener('scroll', function(){ self.schedule(); }, { passive: true });
-      window.addEventListener('resize', function(){ self.headH = self.table ? self.table.tHead.offsetHeight || 36 : 36; self.render(true); });
+      window.addEventListener('resize', function(){
+        self.headH = self.table ? self.table.tHead.offsetHeight || 38 : 38;
+        self.render(true);
+      });
     }
   };
 
-  /* 行高按实测：站台整体用 zoom 缩放，这里先量出缩放比再换算回布局像素 */
+  /* 行高按实测：密度切换 / 字号变化后自动跟上 */
   XYTable.prototype.measure = function(){
     var r = this.tbody && this.tbody.querySelector('tr.xy-row');
     if(!r) return;
-    var scale = 1;
-    var box = this.host.getBoundingClientRect().height;
-    var ch = this.host.clientHeight;
-    if(ch > 0 && box > 0) scale = box / ch;
-    var h = r.getBoundingClientRect().height / (scale || 1);
+    var h = r.getBoundingClientRect().height;
     if(h > 20) this.rowH = Math.round(h);
   };
 
@@ -79,8 +108,18 @@
   XYTable.prototype.render = function(force){
     if(!this.tbody) return;
     var host = this.host;
+    if(this.loading){
+      this.tbody.innerHTML = this.skeleton(6);
+      this.start = -1; this.end = -1;
+      return;
+    }
+    if(!this.count){
+      this.tbody.innerHTML = '<tr><td class="xy-empty" colspan="' + (this.head.length || 1) + '">'
+        + this.emptyState() + '</td></tr>';
+      return;
+    }
     if(!this.rowH) this.measure();
-    var rowH = this.rowH || 62;
+    var rowH = this.rowH || 52;
     var top = host.scrollTop || 0;
     var ch = host.clientHeight || 0;
     var start = Math.max(0, Math.floor(top / rowH) - this.ov);
@@ -89,7 +128,7 @@
     if(!force && start === this.start && end === this.end) return;
     this.start = start; this.end = end;
 
-    var li = 0, rest = 0, out = [], i;
+    var rest = 0, out = [], i;
     if(start > 0) out.push('<tr class="xy-sp"><td colspan="' + this.head.length + '" style="height:' + (start * rowH) + 'px"></td></tr>');
     for(i = start; i < end; i++){
       out.push('<tr class="xy-row">' + this.build(i).map(function(c){ return '<td>' + c + '</td>'; }).join('') + '</tr>');
@@ -103,11 +142,29 @@
   /* 行数变了但结构没变：直接刷新窗口，不重挂 DOM，滚动位置也不动 */
   XYTable.prototype.refresh = function(count, build){
     count = Math.max(0, count | 0);
-    if(!this.tbody || !count){ this.count = count; this.mount(); return; }
-    this.count = count;
     if(build) this.build = build;
+    this.count = count;
+    if(!this.tbody || (!count && !this.loading)){ this.mount(); return; }
     this.start = -1; this.end = -1;
     this.render(true);
+  };
+
+  /* 骨架屏开关：开跑瞬间给个"正在来数据"的形，不要空白 */
+  XYTable.prototype.setLoading = function(on){
+    on = !!on;
+    if(this.loading === on) return;
+    this.loading = on;
+    if(on){ this.mount(); return; }
+    this.start = -1; this.end = -1;
+    this.render(true);
+  };
+
+  /* 排序指示：表头点某一列时给个小箭头 */
+  XYTable.prototype.markSort = function(col, dir){
+    if(!this.table || !this.table.tHead) return;
+    var ths = this.table.tHead.querySelectorAll('th');
+    for(var i = 0; i < ths.length; i++) ths[i].classList.remove('asc', 'desc');
+    if(col >= 0 && ths[col]) ths[col].classList.add(dir === 'desc' ? 'desc' : 'asc');
   };
 
   window.xyTable = function(host, head, build, count, opts){

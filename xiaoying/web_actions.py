@@ -405,21 +405,27 @@ def _pick_resume(ui: Any) -> None:
 
 
 def _pick_history(ui: Any) -> None:
-    """运行历史：直接读库拼一行摘要回灌页面，不弹旧界面。"""
+    """运行历史：读库把最近几轮推到网页抽屉里，不弹原生窗口。"""
     from . import selection_store
 
     try:
-        rows = selection_store.list_runs(limit=5) if hasattr(selection_store, "list_runs") else []
+        rows = selection_store.list_runs(limit=12) if hasattr(selection_store, "list_runs") else []
     except Exception:
         rows = []
-    if not rows:
+    host = _host(ui)
+    brief = [{"started_at": str(r.get("started_at") or ""),
+              "done": int(r.get("done") or 0),
+              "total": int(r.get("total") or 0),
+              "status": str(r.get("status") or "")} for r in rows[:12]]
+    if host is not None:
+        try:
+            host.js("window.xyPageCall&&window.xyPageCall('__xyRuns',%s)"
+                    % json.dumps([brief], ensure_ascii=False))
+            return
+        except Exception as exc:
+            app_log.error("web-runs", exc)
+    if not brief:
         toast(ui, "还没有运行历史，先跑一轮选品。", "info")
-        return
-    parts = []
-    for r in rows[:5]:
-        parts.append("%s %s/%s 条" % (str(r.get("started_at") or "")[:16],
-                                      str(r.get("done") or 0), str(r.get("total") or 0)))
-    toast(ui, "最近运行：" + "；".join(parts), "info")
 
 
 def _pick_pause(ui: Any) -> None:

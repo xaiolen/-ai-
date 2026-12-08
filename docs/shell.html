@@ -7,7 +7,7 @@
 <style>
 /* 宿主外壳：只负责把三个业务页（半自动选品 / 商品库 / 利润测算）预载并叠在一起，
    本身没有任何界面元素。切换只切 opacity，不换文档、不重新加载。 */
-html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#04080b;}
+html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#f5f5f7;color-scheme:light;}
 </style>
 </head>
 <body>
@@ -21,8 +21,9 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#04080b;}
 /* 用 opacity 而不是 visibility：visibility:hidden 的 iframe 不参与光栅，
    第一次露出来要现场把整页画一遍（实测卡 66ms）。opacity:0 的层仍然在合成树里，
    栅格是热的，切过去当帧就有画。 */
-#appview .appframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#04080b;opacity:0;pointer-events:none}
-#appview .appframe.on{opacity:1;pointer-events:auto}
+#appview .appframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#f5f5f7;opacity:0;pointer-events:none;
+  transform:translateY(8px);transition:opacity .24s cubic-bezier(.2,.7,.3,1),transform .24s cubic-bezier(.2,.7,.3,1)}
+#appview .appframe.on{opacity:1;pointer-events:auto;transform:none}
 </style>
 <script>
 (function(){

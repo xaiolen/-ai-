@@ -27,19 +27,20 @@
 </script>
 <style>
 :root{
-  --bg:#05090d; --paper:#0b1219; --paper2:#080e14; --ink:#e8f0f4; --ink2:#9db0bb; --ink3:#5f6f7a;
-  --line:rgba(255,255,255,.075); --line2:rgba(255,255,255,.045); --line3:rgba(255,255,255,.12);
-  --sel:#3ecfbf; --accent:#ff8b3d; --ok:#37d399; --warn:#e8b34a; --bad:#ff6b5e;
-  --sh:0 1px 2px rgba(0,0,0,.45), 0 14px 34px -20px rgba(0,0,0,.9);
-  --sh2:0 1px 1px rgba(0,0,0,.4);
+  --bg:#f5f5f7; --paper:#ffffff; --paper2:#fbfbfd; --paper3:#f2f2f5;
+  --ink:#1d1d1f; --ink2:#5f5f66; --ink3:#8e8e93;
+  --line:rgba(0,0,0,.08); --line2:rgba(0,0,0,.055); --line3:rgba(0,0,0,.16);
+  --sel:#0071e3; --accent:#0071e3; --ok:#1f8f4e; --warn:#b26b00; --bad:#d13b33;
+  --sh:0 1px 2px rgba(0,0,0,.04); --sh2:0 1px 2px rgba(0,0,0,.05);
+  --sh3:0 14px 40px -12px rgba(0,0,0,.18);
   --sans:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
 }
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{width:100%;height:100%;background:#04070b;overflow:hidden;font-family:var(--sans);
-  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-#viewport{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
-#stage{position:relative;width:1920px;height:1080px;flex:none;transform-origin:center center;overflow:hidden;
-  display:grid;grid-template-columns:238px 1fr;background:var(--bg);color:var(--ink)}
+html,body{width:100%;height:100%;background:#f5f5f7;overflow:hidden;font-family:var(--sans);
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;color:var(--ink)}
+#viewport{position:fixed;inset:0;display:flex}
+#stage{position:relative;width:100%;height:100%;flex:1;min-width:0;overflow:hidden;
+  display:grid;grid-template-columns:220px 1fr;background:var(--bg);color:var(--ink)}
 /* 侧栏 */
 .side{background:linear-gradient(180deg,#0a1017,#060a0f);border-right:1px solid var(--line);
   display:flex;flex-direction:column;padding:20px 14px 16px}
@@ -185,10 +186,10 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 /* ── 参数表 ── */
 #pl-table thead th{background:transparent;border:0;padding:16px 12px 6px;color:var(--ink);font-size:12.5px;letter-spacing:0;text-transform:none;font-weight:600}
 #pl-table tbody tr{transition:background-color .12s ease}
-#pl-table tbody tr:hover{background:rgba(255,255,255,.03)}
+#pl-table tbody tr:hover{background:#fafafa}
 #pl-table .pname{color:var(--ink);font-size:12.5px}
 #pl-table .inp.num{width:106px}
-#pl-table .inp:focus{border-color:#0a84ff;box-shadow:0 0 0 3px rgba(10,132,255,.35)}
+#pl-table .inp:focus{border-color:#0071e3;box-shadow:0 0 0 3.5px rgba(0,113,227,.14)}
 /* ── 结构拆解明细条 ── */
 .pbrk{display:flex;flex-direction:column;gap:11px;padding:0 2px 4px}
 .pbrk-row{display:grid;grid-template-columns:8px 1fr auto 46px;grid-template-areas:"i k v p" ". b b b";gap:3px 8px;align-items:center;font-size:12px}
@@ -196,31 +197,29 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .pbrk-row .k{color:var(--ink2);grid-area:k}
 .pbrk-row .v{color:var(--ink);font-variant-numeric:tabular-nums;grid-area:v}
 .pbrk-row .p{color:var(--ink3);grid-area:p;text-align:right;font-variant-numeric:tabular-nums}
-.pbrk-row .bar{grid-area:b;height:4px;border-radius:2px;background:rgba(255,255,255,.06);overflow:hidden}
+.pbrk-row .bar{grid-area:b;height:5px;border-radius:3px;background:rgba(0,0,0,.055);overflow:hidden}
 .pbrk-row .bar b{display:block;height:100%;border-radius:2px;transition:width .25s cubic-bezier(.32,.72,0,1)}
 .pbrk-empty{font-size:12px;color:var(--ink3);text-align:center;padding:16px 6px;line-height:1.6}
 </style>
-<link rel="stylesheet" href="../css/dash.css">
+<link rel="stylesheet" href="../css/app.css?v=3.24.69">
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
-<link rel="stylesheet" href="../css/polish.css">
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
-<script src="../js/perf-hud.js" defer></script>
 </head>
 <body class="xy">
 <!--
   小莹 · 单件利润测算
   侧栏 + 净利率大数字与环形仪表 + 毛利/保本/扣项/履约四宫格 + 每 1 元售价结构堆叠条 + 全平台参数表（选平台自动带出币种汇率费率，选国家自动切站点口径）
-  视觉走 docs/css/dash.css 的深色大屏主题（与主界面同色板）；表格用 docs/js/xy-table.js 的虚拟滚动，只渲染可视区。
+  视觉走 docs/css/app.css 的浅色主题（与主界面同色板）；表格用 docs/js/xy-table.js 的虚拟滚动，只渲染可视区。
 -->
 <div id="viewport"><div id="stage">
 <aside class="side">
     <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b><s>智能商业矩阵</s></div></div>
     <div class="navlab">主菜单</div>
     <nav class="nav" id="nav">
-      <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品</button>
-      <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库</button>
-      <button data-pg="profit" class="on"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算</button>
+      <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品<s>Ctrl 1</s></button>
+      <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库<s>Ctrl 2</s></button>
+      <button data-pg="profit" class="on"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算<s>Ctrl 3</s></button>
     </nav>
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
@@ -230,9 +229,8 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 <div class="main">
 <section class="page on" id="p-profit">
     <div>
-      <div class="crumb">利润测算</div>
-      <div class="h1row" style="margin-top:8px">
-        <h1>单件利润测算<s>改任一输入即时重算，结果按平台口径分列</s></h1>
+      <div class="h1row">
+        <h1>单件利润测算</h1>
         <div class="sp">
           <select class="inp sel" id="pf-plat" title="选择平台"></select>
           <select class="inp sel" id="pf-country" title="选择国家 / 地区" disabled></select>
@@ -251,10 +249,10 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
               <div>
                 <div class="lb" style="font-size:11.5px;color:var(--ink3)">预计净利率</div>
                 <div style="display:flex;align-items:baseline;gap:8px;margin-top:8px">
-                  <span id="o-npr" style="font-size:44px;font-weight:500;letter-spacing:-1.5px;font-variant-numeric:tabular-nums">20.0%</span>
+                  <span id="o-npr" style="font-size:46px;font-weight:600;letter-spacing:-.035em;font-variant-numeric:tabular-nums;color:var(--ink)">20.0%</span>
                   <span class="tag ok" id="o-tag">达标</span>
                 </div>
-                <div class="hint" style="margin-top:8px">目标净利率 <b id="o-tg" style="color:var(--ink2);font-weight:500">18%</b> · 低于目标自动转橙色提醒</div>
+                <div class="hint" style="margin-top:8px">目标 <b id="o-tg" style="color:var(--ink2);font-weight:500">18%</b></div>
               </div>
               <div style="margin-left:auto;width:96px;height:96px" id="gauge" data-chart="true"></div>
             </div>
@@ -262,13 +260,13 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 18px">
               <div><div class="lb" style="font-size:11.5px;color:var(--ink3)">单件毛利</div><div id="o-gp" style="font-size:21px;font-weight:500;margin-top:5px;font-variant-numeric:tabular-nums">RM 32.54</div><div class="hint" style="margin-top:3px">毛利率 <b id="o-gpr" style="color:var(--ink2);font-weight:500">49.4%</b></div></div>
               <div><div class="lb" style="font-size:11.5px;color:var(--ink3)">保本售价</div><div id="o-be" style="font-size:21px;font-weight:500;margin-top:5px;font-variant-numeric:tabular-nums">RM 47.46</div><div class="hint" style="margin-top:3px">保本 ROAS <b id="o-roas" style="color:var(--ink2);font-weight:500">2.71×</b></div></div>
-              <div><div class="lb" style="font-size:11.5px;color:var(--ink3)">单件扣项合计</div><div id="o-fee" style="font-size:21px;font-weight:500;margin-top:5px;font-variant-numeric:tabular-nums">RM 13.66</div><div class="hint" style="margin-top:3px">平台 + 支付 + 达人 + 广告</div></div>
-              <div><div class="lb" style="font-size:11.5px;color:var(--ink3)">单件履约成本</div><div id="o-ff" style="font-size:21px;font-weight:500;margin-top:5px;font-variant-numeric:tabular-nums">RM 27.50</div><div class="hint" style="margin-top:3px">商品 + 包装 + 头尾程 + 仓储</div></div>
+              <div><div class="lb" style="font-size:11.5px;color:var(--ink3)">单件扣项合计</div><div id="o-fee" style="font-size:21px;font-weight:500;margin-top:5px;font-variant-numeric:tabular-nums">RM 13.66</div></div>
+              <div><div class="lb" style="font-size:11.5px;color:var(--ink3)">单件履约成本</div><div id="o-ff" style="font-size:21px;font-weight:500;margin-top:5px;font-variant-numeric:tabular-nums">RM 27.50</div></div>
             </div>
           </div>
         </div>
         <div class="card" style="flex:none;display:flex;flex-direction:column">
-          <div class="ch"><h2>结构拆解</h2><span class="sub">每 1 元售价去哪了</span></div>
+          <div class="ch"><h2>结构拆解</h2></div>
           <div class="body" style="display:flex;flex-direction:column;gap:12px;justify-content:flex-start">
             <div id="pie" style="flex:0 0 214px;min-height:170px"></div>
             <div id="pbreak" class="pbrk"></div>
@@ -277,7 +275,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
       </div>
 
       <div class="card" style="display:flex;flex-direction:column;min-height:0">
-        <div class="ch"><h2>测算参数</h2><span class="sub">汇率与费率按平台后台实际值填写</span>
+        <div class="ch"><h2>测算参数</h2>
           </div>
         <div class="tw" style="flex:1;min-height:0"><table id="pl-table"></table></div>
       </div>
@@ -308,5 +306,6 @@ window.__xyPost = window.__xyPost || function(m){
 </script>
 <script src="../js/profit-core.js"></script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.66" defer></script>
+<script src="../js/xy-keys.js?v=3.24.69" defer></script>
+<script src="../js/xy-extra.js?v=3.24.69"></script>
 </body></html>

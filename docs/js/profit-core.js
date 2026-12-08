@@ -228,18 +228,18 @@
     var old = el('pf-taxdlg'); if (old) old.remove();
     var wrap = document.createElement('div');
     wrap.id = 'pf-taxdlg';
-    wrap.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);'
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.28);'
       + 'display:flex;align-items:center;justify-content:center;backdrop-filter:none';
     var box = document.createElement('div');
-    box.style.cssText = 'width:560px;background:#1d1d1f;border:1px solid rgba(255,255,255,.12);'
-      + 'border-radius:16px;padding:20px 20px 16px;box-shadow:0 24px 60px -24px #000;color:#f5f5f7;'
+    box.style.cssText = 'width:560px;background:#fff;border:1px solid rgba(0,0,0,.08);'
+      + 'border-radius:16px;padding:20px 20px 16px;box-shadow:0 24px 60px -24px rgba(0,0,0,.28);color:#1d1d1f;'
       + 'font:13px/1.6 -apple-system,"PingFang SC","Microsoft YaHei UI",sans-serif';
     box.innerHTML = '<div style="font-size:15px;font-weight:600;margin-bottom:6px">税率云同步</div>'
-      + '<div style="color:#a1a1a6;font-size:12.5px;margin-bottom:12px">填一个可公开访问的 JSON 地址（GitHub / Gitee raw、对象存储、自有服务器都行）。填了就每次启动和点刷新都优先联网拉，失败自动退回缓存。</div>'
+      + '<div style="color:#6e6e73;font-size:12.5px;margin-bottom:12px">填一个可公开访问的 JSON 地址（GitHub / Gitee raw、对象存储、自有服务器都行）。填了就每次启动和点刷新都优先联网拉，失败自动退回缓存。</div>'
       + '<input id="pf-taxurl" style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;'
-      + 'background:#121213;border:1px solid rgba(255,255,255,.14);color:#f5f5f7;font-size:12.5px;outline:none" '
+      + 'background:#f5f5f7;border:1px solid rgba(0,0,0,.14);color:#1d1d1f;font-size:12.5px;outline:none" '
       + 'placeholder="https://raw.githubusercontent.com/you/repo/main/tax-rates.json">'
-      + '<div id="pf-taxmsg" style="color:#86868b;font-size:12px;margin-top:10px;min-height:18px"></div>'
+      + '<div id="pf-taxmsg" style="color:#8e8e93;font-size:12px;margin-top:10px;min-height:18px"></div>'
       + '<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">'
       + '<button class="btn sm gh" id="pf-taxclr">清除同步源</button>'
       + '<button class="btn sm gh" id="pf-taxclose">关闭</button>'
@@ -286,11 +286,11 @@
 
   /* ── 苹果风图表基线 ───────────────────────────────────────── */
   var FONT = '-apple-system,"SF Pro Text","PingFang SC","Microsoft YaHei UI",sans-serif';
-  var INK = '#f5f5f7', INK2 = '#a1a1a6', INK3 = '#86868b', LINE = 'rgba(255,255,255,.07)';
+  var INK = '#1d1d1f', INK2 = '#6e6e73', INK3 = '#8e8e93', LINE = 'rgba(0,0,0,.06)';
   function tipCfg() {
-    return { trigger: 'item', backgroundColor: '#1d1d1f', borderColor: 'rgba(255,255,255,.12)', borderWidth: 1,
+    return { trigger: 'item', backgroundColor: '#fff', borderColor: 'rgba(0,0,0,.08)', borderWidth: 1,
       padding: [8, 11], textStyle: { color: INK, fontSize: 12, fontFamily: FONT },
-      extraCssText: 'box-shadow:0 10px 28px -14px rgba(0,0,0,.9);border-radius:10px' };
+      extraCssText: 'box-shadow:0 10px 28px -14px rgba(0,0,0,.22);border-radius:10px' };
   }
   function chart(id) {
     var e = el(id); if (!e) return null;
@@ -321,8 +321,8 @@
       g.setOption({
         animation: false,
         series: [{ type: 'gauge', startAngle: 90, endAngle: -270, min: 0, max: 40, radius: '98%', center: ['50%', '50%'],
-          progress: { show: true, width: 7, roundCap: true, itemStyle: { color: ready && r.npr >= p.target ? '#30d158' : '#ff9f0a' } },
-          axisLine: { lineStyle: { width: 7, color: [[1, 'rgba(255,255,255,.08)']] } },
+          progress: { show: true, width: 7, roundCap: true, itemStyle: { color: ready && r.npr >= p.target ? '#0071e3' : '#ff9500' } },
+          axisLine: { lineStyle: { width: 7, color: [[1, 'rgba(0,0,0,.07)']] } },
           axisTick: { show: false }, splitLine: { show: false }, axisLabel: { show: false }, pointer: { show: false }, anchor: { show: false },
           title: { show: true, offsetCenter: [0, '2%'], text: '净利率', color: INK3, fontSize: 10, fontFamily: FONT },
           detail: { show: true, offsetCenter: [0, '-14%'], formatter: ready ? '{value}%' : '—', color: INK, fontSize: 17, fontWeight: 500, fontFamily: FONT },
@@ -335,9 +335,9 @@
   function drawBreak(r, ready) {
     var p = S.params;
     var seg = ready ? [
-      { n: '履约成本', v: r.ff, c: '#5a5a5f' },
-      { n: '平台与推广', v: r.fees, c: '#ff9f0a' },
-      { n: '净利', v: Math.max(0, r.net), c: '#0a84ff' }
+      { n: '履约成本', v: r.ff, c: '#c7c7cc' },
+      { n: '平台与推广', v: r.fees, c: '#ff9500' },
+      { n: '净利', v: Math.max(0, r.net), c: '#0071e3' }
     ] : [];
 
     var c = chart('pie');
@@ -348,10 +348,10 @@
         tooltip: ready ? Object.assign(tipCfg(), { formatter: function (x) { return x.name + '：' + S.cur + ' ' + f2(x.value) + '（' + p1(x.percent) + '%）'; } }) : { show: false },
         series: [{
           type: 'pie', radius: ['62%', '86%'], center: ['50%', '50%'], avoidLabelOverlap: true,
-          itemStyle: { borderColor: '#0b0b0c', borderWidth: 3, borderRadius: 6 },
+          itemStyle: { borderColor: '#fff', borderWidth: 3, borderRadius: 6 },
           label: { show: false }, labelLine: { show: false }, silent: !ready,
           data: ready ? seg.map(function (s) { return { name: s.n, value: Number(s.v.toFixed(2)), itemStyle: { color: s.c } }; })
-                     : [{ name: '待填售价', value: 1, itemStyle: { color: 'rgba(255,255,255,.07)' } }]
+                     : [{ name: '待填售价', value: 1, itemStyle: { color: 'rgba(0,0,0,.06)' } }]
         }]
       }, false);
     }

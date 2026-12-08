@@ -7,19 +7,20 @@
 <title>小莹 · 半自动选品</title>
 <style>
 :root{
-  --bg:#05090d; --paper:#0b1219; --paper2:#080e14; --ink:#e8f0f4; --ink2:#9db0bb; --ink3:#5f6f7a;
-  --line:rgba(255,255,255,.075); --line2:rgba(255,255,255,.045); --line3:rgba(255,255,255,.12);
-  --sel:#3ecfbf; --accent:#ff8b3d; --ok:#37d399; --warn:#e8b34a; --bad:#ff6b5e;
-  --sh:0 1px 2px rgba(0,0,0,.45), 0 14px 34px -20px rgba(0,0,0,.9);
-  --sh2:0 1px 1px rgba(0,0,0,.4);
+  --bg:#f5f5f7; --paper:#ffffff; --paper2:#fbfbfd; --paper3:#f2f2f5;
+  --ink:#1d1d1f; --ink2:#5f5f66; --ink3:#8e8e93;
+  --line:rgba(0,0,0,.08); --line2:rgba(0,0,0,.055); --line3:rgba(0,0,0,.16);
+  --sel:#0071e3; --accent:#0071e3; --ok:#1f8f4e; --warn:#b26b00; --bad:#d13b33;
+  --sh:0 1px 2px rgba(0,0,0,.04); --sh2:0 1px 2px rgba(0,0,0,.05);
+  --sh3:0 14px 40px -12px rgba(0,0,0,.18);
   --sans:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
 }
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{width:100%;height:100%;background:#04070b;overflow:hidden;font-family:var(--sans);
-  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-#viewport{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
-#stage{position:relative;width:1920px;height:1080px;flex:none;transform-origin:center center;overflow:hidden;
-  display:grid;grid-template-columns:238px 1fr;background:var(--bg);color:var(--ink)}
+html,body{width:100%;height:100%;background:#f5f5f7;overflow:hidden;font-family:var(--sans);
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;color:var(--ink)}
+#viewport{position:fixed;inset:0;display:flex}
+#stage{position:relative;width:100%;height:100%;flex:1;min-width:0;overflow:hidden;
+  display:grid;grid-template-columns:220px 1fr;background:var(--bg);color:var(--ink)}
 /* 侧栏 */
 .side{background:linear-gradient(180deg,#0a1017,#060a0f);border-right:1px solid var(--line);
   display:flex;flex-direction:column;padding:20px 14px 16px}
@@ -170,28 +171,27 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .xy-toast.error .bar{background:var(--bad)}
 @keyframes xytoast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 </style>
-<link rel="stylesheet" href="../css/dash.css">
+<link rel="stylesheet" href="../css/app.css?v=3.24.69">
 <script src="../js/xy-table.js"></script>
+<script src="../js/xy-extra.js?v=3.24.69"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
-<link rel="stylesheet" href="../css/polish.css">
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
-<script src="../js/perf-hud.js" defer></script>
 </head>
 <body class="xy">
 <!--
   小莹 · 半自动选品
   侧栏 + FastMoss 筛选（左标签 96px / 右内容两列栅格，行仅 1px 分隔线）+ 运行控制与 4px 进度条 + 13 列选品结果表 + 今日概览 + 等宽运行日志
-  视觉走 docs/css/dash.css 的深色大屏主题（与主界面同色板）；表格用 docs/js/xy-table.js 的虚拟滚动，只渲染可视区。
+  视觉走 docs/css/app.css 的浅色主题（与主界面同色板）；表格用 docs/js/xy-table.js 的虚拟滚动，只渲染可视区。
 -->
 <div id="viewport"><div id="stage">
 <aside class="side">
     <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b><s>智能商业矩阵</s></div></div>
     <div class="navlab">主菜单</div>
     <nav class="nav" id="nav">
-      <button data-pg="pick" class="on"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品</button>
-      <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库</button>
-      <button data-pg="profit"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算</button>
+      <button data-pg="pick" class="on"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品<s>Ctrl 1</s></button>
+      <button data-pg="lib"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库<s>Ctrl 2</s></button>
+      <button data-pg="profit"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算<s>Ctrl 3</s></button>
     </nav>
     <div class="spacer"></div>
     <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
@@ -201,54 +201,56 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 <div class="main">
 <section class="page on" id="p-pick">
     <div>
-      <div class="crumb">半自动选品</div>
-      <div class="h1row" style="margin-top:8px">
-        <h1>半自动选品<s>FastMoss 榜单 · 网页采集 · 逐条入池</s></h1>
+      <div class="h1row">
+        <h1>半自动选品</h1>
         <div class="sp">
-          <span class="pill"><i></i>网页模式就绪</span>
+          <span class="pill idle" id="run-pill"><i></i>待命</span>
           <button class="btn sm gh" data-act="pick_resume">继续上次任务</button>
           <button class="btn sm" data-act="pick_history">运行历史</button>
           <button class="btn pri sm" data-act="pick_start">开始选品</button>
         </div>
       </div>
+      <div class="xy-banner" id="run-banner"><span></span><a class="act">重新登录</a></div>
     </div>
 
     <div style="display:grid;grid-template-columns:1fr 430px;gap:16px;flex:1;min-height:0">
       <div style="display:flex;flex-direction:column;gap:14px;min-height:0">
         <div class="card">
-          <div class="ch"><h2>FastMoss 筛选</h2><span class="sub">榜单 · 站点 · 类目一次配好，切换即重跑</span></div>
+          <div class="ch"><h2>FastMoss 筛选</h2></div>
           <div class="body" id="filters"></div>
         </div>
 
         <div class="card">
-          <div class="ch"><h2>运行控制</h2><span class="sub">仅网页模式不消耗 FastMoss 额度</span>
+          <div class="ch"><h2>运行控制</h2>
             <div class="sp"><span class="seg"><button>额度优先</button><button class="on">仅网页</button></span></div></div>
           <div class="body">
             <div class="grid2">
-              <div class="fld"><label>抓取区间</label><input class="inp num" id="run-start-rank" value="1"><span class="hint">→</span><input class="inp num" id="run-end-rank" value="20"><span class="hint">名 · 每页</span><input class="inp num" value="20" readonly title="FastMoss 榜单固定每页 20 名"><span class="hint">条 · 上限 500</span></div>
-              <div class="fld"><label>跳页</label><span class="chk" id="run-page-mode" data-act="run_page_mode"><i></i>按页跳</span><input class="inp num" id="run-start-page" value="1"><span class="hint">→</span><input class="inp num" id="run-end-page" value="1"><span class="hint">页 · 预估 20 名约 76 秒</span></div>
+              <div class="fld"><label>抓取区间</label><input class="inp num" id="run-start-rank" value="1"><span class="hint">→</span><input class="inp num" id="run-end-rank" value="20"><span class="hint">名</span><input class="inp num" value="20" readonly title="FastMoss 榜单固定每页 20 名"><span class="hint">条 · 上限 500</span></div>
+              <div class="fld"><label>跳页</label><span class="chk" id="run-page-mode" data-act="run_page_mode"><i></i>按页跳</span><input class="inp num" id="run-start-page" value="1"><span class="hint">→</span><input class="inp num" id="run-end-page" value="1"><span class="hint">页</span></div>
             </div>
             <div class="hr" style="margin:12px 0"></div>
             <div style="display:flex;align-items:center;gap:14px">
               <div class="prog" style="flex:1"><i id="run-bar" style="width:0%"></i></div>
-              <div class="meta"><span><b id="run-done">0</b> / <span id="run-total">0</span></span><span>耗时 <b id="run-elapsed">00:00</b></span><span>入池 <b id="run-inpool">0</b></span><span>重复跳过 <b id="run-dup">0</b></span></div>
+              <div class="meta"><span><b id="run-done">0</b> / <span id="run-total">0</span></span><span>耗时 <b id="run-elapsed">00:00</b></span><span>剩余 <b id="run-eta">--:--</b></span><span>入池 <b id="run-inpool">0</b></span><span>重复 <b id="run-dup">0</b></span></div>
               <button class="btn sm" data-act="pick_pause">暂停</button><button class="btn sm" data-act="pick_stop">停止</button>
             </div>
           </div>
         </div>
 
         <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
-          <div class="ch"><h2>选品结果</h2><span class="sub">逐条追加 · 入池去重</span>
-            <div class="sp"><button class="btn sm" data-act="pick_export">导出表格</button></div></div>
+          <div class="ch"><h2>选品结果</h2>
+            <div class="sp"><button class="btn sm" id="btn-density">紧凑</button><button class="btn sm" id="btn-more">更多</button></div></div>
           <div class="tw" style="flex:1;min-height:0" id="pick-table"></div>
         </div>
       </div>
 
       <div style="display:flex;flex-direction:column;gap:14px;min-height:0">
-        <div class="card"><div class="ch"><h2>今日概览</h2><div class="sp"><span class="hint">/ 日</span></div></div>
-          <div class="body" style="display:flex;flex-direction:column;gap:11px">
-            <div class="meta" style="justify-content:space-between"><span class="hint">已入池商品</span><span class="n" id="ov-inpool" style="font-size:19px;color:var(--ink);font-weight:500">0</span></div>
-            <div class="meta" style="justify-content:space-between"><span class="hint">建议跟（AI 分 ≥ 75）</span><span class="n" id="ov-suggest" style="font-size:19px;color:var(--ink);font-weight:500">0</span></div>
+        <div class="card"><div class="ch"><h2>今日概览</h2></div>
+          <div class="body" style="display:flex;flex-direction:column;gap:10px">
+            <div class="meta" style="justify-content:space-between"><span class="hint">已入池商品</span><span class="n" id="ov-inpool">0</span></div>
+            <div class="meta" style="justify-content:space-between"><span class="hint">重复跳过</span><span class="n" id="ov-dup">0</span></div>
+            <div class="meta" style="justify-content:space-between"><span class="hint">建议参考（AI 分 ≥ 75）</span><span class="n" id="ov-suggest">0</span></div>
+            <div class="meta" style="justify-content:space-between"><span class="hint">失败</span><span class="n" id="ov-fail">0</span></div>
           </div></div>
         <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0">
           <div class="ch"><h2>运行日志</h2><div class="sp"><button class="btn sm gh">清空</button></div></div>
@@ -285,42 +287,62 @@ function renderFilters(){
     ['商品分类', F.cat[0], F.cat[1]],
     ['店铺类型', F.shop[0], F.shop[1]]
   ];
-  groups.forEach(function(g){
-    var chips = g[1].map(function(n){
+  var LIMIT = 8;
+  groups.forEach(function(g, gi){
+    var many = g[1].length > LIMIT && !window.__chipOpen[gi];
+    var list = many ? g[1].slice(0, LIMIT) : g[1];
+    var chips = list.map(function(n){
       return '<span class="chip' + (g[2].indexOf(n) >= 0 ? ' on' : '') + '">' + n + '</span>';
     }).join('');
-    h += '<div class="frow"><div class="k">' + g[0] + '</div><div class="chips">' + chips
-      + (g[1].length > 12 ? '<span class="chip more">＋ 展开其余 ' + (g[1].length - 12) + ' 项</span>' : '') + '</div></div>';
+    if(many){
+      chips += '<span class="chip more" data-open="' + gi + '">＋ 其余 ' + (g[1].length - LIMIT) + ' 项</span>';
+    } else if(g[1].length > LIMIT){
+      chips += '<span class="chip more" data-open="' + gi + '">收起</span>';
+    }
+    h += '<div class="frow"><div class="k">' + g[0] + '</div><div class="chips">' + chips + '</div></div>';
   });
   h += '<div class="frow"><div class="k">采集方式</div><div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">'
-    + '<span class="chip on">以图搜款 · 从商品库取最近一张主图</span><span class="chk"><i></i>同时采集投资分析</span>'
-    + '<span class="hint">详情页多开一次可提速度，略增风险</span></div></div>';
+    + '<span class="chip on">以图搜款</span><span class="chk"><i></i>同时采集投资分析</span></div></div>';
   el('filters').innerHTML = h;
-  el('filters').addEventListener('click', function(e){
-    var c = e.target.closest('.chip'); if(!c || c.classList.contains('more')) return;
-    var box = c.parentNode, on = c.classList.contains('on');
-    if (!on) { box.querySelectorAll('.chip.on').forEach(function(x){ x.classList.remove('on'); }); }
-    c.classList.toggle('on', !on ? true : false);
-    if (!on) c.classList.add('on');
-  });
 }
+function els(id){ return document.getElementById(id); }
+window.__chipOpen = {};
+/* 筛选区点击：一次绑定，展开/收起或单选都不重复挂监听 */
+(function bindFilters(){
+  var box = document.getElementById('filters');
+  box.addEventListener('click', function(e){
+    var more = e.target.closest('.chip.more');
+    if(more){
+      var gi = more.getAttribute('data-open');
+      window.__chipOpen[gi] = !window.__chipOpen[gi];
+      renderFilters();
+      return;
+    }
+    var c = e.target.closest('.chip'); if(!c) return;
+    var wrap = c.parentNode, on = c.classList.contains('on');
+    if(!on) wrap.querySelectorAll('.chip.on').forEach(function(x){ x.classList.remove('on'); });
+    c.classList.toggle('on', !on);
+    /* 改完筛选立刻看空态对不对（筛选后为空要说清楚是筛没了） */
+    try { pickEmptySync(); } catch(e){}
+  });
+})();
 /* 表格：只渲染可视区（xy-table.js），行数上千也不卡 */
 function renderTables(){
   var PICK_ROWS = Array.isArray(window.__PICK_ROWS) ? window.__PICK_ROWS : [];
   window.__PICK_ROWS = PICK_ROWS;
-  var pickHead = ['商品','排名','总 GMV','总销量','达人','售价','运费','佣金','7 天','AI 分','建议','状态','操作'];
+  var pickHead = ['商品','#排名','#总 GMV','#总销量','达人','#售价','#运费','#佣金','#7 天','#AI 分','建议','状态','操作'];
   function build(i){
     var p = PICK_ROWS[i] || {};
     var tag = p.ai >= 75 ? 'ok' : (p.ai >= 65 ? 'nu' : (p.ai >= 60 ? 'wa' : 'nu'));
     var img = p.img || '';
     var imgCell = img
-      ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="">'
+      ? '<img class="prod-img" src="' + img + '" data-full="' + img + '" alt="" onerror="this.style.visibility=\'hidden\'">'
       : '<span class="prod-img ph"></span>';
     return ['<div class="th">' + imgCell + '<span class="clamp">' + (p.t||'') + '</span></div>',
-      '<span class="n">' + p.r + '</span>', '<span class="n">' + p.gmv + '</span>', '<span class="n">' + p.sale + '</span>',
-      '<span class="n">' + p.daren + '</span>', '<span class="n">' + p.price + '</span>', '<span class="n">' + p.ship + '</span>',
-      '<span class="n">' + p.com + '</span>', '<span class="n up">' + p.s7 + '</span>',
-      '<span class="n" style="font-weight:500">' + p.ai + '</span>',
+      '<span class="num">' + p.r + '</span>', '<span class="num">' + p.gmv + '</span>', '<span class="num">' + p.sale + '</span>',
+      '<span class="n">' + p.daren + '</span>', '<span class="num">' + p.price + '</span>', '<span class="num">' + p.ship + '</span>',
+      '<span class="num">' + p.com + '</span>', '<span class="num up">' + p.s7 + '</span>',
+      '<span class="num" style="font-weight:600">' + p.ai + '</span>',
       '<span class="tag ' + tag + '">' + p.adv + '</span>', '<span class="tag nu">已入池</span>',
       '<a class="lnk" href="javascript:void(0)" data-act="pick_img_search" data-i="' + i + '">搜同款</a>'];
   }
@@ -328,9 +350,97 @@ function renderTables(){
     window.__pickVT.refresh(PICK_ROWS.length, build);
   } else {
     window.__pickVT = xyTable('pick-table', pickHead, build, PICK_ROWS.length, {
-      emptyText: '暂无选品结果，先跑一轮选品。'
+      emptyText: '还没有选品结果',
+      emptyHint: '配好筛选后点右上角「开始选品」，采到的商品会逐条出现在这里',
+      rowH: 52
     });
   }
+  window.__pickBuild = build;
+  window.__pickHead = pickHead;
+  /* 首屏只看 7 个核心列，其余在「更多 → 列显示设置」按需打开 */
+  try {
+    if(window.xyApplyCols && window.__pickVT && window.__pickVT.table){
+      window.xyApplyCols(window.__pickVT.table, 'xy.pick.cols.v2',
+        ['商品','排名','总GMV','总销量','售价','AI分','建议']);
+    }
+  } catch(e){}
+  try { pickEmptySync(); } catch(e){}
+}
+/* 空态分两种：一条没采过 vs 筛选后没结果，别用一句话糊住两种情况 */
+function pickEmptySync(){
+  var box = document.querySelector('#pick-table .xy-empty-box');
+  if(!box) return;
+  var active = (function(){
+    try {
+      var f = pickFilters();
+      return ['rank', 'country', 'cat', 'shop'].some(function(k){
+        return f[k] && f[k] !== '全部';
+      });
+    } catch(e){ return false; }
+  })();
+  var b = box.querySelector('b'), sp = box.querySelector('span');
+  if(!b) return;
+  var svg = box.querySelector('svg');
+  if(svg){
+    svg.innerHTML = active
+      ? '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>'
+      : '<path d="M4 7h16v12H4z"/><path d="M4 7l8 6 8-6"/>';
+  }
+  if(active){
+    b.textContent = '当前筛选没有结果';
+    if(sp) sp.textContent = '换一个榜单或国家试试，也可以把筛选恢复成「全部」';
+    if(!box.querySelector('.btn')){
+      var btn = document.createElement('button');
+      btn.className = 'btn gh sm';
+      btn.textContent = '清空筛选';
+      btn.addEventListener('click', function(){
+        document.querySelectorAll('#filters .frow').forEach(function(row){
+          var chips = row.querySelectorAll('.chip');
+          var allChip = null;
+          chips.forEach(function(c){ if(c.textContent.trim() === '全部') allChip = c; });
+          if(allChip){
+            chips.forEach(function(c){ c.classList.remove('on'); });
+            allChip.classList.add('on');
+          }
+        });
+        window.__xyToast('筛选已恢复为全部', 'info');
+        try { pickEmptySync(); } catch(e){}
+      });
+      box.appendChild(btn);
+    }
+  } else {
+    b.textContent = '还没有选品结果';
+    if(sp) sp.textContent = '配好筛选后点右上角「开始选品」，采到的商品会逐条出现在这里';
+    var old = box.querySelector('.btn');
+    if(old) old.remove();
+  }
+}
+/* 表头点击排序：数字列按数值，文本列按字符串，再点一次反向 */
+window.__pickSort = { col: -1, dir: '' };
+function pickCellKey(i, col){
+  var b = window.__pickBuild;
+  if(!b) return '';
+  var html = (b(i) || [])[col] || '';
+  var txt = String(html).replace(/<[^>]+>/g, '').trim();
+  var num = parseFloat(txt.replace(/[^\d.\-]/g, ''));
+  return isNaN(num) ? txt : num;
+}
+function pickSortBy(col){
+  var rows = window.__PICK_ROWS || [];
+  if(!rows.length) return;
+  var s = window.__pickSort;
+  s.dir = (s.col === col && s.dir === 'asc') ? 'desc' : 'asc';
+  s.col = col;
+  var sign = s.dir === 'asc' ? 1 : -1;
+  var decorated = rows.map(function(r, i){ return { r: r, k: pickCellKey(i, col) }; });
+  decorated.sort(function(a, b){
+    if(typeof a.k === 'number' && typeof b.k === 'number') return (a.k - b.k) * sign;
+    return String(a.k).localeCompare(String(b.k), 'zh') * sign;
+  });
+  window.__PICK_ROWS = decorated.map(function(d){ return d.r; });
+  RUN.rows = window.__PICK_ROWS.slice();
+  renderTables();
+  if(window.__pickVT) window.__pickVT.markSort(col, s.dir);
 }
 /* 后端真实行回灌：Python 导航完成后注入 __PICK_ROWS 并重渲染选品表 */
 window.__hydratePick = function(rows){
@@ -339,11 +449,15 @@ window.__hydratePick = function(rows){
   if(typeof renderTables === 'function') renderTables();
 };
 function renderLogs(){
+  var box = document.getElementById('logs');
+  var atEnd = true;
+  if(box) atEnd = (box.scrollHeight - box.scrollTop - box.clientHeight) < 40;
   var h = LOGS.length ? LOGS.map(function(l){
     return '<div><em>' + l[1] + '</em><s><i class="dot ' + (l[0] || '') + '"></i>' + l[2] + '</s></div>';
   }).join('')
     : '<div style="padding:20px 0;text-align:center;color:var(--ink3,#98a1b0);font-size:13px">暂无运行日志</div>';
   el('logs').innerHTML = h;
+  if(atEnd){ var nb = el('logs'); if(nb) nb.scrollTop = nb.scrollHeight; }
 }
 var INIT_PAGE = 'pick';
 /* 页面可能被网页层当 iframe 内嵌（切页不换文档，才不会黑一下）。iframe 里
@@ -355,9 +469,11 @@ window.__xyPost = function(m){
     if(window.chrome && window.chrome.webview) window.chrome.webview.postMessage(m);
   }catch(e){}
 };
+var PAGE_TITLE = {pick:'半自动选品', lib:'商品库', profit:'利润测算'};
 function setPage(k){
   document.querySelectorAll('.page').forEach(function(p){ p.classList.toggle('on', p.id === 'p-'+k); });
   document.querySelectorAll('#nav button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pg')===k); });
+  document.title = '小莹 · ' + (PAGE_TITLE[k] || '工作台');
 }
 var NAV_KEY = {pick:'selection', lib:'products', profit:'profit'};
 document.getElementById('nav').addEventListener('click', function(e){
@@ -409,14 +525,20 @@ document.addEventListener('click', function(e){
   var idx = b.getAttribute('data-i');
   var payload = {};
   if(idx !== null && idx !== '') payload.idx = Number(idx);
-  if(act === 'pick_start'){ var f = pickFilters(); for(var k in f){ payload[k] = f[k]; }
+  if(act === 'pick_start'){
+    if(!validateRunRange()) return;
+    var f = pickFilters(); for(var k in f){ payload[k] = f[k]; }
     /* 新一轮：清空上轮计数与结果表，避免旧行混进新结果 */
-    RUN.rows = []; RUN.inpool = 0; RUN.dup = 0;
-    ['run-done','run-total','run-inpool','run-dup','ov-inpool','ov-suggest'].forEach(function(id){
+    RUN.rows = []; RUN.inpool = 0; RUN.dup = 0; RUN.fail = 0; RUN.done = 0; RUN.total = 0;
+    ['run-done','run-total','run-inpool','run-dup','ov-inpool','ov-suggest','ov-dup','ov-fail'].forEach(function(id){
       var n = document.getElementById(id); if(n) n.textContent = '0';
     });
     var bb = document.getElementById('run-bar'); if(bb) bb.style.width = '0%';
     window.__PICK_ROWS = []; renderTables();
+    setPill('run', '正在采集');
+    setBanner(null);
+    if(window.__pickVT) window.__pickVT.setLoading(true);
+    if(!RUN.t0) startRunClock(); else { RUN.t0 = Date.now(); }
   }
   var keys = Object.keys(payload);
   if(keys.length){
@@ -443,13 +565,98 @@ document.addEventListener('click', function(e){
   hb(); setInterval(hb, 1000);
 })();
 /* ═════════ 运行期回灌：Python 后台引擎把 进度 / 日志 / 行 推到这里 ═════════ */
-var RUN = { t0:0, timer:0, inpool:0, dup:0, rows:[] };
+var RUN = { t0:0, timer:0, inpool:0, dup:0, fail:0, done:0, total:0, rows:[] };
+
+/* 开跑前先拦明显的错，别让它跑起来才发现区间反了 */
+function validateRunRange(){
+  function intOf(id){
+    var e = document.getElementById(id);
+    if(!e) return null;
+    var v = parseInt(String(e.value || '').replace(/[^0-9]/g, ''), 10);
+    return isFinite(v) ? v : NaN;
+  }
+  var s = intOf('run-start-rank'), e = intOf('run-end-rank');
+  if(isNaN(s) || s < 1 || s > 500){
+    window.xyInvalid(document.getElementById('run-start-rank'), '起始名次要填 1–500');
+    return false;
+  }
+  if(isNaN(e) || e < 1 || e > 500){
+    window.xyInvalid(document.getElementById('run-end-rank'), '结束名次要填 1–500，上限 500 条');
+    return false;
+  }
+  if(e < s){
+    window.xyInvalid(document.getElementById('run-end-rank'), '结束名次不能小于起始名次（现在是 ' + s + '→' + e + '）');
+    return false;
+  }
+  var pm = document.getElementById('run-page-mode');
+  if(pm && pm.classList.contains('on')){
+    var sp = intOf('run-start-page'), ep = intOf('run-end-page');
+    if(isNaN(sp) || sp < 1){ window.xyInvalid(document.getElementById('run-start-page'), '起始页从 1 开始'); return false; }
+    if(isNaN(ep) || ep < sp){ window.xyInvalid(document.getElementById('run-end-page'), '结束页不能小于起始页'); return false; }
+  }
+  return true;
+}
+
+/* 运行历史抽屉：宿主把最近几轮推过来，这里只负责排 */
+window.__xyRuns = function(list){
+  list = Array.isArray(list) ? list : [];
+  if(!list.length){
+    window.xyDrawer({ title: '运行历史', html: window.xyEmpty('none', '还没有运行记录', '跑一轮选品，这里会按时间倒序列出每次入池条数') });
+    return;
+  }
+  var html = list.map(function(r){
+    var when = String(r.started_at || r.last_ts || '').replace('T', ' ').slice(5, 16);
+    var st = String(r.status || '');
+    var CN = { done: '完成', ok: '完成', stopped: '已停', running: '进行中', error: '失败', fail: '失败', paused: '暂停' };
+    var tag = (st === 'done' || st === 'ok') ? 'ok' : (st === 'running' ? 'ac' : (st === 'error' || st === 'fail' ? 'bd' : 'nu'));
+    return '<div class="xy-run"><span>' + (when || '—') +
+      ' <i class="tag ' + tag + '">' + (CN[st] || '记录') + '</i></span>' +
+      '<s>' + (r.done || 0) + ' / ' + (r.total || 0) + ' 条</s></div>';
+  }).join('');
+  window.xyDrawer({ title: '运行历史', html: html });
+};
 function pad2(n){ return (n < 10 ? '0' : '') + n; }
+function mmss(s){
+  if(!isFinite(s) || s < 0) return '--:--';
+  return pad2(Math.floor(s/60)) + ':' + pad2(Math.floor(s%60));
+}
+function setPill(kind, text){
+  var p = document.getElementById('run-pill');
+  if(!p) return;
+  p.className = 'pill ' + (kind || 'idle');
+  p.innerHTML = '<i></i>' + (text || '待命');
+}
+function setBanner(kind, text, raw){
+  var b = document.getElementById('run-banner');
+  if(!b) return;
+  if(!kind){ b.className = 'xy-banner'; return; }
+  b.className = 'xy-banner on ' + kind;
+  b.querySelector('span').textContent = text || '';
+  /* 人话在上，原始报错收进「看原文」，不影响一眼读懂 */
+  var det = b.querySelector('details');
+  if(raw){
+    if(!det){
+      det = document.createElement('details');
+      det.className = 'raw';
+      det.innerHTML = '<summary>看原文</summary><pre></pre>';
+      b.appendChild(det);
+    }
+    det.querySelector('pre').textContent = String(raw);
+  } else if(det){ det.remove(); }
+}
 function pickElapsed(){
   if(!RUN.t0) return;
   var s = Math.floor((Date.now() - RUN.t0) / 1000);
   var e = document.getElementById('run-elapsed');
-  if(e) e.textContent = pad2(Math.floor(s/60)) + ':' + pad2(s%60);
+  if(e) e.textContent = mmss(s);
+  var eta = document.getElementById('run-eta');
+  if(eta){
+    if(RUN.done > 0 && RUN.total > RUN.done){
+      eta.textContent = mmss(s / RUN.done * (RUN.total - RUN.done));
+    } else {
+      eta.textContent = RUN.done >= RUN.total && RUN.total ? '00:00' : '--:--';
+    }
+  }
 }
 function startRunClock(){
   RUN.t0 = Date.now();
@@ -459,17 +666,31 @@ function startRunClock(){
 }
 window.__xyProgress = function(done, total, text, dup){
   if(!RUN.t0) startRunClock();
+  RUN.done = done || 0; RUN.total = total || 0;
   var bar = document.getElementById('run-bar');
   if(bar) bar.style.width = (total ? Math.min(100, done/total*100) : 0).toFixed(1) + '%';
   var d = document.getElementById('run-done'); if(d) d.textContent = done;
   var t = document.getElementById('run-total'); if(t) t.textContent = total;
   var k = document.getElementById('run-dup');
-  if(k && typeof dup === 'number') { RUN.dup = dup; k.textContent = dup; }
+  if(k && typeof dup === 'number'){
+    RUN.dup = dup; k.textContent = dup;
+    var od = document.getElementById('ov-dup'); if(od) od.textContent = dup;
+  }
+  pickElapsed();
   if(text) window.__xyLog(text, 'info');
 };
 window.__xyLog = function(text, level){
   if(!text) return;
   if(!RUN.t0) startRunClock();
+  if(level === 'error'){
+    RUN.fail++;
+    var of = document.getElementById('ov-fail'); if(of) of.textContent = RUN.fail;
+    var s = String(text);
+    if(/登录|login|未登录/.test(s)) setBanner('warn', 'FastMoss 登录已失效，采集会被跳转到登录页', s);
+    else if(/网络|超时|timeout|连接|502|503|504/.test(s)) setBanner('err', '网络没接通：这一条会跳过，下一轮自动重试', s);
+    else if(/额度|quota|limit/.test(s)) setBanner('warn', '接口额度用尽，已改走网页采集', s);
+    else setBanner('err', '这条采集中断了，日志里有同一行可以对照', s);
+  }
   var d = new Date();
   LOGS.push([level || 'info', pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()), String(text)]);
   if(LOGS.length > 400) LOGS.splice(0, LOGS.length - 400);
@@ -481,9 +702,12 @@ window.__xyLog = function(text, level){
 window.__xyPause = function(label){
   var b = document.querySelector('[data-act="pick_pause"]');
   if(b) b.textContent = label || '暂停';
+  if(label && label !== '继续') setPill('warn', '已暂停');
+  else if(label === '继续') setPill('run', '正在采集');
 };
 window.__xyRow = function(p){
   if(!p) return;
+  if(window.__pickVT && window.__pickVT.loading) window.__pickVT.setLoading(false);
   RUN.rows.push(p);
   var inpool = document.getElementById('run-inpool');
   if(inpool) inpool.textContent = RUN.rows.length;
@@ -504,6 +728,17 @@ window.__xyState = function(kind, text){
     if(RUN.timer){ clearInterval(RUN.timer); RUN.timer = 0; }
     pickElapsed();
     if(window.__xyPause) window.__xyPause('暂停');
+    if(window.__pickVT) window.__pickVT.setLoading(false);
+  }
+  if(kind === 'done'){
+    var n = RUN.rows.length;
+    setPill('ok', '本轮完成 · ' + n + ' 条');
+    setBanner(null);
+  } else if(kind === 'error'){
+    setPill('err', '运行出错');
+  } else if(kind === 'quota_fallback'){
+    setPill('warn', '额度不足 · 已转网页模式');
+    setBanner('info', 'FastMoss 额度用尽，已自动切到网页采集继续跑');
   }
   if(text) window.__xyLog(text, kind === 'error' ? 'error' : 'ok');
   if(kind === 'done') window.__xyToast && window.__xyToast('本轮采集完成，共入池 ' + RUN.rows.length + ' 条', 'ok');
@@ -514,18 +749,97 @@ window.__xyState = function(kind, text){
   var all = document.querySelectorAll('#p-pick .btn.gh');
   all.forEach(function(b){
     if(b.textContent.trim() === '清空'){
-      b.addEventListener('click', function(){ LOGS.length = 0; renderLogs(); window.__xyToast('运行日志已清空', 'info'); });
+      b.addEventListener('click', function(){
+    if(!LOGS.length){ window.__xyToast('日志已经是空的', 'info'); return; }
+    window.xyConfirm({ title: '清空运行日志？', text: '只清这一屏的日志，不影响运行状态和采集结果。',
+      ok: '清空', danger: true,
+      onOk: function(){ LOGS.length = 0; renderLogs(); window.__xyToast('运行日志已清空', 'info'); } });
+  });
     }
   });
 })();
-/* 启动 */
-var stage = document.getElementById('stage');
-function fit(){ stage.style.zoom = Math.min(window.innerWidth/1920, window.innerHeight/1080); }
-window.addEventListener('resize', function(){ fit(); });
-fit();
+/* 表头排序 + 密度切换 + 错误横幅动作 */
+(function(){
+  var host = document.getElementById('pick-table');
+  if(host){
+    host.addEventListener('click', function(e){
+      var th = e.target.closest('th');
+      if(!th) return;
+      var idx = Array.prototype.indexOf.call(th.parentNode.children, th);
+      pickSortBy(idx);
+    });
+  }
+  var den = document.getElementById('btn-density');
+  if(den){
+    den.addEventListener('click', function(){
+      var on = document.body.classList.toggle('dense');
+      den.textContent = on ? '标准' : '紧凑';
+      if(window.__pickVT){ window.__pickVT.rowH = 0; window.__pickVT.render(true); }
+    });
+  }
+  var banner = document.getElementById('run-banner');
+  if(banner){
+    banner.querySelector('.act').addEventListener('click', function(){
+      if(window.__xyPost) window.__xyPost('act:login');
+      setBanner(null);
+    });
+  }
+  /* 更多：导出、列设置这些低频动作收进菜单，主区域只留开始/暂停 */
+  var more = document.getElementById('btn-more');
+  if(more){
+    more.addEventListener('click', function(e){
+      e.stopPropagation();
+      window.xyMenu(more, [
+        { label: '导出表格', kbd: 'CSV', run: function(){
+            if(window.__xyPost) window.__xyPost('act:pick_export');
+        } },
+        { label: '列显示设置', run: function(){
+            var tb = window.__pickVT && window.__pickVT.table;
+            if(tb && window.xyCols) window.xyCols(tb, 'xy.pick.cols.v2', more,
+              ['商品','排名','总GMV','总销量','售价','AI分','建议']);
+        } },
+        { sep: true },
+        { label: '清空结果表', run: function(){
+            window.xyConfirm({ title: '清空结果表？', text: '只清当前页面上的列表，商品库里已入库的记录不受影响。',
+              ok: '清空', danger: true,
+              onOk: function(){ window.__PICK_ROWS = []; renderTables(); window.__xyToast('结果表已清空', 'ok'); } });
+        } }
+      ]);
+    });
+  }
+})();
+
+/* 双击单元格复制文本（商品标题/数字都常用） */
+(function(){
+  var host = document.getElementById('pick-table');
+  if(!host) return;
+  host.addEventListener('dblclick', function(e){
+    var td = e.target.closest('td');
+    if(!td || td.classList.contains('xy-empty')) return;
+    var txt = (td.innerText || '').trim();
+    if(!txt) return;
+    try{
+      if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt);
+      else {
+        var ta = document.createElement('textarea');
+        ta.value = txt; document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); ta.remove();
+      }
+      window.__xyToast && window.__xyToast('已复制：' + (txt.length > 28 ? txt.slice(0, 28) + '…' : txt), 'info');
+    }catch(err){}
+  });
+})();
+/* 回车 = 开始选品（表单里最顺手的那个键） */
+document.addEventListener('keydown', function(e){
+  if(e.key !== 'Enter') return;
+  if(e.target && /input|select|textarea/i.test(e.target.tagName)) return;
+  var b = document.querySelector('#p-pick [data-act="pick_start"]');
+  if(b) b.click();
+});
+/* 启动（流式布局：不再按 1920×1080 缩放） */
 renderFilters(); renderTables(); renderLogs();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.66" defer></script>
+<script src="../js/xy-keys.js?v=3.24.69" defer></script>
 </body></html>
