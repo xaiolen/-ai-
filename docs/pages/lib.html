@@ -118,44 +118,60 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .th{display:inline-flex;align-items:center;gap:8px}
 .thumb{width:26px;height:26px;border-radius:7px;flex:none;background:linear-gradient(145deg,#0e161e,#16202a);
   border:1px solid var(--line);box-shadow:inset 0 1px 0 #fff}
-.prod-img{width:40px;height:40px;border-radius:8px;object-fit:cover;flex:none;cursor:zoom-in;
+.prod-img{width:34px;height:34px;border-radius:7px;object-fit:cover;flex:none;cursor:zoom-in;
   border:1px solid var(--line);background:linear-gradient(145deg,#0e161e,#16202a)}
 .prod-img.ph{cursor:default}
 .lib-chk{width:14px;height:14px;accent-color:var(--sel);cursor:pointer}
 /* 模板列：店铺两行、售价划线、迷你折线 */
-.shop-c{display:block;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);font-size:12.5px}
+.shop-c{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);font-size:12.5px}
 td .sub{display:block;font-size:11px;color:var(--ink3);line-height:1.5}
 s.cut{display:block;font-size:10.5px;color:var(--ink3);text-decoration:line-through;font-weight:400}
 .spark{display:block;width:88px;height:24px;overflow:visible}
 .spark.ph{color:var(--ink3);font-size:11px;line-height:24px}
 tbody tr{cursor:default}
 tbody tr:hover td{background:var(--paper2)}
-/* 模板列有 17 列（含趋势小图），按容器 100% 摊会挤成一撮字。
-   这里钉死列宽、给表格一个最小宽度，超出就横向滚。 */
+/* 模板列有 17 列（含趋势小图）。目标是「一屏看完」：
+   列宽全部收窄 + 间距压到 10px，总宽 1486px，1638 的视口不用横滑就全在眼里。
+   真放不下时（小屏）才横滚，前 3 列（勾选/主图/标题）冻结在左边。 */
 body.xy #lib-table{overflow-x:auto}
-body.xy #lib-table table.xy-t{width:auto;min-width:1820px;table-layout:auto}
-#lib-table th:nth-child(1),#lib-table td:nth-child(1){width:42px}
-#lib-table th:nth-child(2),#lib-table td:nth-child(2){width:76px}
-#lib-table th:nth-child(3),#lib-table td:nth-child(3){width:250px}
-#lib-table th:nth-child(4),#lib-table td:nth-child(4){width:160px}
-#lib-table th:nth-child(5),#lib-table td:nth-child(5){width:96px}
-#lib-table th:nth-child(6),#lib-table td:nth-child(6){width:112px}
-#lib-table th:nth-child(7),#lib-table td:nth-child(7){width:96px}
-#lib-table th:nth-child(8),#lib-table td:nth-child(8){width:104px}
-#lib-table th:nth-child(9),#lib-table td:nth-child(9){width:92px}
-#lib-table th:nth-child(10),#lib-table td:nth-child(10){width:120px}
-#lib-table th:nth-child(11),#lib-table td:nth-child(11){width:120px}
-#lib-table th:nth-child(12),#lib-table td:nth-child(12){width:120px}
-#lib-table th:nth-child(13),#lib-table td:nth-child(13){width:86px}
-#lib-table th:nth-child(14),#lib-table td:nth-child(14){width:104px}
-#lib-table th:nth-child(15),#lib-table td:nth-child(15){width:112px}
-#lib-table th:nth-child(16),#lib-table td:nth-child(16){width:112px}
-#lib-table th:nth-child(17),#lib-table td:nth-child(17){width:84px}
-/* 数值列一律右对齐 + 等宽数字 + 垂直居中：表头、数字、划线价落在同一条线上，
-   17 列看起来才像一把尺子。售价的划线价跟主价同一行，不许换行把主价顶上去。 */
+body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
+#lib-table th,#lib-table td{padding:6px 10px}
+#lib-table th:nth-child(1),#lib-table td:nth-child(1){width:38px;padding-left:12px}
+#lib-table th:nth-child(2),#lib-table td:nth-child(2){width:60px}
+#lib-table th:nth-child(3),#lib-table td:nth-child(3){width:220px}
+#lib-table th:nth-child(4),#lib-table td:nth-child(4){width:130px}
+#lib-table th:nth-child(5),#lib-table td:nth-child(5){width:78px}
+#lib-table th:nth-child(6),#lib-table td:nth-child(6){width:92px}
+#lib-table th:nth-child(7),#lib-table td:nth-child(7){width:72px}
+#lib-table th:nth-child(8),#lib-table td:nth-child(8){width:76px}
+#lib-table th:nth-child(9),#lib-table td:nth-child(9){width:72px}
+#lib-table th:nth-child(10),#lib-table td:nth-child(10){width:84px}
+#lib-table th:nth-child(11),#lib-table td:nth-child(11){width:84px}
+#lib-table th:nth-child(12),#lib-table td:nth-child(12){width:84px}
+#lib-table th:nth-child(13),#lib-table td:nth-child(13){width:62px}
+#lib-table th:nth-child(14),#lib-table td:nth-child(14){width:84px}
+#lib-table th:nth-child(15),#lib-table td:nth-child(15){width:90px}
+#lib-table th:nth-child(16),#lib-table td:nth-child(16){width:96px}
+#lib-table th:nth-child(17),#lib-table td:nth-child(17){width:64px}
+/* 冻结前 3 列：横滑看数字时，左边永远知道这是哪条商品 */
+#lib-table th:nth-child(1),#lib-table td:nth-child(1),
+#lib-table th:nth-child(2),#lib-table td:nth-child(2),
+#lib-table th:nth-child(3),#lib-table td:nth-child(3){
+  position:sticky;z-index:2;background:#fff}
+#lib-table th:nth-child(1),#lib-table th:nth-child(2),#lib-table th:nth-child(3){
+  z-index:4;background:var(--paper2)}
+#lib-table td:nth-child(1),#lib-table th:nth-child(1){left:0}
+#lib-table td:nth-child(2),#lib-table th:nth-child(2){left:38px}
+#lib-table td:nth-child(3),#lib-table th:nth-child(3){left:98px;
+  box-shadow:8px 0 10px -10px rgba(0,0,0,.28)}
+#lib-table tr:hover td:nth-child(1),#lib-table tr:hover td:nth-child(2),#lib-table tr:hover td:nth-child(3){background:#fafafa}
+#lib-table tr.sel td:nth-child(1),#lib-table tr.sel td:nth-child(2),#lib-table tr.sel td:nth-child(3){background:var(--accent-t)}
+/* 数值列一律右对齐 + 等宽数字 + 垂直居中：表头、数字落在同一条线上，17 列像一把尺子 */
 #lib-table th,#lib-table td{vertical-align:middle;white-space:nowrap}
-#lib-table tr.xy-row td{height:52px}
+#lib-table tr.xy-row td{height:44px}
+#lib-table td{overflow:hidden;text-overflow:ellipsis}
 #lib-table th.r{text-align:right}
+#lib-table td .clamp{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #lib-table .num.price{display:flex;align-items:baseline;justify-content:flex-end;gap:5px;
   font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
 #lib-table .num.price b{font-weight:400;color:var(--ink)}
@@ -215,9 +231,9 @@ body.xy #lib-table table.xy-t{width:auto;min-width:1820px;table-layout:auto}
 .lib-empty-s{font-size:12.5px;color:var(--ink3,#86868b);line-height:1.7;max-width:420px;white-space:normal;overflow-wrap:anywhere}
 .lib-empty-a{display:flex;gap:10px;margin-top:8px}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.72">
+<link rel="stylesheet" href="../css/app.css?v=3.24.73">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.72"></script>
+<script src="../js/xy-extra.js?v=3.24.73"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -293,6 +309,25 @@ function renderTables(){
   var LIB_ROWS = Array.isArray(window.__LIB_ROWS) ? window.__LIB_ROWS : [];
   window.__LIB_ROWS = LIB_ROWS;
   var libHead = ['','主图','商品标题','店铺','#销量','#销售额','#售价','#曝光量','#转化率','#关联达人','#关联视频','#关联直播','#佣金','#总销量','#上架时间','销量趋势','操作'];
+  /* 大数字压成「1.12亿 / 4020万」：印尼盾这种十位数直接写出来既占宽又读不出量级，
+   列宽一屏就看完了，前提是每格都是人能一眼读出大小的写法。原值留在 title 里。 */
+  function fmt(v){
+    if(v === '' || v === null || v === undefined) return '—';
+    var raw = String(v).replace(/[\s,]/g, '');
+    var n = parseFloat(raw);
+    if(!isFinite(n)) return String(v);
+    var a = Math.abs(n), out;
+    if(a >= 1e8) out = (n / 1e8).toFixed(2).replace(/\.?0+$/, '') + '亿';
+    else if(a >= 1e5) out = (n / 1e4).toFixed(1).replace(/\.0$/, '') + '万';
+    else if(a >= 1e4) out = (n / 1e4).toFixed(2).replace(/\.?0+$/, '') + '万';
+    else out = String(v);
+    return out;
+  }
+  function numCell(v){
+    var shown = fmt(v);
+    if(shown === '—') return '<span class="num">—</span>';
+    return '<span class="num" title="' + String(v) + '">' + shown + '</span>';
+  }
   function build(i){
     var r = LIB_ROWS[i] || {}, k = libKey(r, i), on = !!window.__LIB_SEL[k];
     var img = r.img || '';
@@ -312,16 +347,16 @@ function renderTables(){
       imgCell,
       '<span class="clamp">' + (r.title||'') + '</span>',
       shop,
-      '<span class="num" title="' + (r.saleTag ? '近 ' + r.saleTag : '暂无销量数据') + '">' + blank(r.sale) + '</span>',
-      '<span class="num" title="' + (r.gmvTag ? '近 ' + r.gmvTag : '暂无销售额数据') + '">' + blank(r.gmv30) + '</span>',
+      '<span class="num" title="' + (r.saleTag ? '近 ' + r.saleTag + '：' + (r.sale || '') : '暂无销量数据') + '">' + fmt(r.sale) + '</span>',
+      '<span class="num" title="' + (r.gmvTag ? '近 ' + r.gmvTag + '：' + (r.gmv30 || '') : '暂无销售额数据') + '">' + fmt(r.gmv30) + '</span>',
       priceCell,
-      '<span class="num">' + blank(r.imp) + '</span>',
+      numCell(r.imp),
       '<span class="num">' + (r.cvr ? (isFinite(parseFloat(r.cvr)) ? parseFloat(r.cvr).toFixed(2) + '%' : r.cvr) : '—') + '</span>',
-      '<span class="num">' + (r.daren ? (r.darenNew ? r.darenNew + '/' + r.daren : r.daren) : '—') + '</span>',
-      '<span class="num">' + (r.video ? (r.videoNew ? r.videoNew + '/' + r.video : r.video) : '—') + '</span>',
-      '<span class="num">' + (r.live ? (r.liveNew ? r.liveNew + '/' + r.live : r.live) : '—') + '</span>',
+      '<span class="num">' + (r.daren ? (r.darenNew ? fmt(r.darenNew) + '/' + fmt(r.daren) : fmt(r.daren)) : '—') + '</span>',
+      '<span class="num">' + (r.video ? (r.videoNew ? fmt(r.videoNew) + '/' + fmt(r.video) : fmt(r.video)) : '—') + '</span>',
+      '<span class="num">' + (r.live ? (r.liveNew ? fmt(r.liveNew) + '/' + fmt(r.live) : fmt(r.live)) : '—') + '</span>',
       '<span class="num">' + blank(r.com) + '</span>',
-      '<span class="num">' + blank(r.total) + '</span>',
+      numCell(r.total),
       '<span class="num">' + blank(String(r.launch||'').slice(0,10)) + '</span>',
       spark(r.trend),
       '<a class="lnk" href="javascript:void(0)" data-act="lib_img_search" data-i="' + i + '">搜同款</a>'];
@@ -587,8 +622,8 @@ renderTables();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/item.js?v=3.24.72" defer></script>
-<script src="../js/xy-keys.js?v=3.24.72" defer></script>
+<script src="../js/item.js?v=3.24.73" defer></script>
+<script src="../js/xy-keys.js?v=3.24.73" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){
@@ -598,6 +633,7 @@ document.addEventListener('click', function(e){
 });
 </script>
 </body></html>
+
 
 
 

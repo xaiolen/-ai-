@@ -920,6 +920,8 @@ def _item_reviews(ui: Any, payload: Dict[str, Any]) -> None:
             data = _item_bundle(platform, key)
             data["fetch_ok"] = bool(res.get("ok"))
             data["fetch_why"] = str(res.get("why") or "")
+            # 页面明确写了「没有评价」不算失败：没评价就是没评价，照实说。
+            data["no_reviews"] = bool(res.get("empty"))
             host = _host(ui)
             if host is not None:
                 try:
@@ -929,6 +931,8 @@ def _item_reviews(ui: Any, payload: Dict[str, Any]) -> None:
                     app_log.error("web-item-reviews:push", exc)
             if res.get("ok"):
                 toast(ui, "评论已抓到 %d 条。" % len(res.get("rows") or []), "ok")
+            elif res.get("empty"):
+                toast(ui, "这个商品还没有评价。", "info")
             else:
                 toast(ui, res.get("why") or "评论没抓到。", "error")
 

@@ -29,6 +29,8 @@ _RE_SHOP_SCORE = re.compile(r"\s*[0-9]\.[0-9]\s*分$")
 _RE_LAUNCH_DATE = re.compile(r"首次上架[：:]\s*([0-9]{4}/[0-9]{2}/[0-9]{2})")
 _RE_PRICE = re.compile(r"(?:RM|Rp|\$|฿|₫|€|£|¥)\s*[0-9][0-9.,]*(?:\s*-\s*(?:RM|Rp|\$|฿|₫|€|£|¥)?\s*[0-9][0-9.,]*)?")
 _RE_LAUNCH_ISO = re.compile(r"上架时间[：:]\s*([0-9]{4}-[0-9]{2}-[0-9]{2})")
+# 光秃秃的日期：详情页里日期常单独占一行，前面不带「上架时间」四个字
+_RE_DATE_ONLY = re.compile(r"(20[0-9]{2}-[0-9]{2}-[0-9]{2})")
 _RE_URL_ID = re.compile(r"/(?:detail|product)/([0-9A-Za-z_-]{6,})")
 _RE_TEXT_ID = re.compile(r"(?:商品ID|product_id)[：:\s]*([0-9]{8,})")
 _RE_NUM_TOKEN = re.compile(r"[0-9][0-9,]*(?:\.[0-9]+)?")
@@ -466,6 +468,46 @@ def metric(lines: List[str], label: str, window: int = 4) -> str:
     return before or after
 
 
+def metric_pct(lines: List[str], label: str, window: int = 3) -> str:
+    """百分比字段专用：只认带 % 的那个数。
+
+    详情页是「数值在上、标签在下」，往上抓 3 行常抓到隔壁的销量、播放量，
+    于是佣金率变成 6000、转化率变成几十万（真实踩过）。比例字段天生带 %，
+    不带 % 的一律不认——宁可留空，也不把数量当比例。
+    """
+    for i, line in enumerate(lines):
+        if line == label or line.startswith(label + "：") or line.startswith(label + ":"):
+            rest = line[len(label):].lstrip("：: ").strip()
+            if "%" in rest:
+                return rest
+            for j in range(i - 1, max(-1, i - 1 - window), -1):
+                cand = lines[j].strip()
+                if "%" in cand:
+                    return cand
+            return ""
+    return ""
+
+
+def metric_date(lines: List[str], label: str, window: int = 3) -> str:
+    """日期字段专用：只认 2026-09-07 这种真日期。
+
+    以前「预估上架日期」往上抓，抓到过 4840、1.20万（那是隔壁的销量），
+    上架时间就变成了一个数字。日期长得跟数字不一样，认不出来就留空。
+    """
+    for i, line in enumerate(lines):
+        if line == label or line.startswith(label + "：") or line.startswith(label + ":"):
+            rest = line[len(label):].lstrip("：: ").strip()
+            hit = _RE_DATE_ONLY.search(rest)
+            if hit:
+                return hit.group(1)
+            for j in range(i - 1, max(-1, i - 1 - window), -1):
+                hit = _RE_DATE_ONLY.search(lines[j])
+                if hit:
+                    return hit.group(1)
+            return ""
+    return ""
+
+
 def parse_ad_text(text: str) -> Dict[str, Any]:
     """解析投流分析页签；页面没有的字段一律留空，不用 0 冒充。"""
     lines = [_RE_SPACES.sub(" ", x).strip() for x in str(text or "").splitlines()]
@@ -537,8 +579,9 @@ def _parse_basic_metrics(lines_all: List[str], full: str) -> Dict[str, Any]:
                  or metric(lines_all, "近7天GMV", 5) or metric(lines_all, "7天GMV", 5))
     d["creators"] = metric(lines_all, "带货达人数", 4) or value_after(lines_all, "关联达人", 3)
     d["videos"] = metric(lines_all, "视频数量", 4) or metric(lines_all, "带货视频数", 4)
-    d["commission"] = (metric(lines_all, "佣金率", 3) or metric(lines_all, "佣金比例", 3))
-    d["launch"] = metric(lines_all, "预估上架日期", 3)
+    d["commission"] = (metric_pct(lines_all, "佣金率", 3)
+                       or metric_pct(lines_all, "佣金比例", 3))
+    d["launch"] = metric_date(lines_all, "预估上架日期", 3)
     if not d["launch"]:
         m = _RE_LAUNCH_ISO.search(full)
         d["launch"] = m.group(1) if m else ""

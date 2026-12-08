@@ -328,10 +328,19 @@
     var s = (state.data && state.data.review_summary) || {};
     var rows = (state.data && state.data.reviews) || [];
     if (!rows.length) {
-      return '<div class="xid-sec"><h4>商品评论</h4><div class="xid-empty">'
-        + '还没抓评论。<br>点「抓评论」会打开 TikTok 商城商品页读评价；'
-        + '没登录 TikTok 或该商品没评价时抓不到，这里就保持空白，不会编。</div>'
-        + '<div style="margin-top:8px"><button class="xid-btn" data-xid="reviews">抓评论</button></div></div>';
+      /* 三种情况要分开说：真没评价 / 抓过没抓到原因 / 还没抓 */
+      var why = (state.data && state.data.fetch_why) || '';
+      var noRev = !!(state.data && state.data.no_reviews);
+      var msg = noRev
+        ? '这个商品还没有评价。'
+        : (why
+          ? '没抓到评论：' + why
+          : '还没抓评论。\n点「抓评论」会打开 TikTok 商城商品页读评价；'
+            + '没登录 TikTok 或该商品没评价时抓不到，这里就保持空白，不会编。');
+      return '<div class="xid-sec"><h4>商品评论</h4>'
+        + '<div class="xid-empty" style="white-space:pre-line">' + esc(msg) + '</div>'
+        + '<div style="margin-top:8px"><button class="xid-btn" data-xid="reviews">'
+        + (noRev ? '重新抓一次' : '抓评论') + '</button></div></div>';
     }
     function panel(title, count, color, topics, samples) {
       return '<div class="xid-panel"><h5><span class="xid-dot" style="background:' + color + '"></span>'

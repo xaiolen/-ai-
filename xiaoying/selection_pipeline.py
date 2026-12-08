@@ -22,6 +22,7 @@ from urllib.parse import urljoin
 
 from . import fastmoss_api, selection_store
 from . import imagefetch
+from . import page_eye
 from . import swallow
 from .browser import browser
 from .config import ROOT
@@ -748,8 +749,20 @@ _JS_TIKTOK_REVIEWS = r"""
            id: el.getAttribute('data-review-id') || el.id || ('r' + i)};
  }).filter(r => r.body && r.body.length >= 4);
  const hasNext = !!document.querySelector('[data-e2e*="next"], [aria-label*="next" i]');
+ // 区分「这个商品真的没评价」和「我没读到评论区」：
+ // 前者页面会明说 no reviews / 暂无评价，后者什么都不说。
+ const boxSels = ['[data-e2e*="review"]', '[class*="review"]', '[class*="Review"]',
+                  '[class*="comment"]', '[class*="Comment"]'];
+ let foundBox = false;
+ for (const s of boxSels) {
+   try { if (document.querySelector(s)) { foundBox = true; break; } } catch (e) {}
+ }
+ const bodyText = String(document.body.innerText || '');
+ const zeroRe = /(no reviews?|no review yet|belum ada ulasan|tiada ulasan|暂无评价|还没有评价|沒有評價|no ratings?)/i;
+ probe.foundBox = foundBox;
+ probe.zeroHint = zeroRe.test(bodyText) ? 'no-reviews' : '';
  return {ok: rows.length > 0, rows, probe, url: location.href,
-         title: document.title, hasNext};
+         title: document.title, hasNext, foundBox, zeroHint: probe.zeroHint};
 })()
 """
 
@@ -815,16 +828,23 @@ def classify_reviews(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def fetch_tiktok_reviews(pid: str, max_scroll: int = 10) -> Dict[str, Any]:
-    """抓 TikTok 商城商品页的评论。抓不到就返回原因，不编内容。"""
+def fetch_tiktok_reviews(pid: str, max_scroll: int = 6, limit: int = 20) -> Dict[str, Any]:
+    """抓 TikTok 商城商品页的评论。抓不到就返回原因，不编内容。
+
+    条数按老板的口径：一个商品前面 20 条就够看共性问题，抓多了纯属给自己找限流。
+    页面本来就没有评论的商品，返回 ``empty=True`` 和一句「没有评价」，
+    而不是报错——没评价是事实，不是失败。
+    """
     pid = re.sub(r"[^0-9A-Za-z]", "", str(pid or ""))
     if not pid:
         return {"ok": False, "rows": [], "why": "没有商品ID"}
+    limit = max(1, int(limit or 20))
     b = browser()
     url = "https://shop.tiktok.com/view/product/%s" % pid
     rows: List[Dict[str, Any]] = []
     probe: Dict[str, Any] = {}
     why = ""
+    empty = False
     try:
         b.open(url, wait=6.0)
         _settle(b, 2.0)
@@ -845,19 +865,27 @@ def fetch_tiktok_reviews(pid: str, max_scroll: int = 10) -> Dict[str, Any]:
                     rid = str(r.get("id") or "")
                     if rid and rid not in seen:
                         seen[rid] = r
-            if len(seen) >= 100:
+            if len(seen) >= limit:
                 break
             try:
                 b.eval("(() => { window.scrollBy(0, 1400); return 1; })()")
             except Exception as e:  # noqa: BLE001
                 swallow.note("fetch_tiktok_reviews:scroll", e)
             _settle(b, 1.0)
-        rows = list(seen.values())
+        rows = list(seen.values())[:limit]
         if not rows:
-            why = "页面上没读到评论卡片（可能未登录 TikTok、区域不对或该商品无评论）"
+            # 区分「页面明确说没有评价」和「我压根没读到评论区」
+            zero = str(probe.get("zeroHint") or "")
+            if probe.get("foundBox") or zero:
+                empty = True
+                why = "这个商品还没有评价"
+            else:
+                why = ("页面上没读到评论卡片（可能未登录 TikTok、区域不对，"
+                       "或该商品无评论）")
     except Exception as e:  # noqa: BLE001
         why = "%s: %s" % (type(e).__name__, e)
-    return {"ok": bool(rows), "rows": rows, "probe": probe, "why": why, "url": url}
+    return {"ok": bool(rows), "rows": rows, "probe": probe, "why": why,
+            "empty": empty, "limit": limit, "url": url}
 
 
 _JS_CLICK_ZHENGHE = r"""
@@ -1030,6 +1058,8 @@ class SelectionPipeline:
         self.processed = 0
         self.list_only = False
         self.detail_warned = False
+        # 本轮页面结构与上一轮不一致时的说明（空 = 没变化），会被写进批次备注
+        self.structure_changed = ""
         self.applied_category = self.category
         self.filter_fallback = False
         self.run_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
@@ -1756,6 +1786,18 @@ class SelectionPipeline:
             self.log(f"页面巡检：未找到预期表头 {missing}（当前：{heads}），可能是页面改版或未登录。", "warn")
         if blocked:
             self.log(f"页面巡检：检测到页面提示「{('、'.join(blocked))}」，可能是登录墙/空榜/验证弹窗。", "warn")
+        # 眼睛：记住这次的表头长什么样，跟上一轮比。界面改版（多一列/改名/换位置）
+        # 不会提前通知，按位置读就会整体错一格，这里必须留痕。
+        try:
+            seen = page_eye.remember(self.platform, heads)
+            if seen.get("changed"):
+                self.log(f"页面结构有变化：{page_eye.describe(seen)}。"
+                         "关键列还在就继续采，读到的可疑值会被置空并标注。", "warn")
+                self.structure_changed = page_eye.describe(seen)
+            else:
+                self.log(f"页面结构核对：{page_eye.describe(seen)}（{len(heads)} 列）。", "ok")
+        except Exception as e:  # noqa: BLE001
+            swallow.note("_inspect_page:page_eye", e)
         self.log(f"页面巡检通过：表头 {len(heads)} 列，当前 {res.get('rowCount')} 行；"
                  f"{'、'.join(heads)}", "ok")
 
@@ -2581,6 +2623,16 @@ class SelectionPipeline:
                     self.log(f"第 {rank} 名详情 AI 补缺失败，保留规则结果：{e}", "warn")
         row = normalize_row(row, self.platform)
         row = validate_row(row)
+        # 眼睛：值级校验。日期不像日期、比例超出 0~100、7 天销量比累计还大，
+        # 这类值一律置空（页面显示「—」），并记下是哪一条哪个字段，不悄悄放过。
+        try:
+            bad = page_eye.check_row(row, self.platform)
+            if bad:
+                self.log(f"第 {rank} 名有 {len(bad)} 个字段校验没过，已置空："
+                         f"{page_eye.summary(bad)}", "warn")
+                row["字段校验"] = page_eye.summary(bad)
+        except Exception as e:  # noqa: BLE001
+            swallow.note("_capture_one:page_eye", e)
         row.update(ai_judge(row))
         if detail is None:
             note = ("未登录，只采榜单行（详情/主图未取到）" if self.list_only
