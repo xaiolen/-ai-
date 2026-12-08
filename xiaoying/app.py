@@ -356,6 +356,9 @@ class App(tk.Tk):
         except Exception:
             pass
         self.after(120, self._poll)
+        # 桌面常驻悬浮小球：首帧之后才挂，不抢启动那一帧
+        self._float_ball = None
+        self.after(800, self._ensure_float_ball)
         # 首帧之后再干这三件慢事：硬件选档、驾驶舱模块预热、外部资源探测。
         # 以前都挤在 __init__ 里，点开图标到看见界面要多等 0.6 秒以上。
         self.after(900, self._defer_autoselect)
@@ -542,6 +545,13 @@ class App(tk.Tk):
             self.withdraw()
         except Exception:
             pass
+        try:
+            fb = getattr(self, "_float_ball", None)
+            if fb is not None:
+                fb.hide()
+        except Exception as exc:
+            from . import swallow
+            swallow.note("app.float_ball_close", exc)
         try:
             self._hide_splash(force=True)
         except Exception:
@@ -3148,6 +3158,55 @@ class App(tk.Tk):
             self.log("FastMoss API 控制台打开失败：" + str(r.get("error") or r), "error")
             self.set_status_right("FastMoss API 控制台打开失败")
             messagebox.showerror("FastMoss API", "打开失败：\n" + str(r.get("error") or r))
+
+    def _ensure_float_ball(self):
+        """桌面常驻一颗小球：点一下用系统默认浏览器打开当前所在的页面。"""
+        from . import swallow
+        if getattr(self, "_float_ball", None) is not None:
+            try:
+                if self._float_ball.win.winfo_exists():
+                    return
+            except Exception as exc:
+                swallow.note("app.float_ball_alive", exc)
+        try:
+            from .float_ball import FloatBall
+            self._float_ball = FloatBall(
+                self, on_click=self._open_page_in_browser,
+                state_path=ROOT / "runtime" / "float_ball.json")
+        except Exception as exc:
+            swallow.note("app.float_ball", exc)
+
+    def _open_page_in_browser(self):
+        """把驾驶舱当前所在的页交给系统默认浏览器。
+
+        页面资源都按站点根引用，file:// 打开会 404，所以先把 docs 挂到
+        127.0.0.1 的本地端口上；取不到当前页就打总览。
+        """
+        from . import cockpit_web, local_web, swallow
+        wb = getattr(self, "_workbench", None)
+        try:
+            key = cockpit_web.current_page(wb)
+        except Exception as exc:
+            swallow.note("app.current_page", exc)
+            key = "home"
+        url = local_web.url(cockpit_web.page_rel(key), docs=ROOT / "docs")
+        if not url:
+            try:
+                self.log("浏览器打开失败：本地页面服务没起来", "warn")
+            except Exception as exc:
+                swallow.note("app.open_in_browser_log", exc)
+            return
+
+        def _go():
+            try:
+                import webbrowser
+                webbrowser.open(url)
+            except Exception as exc:
+                from . import swallow
+                swallow.note("app.open_in_browser", exc)
+
+        # 唤起浏览器要几百毫秒，放后台线程，别让小球点下去卡一下
+        threading.Thread(target=_go, name="open-in-browser", daemon=True).start()
 
     def act_workbench(self):
         """打开统一工作台：RPA 工具 / 半自动选品。"""

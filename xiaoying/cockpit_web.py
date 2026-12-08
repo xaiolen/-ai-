@@ -41,6 +41,23 @@ def _state(ui):
     return getattr(ui, "_cockpit_web_state", None)
 
 
+def page_rel(key: str) -> str:
+    """页 key → docs 下的入口文件（桌面小球拿它拼外部浏览器地址）。"""
+    return _PAGE_URL.get(str(key or "home"), _PAGE_URL["home"])
+
+
+def current_page(ui) -> str:
+    """当前停在哪一页：home / selection / products / profit。
+
+    宿主状态里 page 由 open_view / navigate_page 维护；拿不到就当工作台，
+    宁可打开总览，也不要指到一个不存在的页面。
+    """
+    st = _state(ui)
+    if not st:
+        return "home"
+    return str(st.get("page") or "home")
+
+
 def _notify(ui, text: str) -> None:
     """把引擎失败的原因写进应用日志，并在界面上挂一条非模态提示（不挡操作）。"""
     try:

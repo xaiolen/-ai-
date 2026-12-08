@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xiaoying-ai"
-version = "3.24.64"
+version = "3.24.65"
 description = "小莹智能工作台：桌面自动化 + 半自动选品"
 requires-python = ">=3.11"
 readme = "README.md"
