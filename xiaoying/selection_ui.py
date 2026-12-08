@@ -3041,8 +3041,11 @@ class Workbench(tk.Toplevel):
                 pass
             self._busy = None
 
-    def _first_build(self, platform: str = "fastmoss") -> None:
+    def _first_build(self, platform: str = "") -> None:
         """首次构建放到下一个事件循环里做：先把提示板画上屏，再开始那几秒的重活。"""
+        # 空值一律用「当前选中的数据源」：以前默认 fastmoss，会把网页上刚选的
+        # 郑和/飞瓜冲掉，于是点开始后后台跑去开 FastMoss 榜单。
+        platform = platform or getattr(self, "current_platform", "fastmoss")
         try:
             self._build_selection()
             self._selection_built = True
@@ -3059,13 +3062,14 @@ class Workbench(tk.Toplevel):
         except Exception:
             pass
 
-    def _open_workbench(self, kind: str, first_build_platform: str = "fastmoss",
+    def _open_workbench(self, kind: str, first_build_platform: str = "",
                         **_ignored) -> None:
         """工作台统一入口：只在后台把原生控件搭好当"引擎"（流水线、事件队列、结果表）。
 
         旧的深蓝原生页已整体下线，任何情况下都不上屏；网页层是唯一界面。
         ``show`` 参数保留只为兼容旧调用，传什么都不影响显示。
         """
+        first_build_platform = first_build_platform or getattr(self, "current_platform", "fastmoss")
         self._engine_only = True
         self._stop_home_flow()
         if not self._selection_built:
@@ -4782,6 +4786,20 @@ class Workbench(tk.Toplevel):
         except Exception:
             pass
 
+    def _platform_home(self) -> str:
+        """当前平台的首页地址：登录态探测与冷启动都从这里进站。"""
+        key = str(getattr(self, "current_platform", "") or "fastmoss")
+        try:
+            from .selection_pipeline import FASTMOSS_BASE, FEIGUA_BASE, ZHENGHE_BASE
+            return {
+                "fastmoss": FASTMOSS_BASE + "/zh",
+                "zhenghe": ZHENGHE_BASE + "/product/sales",
+                "feigua": FEIGUA_BASE + "/home/Product",
+            }.get(key, FASTMOSS_BASE + "/zh")
+        except Exception as e:
+            swallow.note("selection_ui:_platform_home", e)
+            return "https://www.fastmoss.com/zh"
+
     def _probe_auth(self) -> str:
         try:
             b = browser()
@@ -4801,17 +4819,27 @@ class Workbench(tk.Toplevel):
                     return "FastMoss 已登录"
                 return "FastMoss 未打开"
             text = ""
-            try:
-                text = (b.call("text", {"selector": "body", "limit": 3000},
-                               timeout=5, auto_start=False).get("text") or "")
-            except Exception:
-                pass
+            # 页面还在加载时 body 只有骨架，「注册 / 登录」常是未替换的模板占位：
+            # 这时判未登录会白走一轮 60 秒登录流程（还去点不存在的登录入口）。
+            # 先等正文出来（最多约 3.6 秒），再判。
+            for _ in range(3):
+                try:
+                    text = (b.call("text", {"selector": "body", "limit": 3000},
+                                   timeout=5, auto_start=False).get("text") or "")
+                except Exception:
+                    text = ""
+                if len(text) >= 200:
+                    break
+                time.sleep(1.2)
             if self.current_platform == "feigua":
                 if "feigua.cn" not in url:
                     return "飞瓜 未打开"
                 if "注册 / 登录" in text or "注册/登录" in text or "请先登录" in text or "开通会员" in text:
                     return "飞瓜 未登录"
                 return "飞瓜 已登录"
+            if "个人版" in text:
+                # 登录后页头一定有「个人版」，比「注册 / 登录」字样可靠
+                return "郑和 已登录" if "zhenghedata" in url else "郑和 未打开"
             if "注册 / 登录" in text or "注册/登录" in text:
                 return "郑和 未登录"
             return "郑和 已登录" if "zhenghedata" in url else "郑和 未打开"
@@ -5321,15 +5349,7 @@ class Workbench(tk.Toplevel):
         changed = getattr(self, "current_platform", "") != platform
         self.current_platform = platform
         self.meta = selection_data.PLATFORMS[platform]
-        for key, btn in self.platform_buttons.items():
-            active = key == platform
-            btn.configure(bg=C["accent2"] if active else C["panel2"],
-                          fg="#FFFFFF" if active else C["sub"],
-                          activebackground=C["accent2"] if active else "#EEF4FF")
-        self.filter_title.configure(text=f"{self.meta['name']} 筛选")
-        self.platform_hint.configure(text=self.meta.get("subtitle", ""))
         if changed:
-            # 只有真的换平台才重置筛选；从工作台返回时保留上次选择。
             self.rank_var.set(self.meta.get("rank_types", ["销量榜"])[0])
             self.period_var.set("日榜")
             self.country_var.set(self.meta.get("default_country") or self.meta["countries"][0][0])
@@ -5338,6 +5358,19 @@ class Workbench(tk.Toplevel):
             self.subsubcategory_var.set("全部")
             self.shop_type_var.set("全部")
             self.sub_rank_var.set("全部")
+        # 网页是唯一界面后，原生筛选控件（platform_buttons/filter_title/quick_box）
+        # 在网页模式下不存在。以前直接 configure 会抛 AttributeError，外层吞掉后
+        # current_platform 与 meta 脱节：网页选了郑和，后台仍去开 FastMoss。
+        if not hasattr(self, "platform_buttons") or not hasattr(self, "quick_box"):
+            self.log(f"已切换到 {self.meta['name']}（网页筛选）。")
+            return
+        for key, btn in self.platform_buttons.items():
+            active = key == platform
+            btn.configure(bg=C["accent2"] if active else C["panel2"],
+                          fg="#FFFFFF" if active else C["sub"],
+                          activebackground=C["accent2"] if active else "#EEF4FF")
+        self.filter_title.configure(text=f"{self.meta['name']} 筛选")
+        self.platform_hint.configure(text=self.meta.get("subtitle", ""))
 
         for w in self.quick_box.winfo_children():
             w.destroy()
@@ -5729,14 +5762,18 @@ class Workbench(tk.Toplevel):
                 if (r or {}).get("ok"):
                     state = self._probe_auth()
                     logged = "已登录" in state
-                # 冷启动时浏览器停在空白页/首页，「未打开 FastMoss」不等于没登录。
-                # 先把榜单站首页打开再探一次，cookie 还在就直接开跑，省掉整段登录流程。
+                # 冷启动时浏览器停在空白页/首页，「未打开某个站」不等于没登录。
+                # 先把「当前平台」的站点首页打开再探一次，cookie 还在就直接开跑；
+                # 以前这里写死 FastMoss 首页，切到郑和/飞瓜后会一直探到「未打开」→ 白等一轮登录。
                 if not logged and "未登录" not in state:
+                    home = self._platform_home()
                     try:
-                        from .selection_pipeline import FASTMOSS_BASE as _home
-                        browser().open(_home + "/zh", wait=12)
+                        t_home = time.time()
+                        browser().open(home, wait=12)
+                        app_log.info("selection.auth-home",
+                                     "%s 首页已打开（%.1fs）" % (home, time.time() - t_home))
                     except Exception as exc:
-                        app_log.warn("selection.auth-home", exc, "打开 FastMoss 首页失败")
+                        app_log.warn("selection.auth-home", exc, "打开 %s 失败" % home)
                     state = self._probe_auth()
                     logged = "已登录" in state
                 app_log.info("selection.auth", "拉起浏览器后复探：%s（%.1fs）→ %s"

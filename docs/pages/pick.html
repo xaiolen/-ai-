@@ -171,9 +171,9 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .xy-toast.error .bar{background:var(--bad)}
 @keyframes xytoast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 </style>
-<link rel="stylesheet" href="../css/app.css?v=3.24.69">
+<link rel="stylesheet" href="../css/app.css?v=3.24.70">
 <script src="../js/xy-table.js"></script>
-<script src="../js/xy-extra.js?v=3.24.69"></script>
+<script src="../js/xy-extra.js?v=3.24.70"></script>
 <link rel="stylesheet" href="../css/scroll-perf.css">
 <script src="../js/scroll-perf.js" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css"><script src="../js/perf-guard.js" defer></script>
@@ -216,7 +216,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
     <div style="display:grid;grid-template-columns:1fr 430px;gap:16px;flex:1;min-height:0">
       <div style="display:flex;flex-direction:column;gap:14px;min-height:0">
         <div class="card">
-          <div class="ch"><h2>FastMoss 筛选</h2></div>
+          <div class="ch"><h2 id="filter-title">FastMoss 筛选</h2></div>
           <div class="body" id="filters"></div>
         </div>
 
@@ -263,8 +263,15 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 </div><!-- /stage -->
 </div><!-- /viewport -->
 <script>
-/* ═════════ 数据（示例数据，接入真实数据只需替换本块） ═════════ */
+/* ═════════ 筛选数据：以宿主推来的平台元信息为准，页面自带的只当首屏占位 ═════════ */
+var PLATS = [
+  { key: 'fastmoss', name: 'FastMoss' },
+  { key: 'zhenghe', name: '郑和数据' },
+  { key: 'feigua', name: '飞瓜数据' }
+];
 var F = {
+  plat: 'fastmoss',
+  periods: [],
   list: [
     ['销量榜','新品榜','热销榜','商品搜索榜','店铺销量榜','店铺热销榜','店铺搜索榜'], ['销量榜']
   ],
@@ -281,30 +288,58 @@ function el(id){ return document.getElementById(id); }
 /* 筛选区 */
 function renderFilters(){
   var h = '';
+  var plats = PLATS.map(function(p){
+    return '<span class="chip' + (p.key === F.plat ? ' on' : '') + '" data-plat="' + p.key + '">' + p.name + '</span>';
+  }).join('');
+  h += '<div class="frow" data-k="platform"><div class="k">数据源</div><div class="chips">' + plats + '</div></div>';
   var groups = [
-    ['榜单', F.list[0], F.list[1]],
-    ['国家 / 地区', F.region[0], F.region[1]],
-    ['商品分类', F.cat[0], F.cat[1]],
-    ['店铺类型', F.shop[0], F.shop[1]]
+    ['rank', '榜单', F.list[0], F.list[1]],
+    ['country', '国家 / 地区', F.region[0], F.region[1]],
+    ['cat', '商品分类', F.cat[0], F.cat[1]],
+    ['shop', '店铺类型', F.shop[0], F.shop[1]]
   ];
   var LIMIT = 8;
   groups.forEach(function(g, gi){
-    var many = g[1].length > LIMIT && !window.__chipOpen[gi];
-    var list = many ? g[1].slice(0, LIMIT) : g[1];
+    if(!g[2].length) return;
+    var many = g[2].length > LIMIT && !window.__chipOpen[g[0]];
+    var list = many ? g[2].slice(0, LIMIT) : g[2];
     var chips = list.map(function(n){
-      return '<span class="chip' + (g[2].indexOf(n) >= 0 ? ' on' : '') + '">' + n + '</span>';
+      return '<span class="chip' + (g[3].indexOf(n) >= 0 ? ' on' : '') + '">' + n + '</span>';
     }).join('');
     if(many){
-      chips += '<span class="chip more" data-open="' + gi + '">＋ 其余 ' + (g[1].length - LIMIT) + ' 项</span>';
-    } else if(g[1].length > LIMIT){
-      chips += '<span class="chip more" data-open="' + gi + '">收起</span>';
+      chips += '<span class="chip more" data-open="' + g[0] + '">＋ 其余 ' + (g[2].length - LIMIT) + ' 项</span>';
+    } else if(g[2].length > LIMIT){
+      chips += '<span class="chip more" data-open="' + g[0] + '">收起</span>';
     }
-    h += '<div class="frow"><div class="k">' + g[0] + '</div><div class="chips">' + chips + '</div></div>';
+    h += '<div class="frow" data-k="' + g[0] + '"><div class="k">' + g[1] + '</div><div class="chips">' + chips + '</div></div>';
   });
-  h += '<div class="frow"><div class="k">采集方式</div><div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">'
+  if(F.periods && F.periods.length){
+    var per = F.periods.map(function(n, i){
+      return '<span class="chip' + (i === 0 ? ' on' : '') + '">' + n + '</span>';
+    }).join('');
+    h += '<div class="frow" data-k="period"><div class="k">榜单周期</div><div class="chips">' + per + '</div></div>';
+  }
+  h += '<div class="frow" data-k="mode"><div class="k">采集方式</div><div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">'
     + '<span class="chip on">以图搜款</span><span class="chk"><i></i>同时采集投资分析</span></div></div>';
   el('filters').innerHTML = h;
 }
+
+/* 平台元信息：切数据源后由宿主推来，榜单/国家/类目/店铺类型全换成该平台的一套 */
+window.__xyMeta = function(m){
+  if(!m || !m.key) return;
+  F.plat = m.key;
+  F.periods = m.periods || [];
+  F.list = [m.ranks || [], (m.ranks || []).slice(0, 1)];
+  F.region = [m.countries || [], (m.countries || []).slice(0, 1)];
+  F.cat = [m.categories || [], ['全部']];
+  F.shop = [m.shops || [], (m.shops || []).slice(0, 1)];
+  window.__chipOpen = {};
+  var t = document.getElementById('filter-title');
+  if(t) t.textContent = (m.name || '') + ' 筛选';
+  var hint = document.getElementById('filter-hint');
+  if(hint) hint.textContent = m.subtitle || '';
+  renderFilters();
+};
 function els(id){ return document.getElementById(id); }
 window.__chipOpen = {};
 /* 筛选区点击：一次绑定，展开/收起或单选都不重复挂监听 */
@@ -319,6 +354,17 @@ window.__chipOpen = {};
       return;
     }
     var c = e.target.closest('.chip'); if(!c) return;
+    /* 数据源：换平台要整体换筛选体系，不能只在本地改个高亮 */
+    var plat = c.getAttribute('data-plat');
+    if(plat){
+      if(plat === F.plat) return;
+      if(window.__xyPost) window.__xyPost('act:pick_platform:' + JSON.stringify({ platform: plat }));
+      F.plat = plat;
+      window.__chipOpen = {};
+      renderFilters();
+      window.__xyToast && window.__xyToast('已切到' + ((PLATS.filter(function(p){return p.key===plat;})[0]||{}).name || plat), 'info');
+      return;
+    }
     var wrap = c.parentNode, on = c.classList.contains('on');
     if(!on) wrap.querySelectorAll('.chip.on').forEach(function(x){ x.classList.remove('on'); });
     c.classList.toggle('on', !on);
@@ -497,12 +543,14 @@ window.__xyToast = function(msg, kind){
 /* 动作按钮委托：data-act → postMessage('act:<name>')；带 data-i 时随行索引传 payload；
    开始选品时把网页上选中的筛选条件一起送过去，参数口径与老页面一致 */
 function pickFilters(){
-  var keys = ['rank', 'country', 'cat', 'shop'];
-  var out = {};
-  document.querySelectorAll('#filters .frow').forEach(function(r, i){
-    var k = keys[i]; if(!k) return;
+  var out = { platform: F.plat || 'fastmoss' };
+  document.querySelectorAll('#filters .frow').forEach(function(r){
+    var k = r.getAttribute('data-k');
+    if(!k || k === 'platform' || k === 'mode') return;
     var on = r.querySelector('.chip.on');
-    if(on) out[k] = on.textContent.trim();
+    if(!on) return;
+    if(k === 'period') out.period = on.textContent.trim();
+    else out[k] = on.textContent.trim();
   });
   /* 运行控制：名次区间 / 按页跑，原生那边用同一套变量，改了就立刻生效 */
   var pm = document.getElementById('run-page-mode');
@@ -686,7 +734,8 @@ window.__xyLog = function(text, level){
     RUN.fail++;
     var of = document.getElementById('ov-fail'); if(of) of.textContent = RUN.fail;
     var s = String(text);
-    if(/登录|login|未登录/.test(s)) setBanner('warn', 'FastMoss 登录已失效，采集会被跳转到登录页', s);
+    var pname = (PLATS.filter(function(p){ return p.key === F.plat; })[0] || {}).name || 'FastMoss';
+    if(/登录|login|未登录/.test(s)) setBanner('warn', pname + ' 登录已失效，采集会被跳转到登录页', s);
     else if(/网络|超时|timeout|连接|502|503|504/.test(s)) setBanner('err', '网络没接通：这一条会跳过，下一轮自动重试', s);
     else if(/额度|quota|limit/.test(s)) setBanner('warn', '接口额度用尽，已改走网页采集', s);
     else setBanner('err', '这条采集中断了，日志里有同一行可以对照', s);
@@ -841,5 +890,5 @@ renderFilters(); renderTables(); renderLogs();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.69" defer></script>
+<script src="../js/xy-keys.js?v=3.24.70" defer></script>
 </body></html>

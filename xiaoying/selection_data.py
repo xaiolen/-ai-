@@ -680,6 +680,130 @@ def _apply_feigua(d: Dict[str, Any], lines_all: List[str], full: str,
     return title, category
 
 
+_CURRENCY_SIGNS = [("Rp", "IDR"), ("₫", "VND"), ("฿", "THB"),
+                   ("RM", "MYR"), ("$", "USD"), ("€", "EUR"), ("£", "GBP")]
+
+
+def _zh_currency(text: str) -> str:
+    for sign, code in _CURRENCY_SIGNS:
+        if sign in str(text or ""):
+            return code
+    return ""
+
+
+def _zh_share(lines_all: List[str], label: str, lo: int, hi: int) -> float:
+    """带货方式/销售渠道表：标签行下面紧跟「占比、销量」，取百分数。"""
+    for i in range(max(lo, 0), min(hi, len(lines_all))):
+        if lines_all[i].strip() != label:
+            continue
+        for j in range(i + 1, min(i + 4, hi)):
+            if "%" in lines_all[j]:
+                return pct(lines_all[j])
+    return 0.0
+
+
+def _apply_zhenghe(d: Dict[str, Any], lines_all: List[str], full: str,
+                   title: str, category: str, price: str, currency: str) -> tuple:
+    """郑和版式：字段名与 FastMoss 完全不同，且表头/正文是「标签:值」混排。
+
+    只在 zhenghe 分支调用；取不到的一律留空，绝不拿别的字段顶替。
+    """
+    # 类目：「商品类目:美妆个护 - 化妆品 - 假睫毛与胶水」
+    for line in lines_all:
+        if line.startswith("商品类目"):
+            rest = line[len("商品类目"):].lstrip("：: ")
+            if rest:
+                category = rest.strip()
+                break
+
+    # 售价：标签行下面那行才是价格（再下一行是划线原价）
+    for i, line in enumerate(lines_all):
+        if line.rstrip("：:") == "售价":
+            for j in range(i + 1, min(i + 3, len(lines_all))):
+                v = lines_all[j]
+                if _zh_currency(v) and _RE_DIGIT.search(v):
+                    price, currency = v, _zh_currency(v)
+                    break
+            break
+
+    for line in lines_all:
+        # 佣金:6%
+        if line.startswith("佣金"):
+            rest = line[len("佣金"):].lstrip("：: ")
+            if rest:
+                d["commission"] = rest
+        # 库存: 1018678 SKU
+        elif line.startswith("库存"):
+            rest = re.sub(r"SKU.*$", "", line[len("库存"):].lstrip("：: "), flags=re.I).strip()
+            if rest:
+                d["stock"] = rest
+        # 评价数量:8.31万
+        elif line.startswith("评价数量"):
+            rest = line[len("评价数量"):].lstrip("：: ")
+            if rest:
+                d["reviews"] = rest
+        # 预估上架时间: 2026-08-24 12:35:08
+        elif line.startswith("预估上架时间"):
+            rest = line[len("预估上架时间"):].lstrip("：: ")
+            if rest[:4].isdigit():
+                d["launch"] = rest[:10]
+
+    # 商品评分：页面是「4.7 / 5.0」，通用逻辑会抓成店铺分 5.0
+    for line in lines_all:
+        m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*/\s*5(?:\.0)?", line.strip())
+        if m:
+            d["rating"] = m.group(1)
+            break
+
+    # 店铺：紧挨在「店铺类型: 本土店」上面那行
+    for i, line in enumerate(lines_all):
+        if not line.startswith("店铺类型"):
+            continue
+        for j in range(i - 1, max(i - 4, -1), -1):
+            v = lines_all[j].strip()
+            if v and not re.fullmatch(r"[0-9.,]+", v) and "评分" not in v and "/" not in v:
+                d["shop"] = v
+                break
+        break
+
+    def _pair(label: str) -> tuple:
+        """「关联达人 / 2,413/6,119」→ (新增, 总量)。"""
+        for i, line in enumerate(lines_all):
+            if line.strip() != label:
+                continue
+            for j in range(i + 1, min(i + 3, len(lines_all))):
+                v = lines_all[j].strip()
+                if "/" in v:
+                    a, b = v.split("/", 1)
+                    return _num_or_blank(a), _num_or_blank(b)
+        return None, None
+
+    _, total_creators = _pair("关联达人")
+    if total_creators:
+        d["creators"] = total_creators
+    _, total_videos = _pair("关联视频")
+    if total_videos:
+        d["videos"] = total_videos
+
+    # 成交占比：从「带货方式」表头起，到页面底部 Agent 卡片前；
+    # 不能用「销售分析」定位，那个词在顶部 tab 里先出现，圈出的区间是空的。
+    try:
+        ana = lines_all.index("带货方式")
+    except ValueError:
+        ana = -1
+    if ana >= 0:
+        end = len(lines_all)
+        for k in ("郑和Agent", "商品评论"):
+            if k in lines_all[ana:]:
+                end = min(end, lines_all.index(k, ana))
+        d["video"] = _zh_share(lines_all, "视频", ana, end)
+        d["live"] = _zh_share(lines_all, "直播", ana, end)
+        d["share_shop"] = _zh_share(lines_all, "自营账号", ana, end)
+        d["share_creator"] = _zh_share(lines_all, "带货达人", ana, end)
+        d["share_card"] = _zh_share(lines_all, "商品卡", ana, end)
+    return title, category, price, currency
+
+
 def _parse_shares(lines_all: List[str]) -> Dict[str, float]:
     """成交渠道占比 / 成交占比 / 成交投放占比 三块，各在自己的区块里找。
 
@@ -741,7 +865,16 @@ def _share_trusted(shares: Dict[str, float]) -> bool:
 
 
 def _split_price(price: str) -> tuple:
-    """「RM 12.90 - 18.50」拆成上下限；只有一个数时上下限相同。"""
+    """「RM 12.90 - 18.50」拆成上下限；只有一个数时上下限相同。
+
+    带「万/亿」的（郑和：Rp1.29万-Rp2.70万）先按区间切开再按单位换算，
+    否则会读成 1.29/2.70。
+    """
+    raw = str(price or "")
+    if re.search(r"[万亿千]", raw):
+        vals = [v for v in (_num_or_blank(p) for p in re.split(r"\s*[-~至]\s*", raw)) if v]
+        if vals:
+            return float(min(vals)), float(max(vals))
     prices = re.findall(r"[0-9]+(?:\.[0-9]+)?", price)
     price_min = float(prices[0]) if prices else 0.0
     price_max = float(prices[1]) if len(prices) > 1 else price_min
@@ -778,7 +911,17 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
     d["shop"] = _parse_shop(lines_all)
     category = _parse_category(lines_all)
     title, category = _apply_feigua(d, lines_all, full, platform, title, category)
+    if platform == "zhenghe":
+        title, category, price, currency = _apply_zhenghe(
+            d, lines_all, full, title, category, price, currency)
     shares = _parse_shares(lines_all)
+    if platform == "zhenghe":
+        # 郑和的占比在「销售分析」块里，键名与通用块不同，单独回填
+        for key, src in (("video", "video"), ("live", "live"),
+                         ("card", "share_card"), ("shop", "share_shop"),
+                         ("creator", "share_creator")):
+            if d.get(src):
+                shares[key] = float(d[src])
     trusted = _share_trusted(shares)
     if not trusted:
         shares = {k: 0.0 for k in shares}
@@ -841,6 +984,11 @@ def parse_detail_text(text: str, platform: str = "fastmoss", title: str = "",
 
 
 def _product_id(url: str, text: str) -> str:
+    # 郑和这类 SPA 详情页是 /product/search/detail?id=1750...，id 在查询串里，
+    # 按路径抓会把 "search" 当成商品ID（同一榜单 20 条全会撞成一个 key）。
+    m = re.search(r"[?&]id=([0-9A-Za-z_-]{6,})", str(url or ""))
+    if m:
+        return m.group(1)
     m = _RE_URL_ID.search(url)
     if m:
         return m.group(1)
@@ -1023,6 +1171,10 @@ def normalize_row(raw: Dict[str, Any], platform: str = "fastmoss") -> Dict[str, 
     return out
 
 
+_PRICE_CEILING = {"IDR": 5e7, "VND": 1e7, "THB": 2e5, "PHP": 5e5,
+                  "MYR": 2e4, "SGD": 5e3, "USD": 1e4, "CNY": 1e5}
+
+
 def validate_row(row: Dict[str, Any]) -> Dict[str, Any]:
     """字段级 sanity check：明显不可能的数字不采信，保留空值并写明原因。"""
     warnings: List[str] = []
@@ -1048,8 +1200,10 @@ def validate_row(row: Dict[str, Any]) -> Dict[str, Any]:
     if lo and hi and lo > hi:
         warnings.append(f"价格区间反向（{lo:g} > {hi:g}），价格不采信")
         row["售价下限"] = row["售价上限"] = ""
-    # 极端价格 sanity：负价或高得离谱（>10000 本币）多半是把邮编/编号/库存号当价格，不采信。
-    if (lo and (lo < 0 or lo > 10000)) or (hi and (hi < 0 or hi > 10000)):
+    # 极端价格 sanity：负价或高得离谱多半是把邮编/编号/库存号当价格，不采信。
+    # 上限必须按币种给：印尼盾 Rp1.29万 是 12900，用固定 10000 会把正常售价全清掉。
+    ceiling = _PRICE_CEILING.get(str(row.get("币种") or "").upper(), 10000)
+    if (lo and (lo < 0 or lo > ceiling)) or (hi and (hi < 0 or hi > ceiling)):
         warnings.append(f"价格数值异常（{lo:g}~{hi:g}），疑似抓错，价格不采信")
         row["售价下限"] = row["售价上限"] = ""
     if not row.get("标题"):

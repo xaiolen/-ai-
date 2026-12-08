@@ -198,6 +198,100 @@ def _pick_row(r: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _platform_meta(ui: Any) -> Dict[str, Any]:
+    """当前平台的筛选项集合：网页的「数据源」切换后靠它重建榜单/国家/类目。"""
+    from . import selection_data
+
+    key = str(getattr(ui, "current_platform", "") or "fastmoss")
+    meta = selection_data.PLATFORMS.get(key) or selection_data.PLATFORMS["fastmoss"]
+    countries = [(c[0] if isinstance(c, (tuple, list)) else str(c)) for c in meta.get("countries") or []]
+    return {
+        "key": meta.get("key") or key,
+        "name": meta.get("name") or key,
+        "title": meta.get("title") or "",
+        "subtitle": meta.get("subtitle") or "",
+        "ranks": list(meta.get("rank_types") or []),
+        "periods": list(meta.get("rank_periods") or []),
+        "countries": countries,
+        "categories": list(meta.get("categories") or []),
+        "shops": list(meta.get("shop_types") or []),
+        "has_api": bool(meta.get("has_api")),
+    }
+
+
+def _push_meta(ui: Any) -> None:
+    host = _host(ui)
+    if host is None:
+        return
+    try:
+        host.js("window.xyPageCall&&window.xyPageCall('__xyMeta',%s)"
+                % json.dumps([_platform_meta(ui)], ensure_ascii=False))
+    except Exception as exc:
+        app_log.error("web-meta", exc)
+
+
+def _set_platform(ui: Any, key: str) -> bool:
+    """切换数据源：优先走原生 _switch_platform（会重置筛选、刷新提示），
+    网页模式下原生控件可能已被裁掉，失败就手动落 current_platform 与筛选变量。"""
+    from . import selection_data
+
+    key = str(key or "").strip()
+    if key not in selection_data.PLATFORMS:
+        return False
+    if str(getattr(ui, "current_platform", "")) == key:
+        return True
+    try:
+        ui._switch_platform(key)
+        return True
+    except Exception as exc:
+        app_log.warn("web-platform", exc, key)
+    meta = selection_data.PLATFORMS[key]
+    ui.current_platform = key
+    ui.meta = meta
+    pairs = (("rank_var", (meta.get("rank_types") or ["销量榜"])[0]),
+             ("period_var", (meta.get("rank_periods") or ["日榜"])[0]),
+             ("country_var", meta.get("default_country") or (meta.get("countries") or [("", "")])[0][0]),
+             ("category_var", meta.get("default_category") or "全部"),
+             ("subcategory_var", "全部"), ("subsubcategory_var", "全部"),
+             ("shop_type_var", "全部"), ("sub_rank_var", "全部"))
+    for attr, val in pairs:
+        var = getattr(ui, attr, None)
+        try:
+            if var is not None:
+                var.set(str(val))
+        except Exception as e:
+            swallow.note("web_actions:_set_platform", e)
+    return True
+
+
+def _load_library(ui: Any) -> Dict[str, Dict[str, Any]]:
+    """商品库页的内存缓存。
+
+    原生商品库表已下线后，没人再往 ``_products_rows`` 里填东西，网页商品库
+    于是一直是「库里还是空的」——哪怕库里已经有几十条。这里直接从库里读全平台，
+    按 product_key 建索引，口径与原生表格一致（主图、AI 分、平台名都取真实字段）。
+    """
+    from . import selection_data, selection_store
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for plat in selection_data.PLATFORMS:
+        try:
+            items = selection_store.latest_rows(plat, limit=0) or []
+        except Exception as exc:
+            app_log.warn("web-library", exc, plat)
+            continue
+        for item in items:
+            row = dict(item)
+            row["_platform_key"] = plat
+            key = str(row.get("_key") or "") or "%s|%s" % (plat, row.get("标题") or "")
+            out[key] = row
+    try:
+        ui._products_rows = out
+    except Exception as exc:
+        swallow.note("web_actions:_load_library", exc)
+    return out
+
+
 def hydrate(ui: Any, key: str) -> None:
     """导航到三页后，把内存里的真实行 / 主图回灌到对应静态稿。
 
@@ -219,12 +313,16 @@ def hydrate(ui: Any, key: str) -> None:
 
     try:
         if key == "products":
-            rows = [_lib_row(r) for r in
-                    getattr(ui, "_products_rows", {}).values()]
+            cache = getattr(ui, "_products_rows", None) or {}
+            if not cache:
+                cache = _load_library(ui)
+            rows = [_lib_row(r) for r in cache.values()]
             if not rows:
                 return
             host.js_when_ready(_body("__hydrateLib", rows))
         elif key == "selection":
+            # 进页先给一次平台元信息：数据源选择框的榜单/国家/类目要靠它建
+            _push_meta(ui)
             rows = [_pick_row(r) for r in (getattr(ui, "rows", None) or [])]
             if not rows:
                 return
@@ -336,6 +434,11 @@ def _forward(ui: Any, ev: Dict[str, Any]) -> None:
 
 def _apply_filters(ui: Any, payload: Dict[str, Any]) -> None:
     """把网页上选中的榜单/站点/类目/店铺类型写进原生变量，参数口径与老页一致。"""
+    # 先切数据源：切完原生会把榜单/国家/类目重置成该平台的默认值，
+    # 所以平台的切换必须排在下面赋值之前，否则会被旧平台的选项覆盖。
+    plat = str(payload.get("platform") or "").strip()
+    if plat and _set_platform(ui, plat):
+        _push_meta(ui)
     pairs = (("rank", "rank_var"), ("country", "country_var"),
              ("cat", "category_var"), ("shop", "shop_type_var"))
     for key, attr in pairs:
@@ -347,6 +450,14 @@ def _apply_filters(ui: Any, payload: Dict[str, Any]) -> None:
             var.set(val)
         except Exception as e:
             swallow.note("web_actions:_apply_filters:324", e)
+    # 榜单周期（郑和/飞瓜有日/周/月榜，FastMoss 没有这一层）
+    period = str(payload.get("period") or "").strip()
+    pvar = getattr(ui, "period_var", None)
+    if period and pvar is not None:
+        try:
+            pvar.set(period)
+        except Exception as e:
+            swallow.note("web_actions:_apply_filters:period", e)
     # 名次区间 / 按页跑：网页填的数以前没人读，改了等于没改，这里补上口径。
     nums = (("start_rank", "start_var", 1, 500), ("end_rank", "end_var", 1, 500),
             ("start_page", "page_start_var", 1, 50), ("end_page", "page_end_var", 1, 50))
@@ -374,6 +485,17 @@ def _apply_filters(ui: Any, payload: Dict[str, Any]) -> None:
                 pv.set(want)
         except Exception as e:
             swallow.note("web_actions:_apply_filters:page_mode", e)
+
+
+def _pick_platform(ui: Any, payload: Dict[str, Any]) -> None:
+    """切换数据源（FastMoss / 郑和 / 飞瓜）：只切筛选体系，不启动采集。"""
+    key = str(payload.get("platform") or payload.get("key") or "").strip()
+    if not key:
+        return
+    if not _set_platform(ui, key):
+        toast(ui, f"没有这个数据源：{key}", "warn")
+        return
+    _push_meta(ui)
 
 
 def _pick_start(ui: Any, payload: Dict[str, Any]) -> None:
@@ -551,6 +673,7 @@ def _img_search_latest(ui: Any, payload: Dict[str, Any]) -> None:
 _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     # 选品
     "pick_start": lambda ui, p: _pick_start(ui, p),
+    "pick_platform": lambda ui, p: _pick_platform(ui, p),
     "pick_resume": lambda ui, p: _pick_resume(ui),
     "pick_history": lambda ui, p: _pick_history(ui),
     "pick_pause": lambda ui, p: _pick_pause(ui),

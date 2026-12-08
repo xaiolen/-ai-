@@ -341,9 +341,16 @@ _JS_PREFLIGHT = r"""
 (() => {
  const ready=document.readyState;
  const body=(document.body&&document.body.innerText)||'';
- const table=document.querySelector('table');
- const heads=table?[...table.querySelectorAll('thead th')].map(e=>(e.innerText||'').trim().replace(/[\s\u00a0]+/g,' ')).filter(Boolean):[];
- const rows=table?[...table.querySelectorAll('tbody tr')].filter(tr=>tr.querySelector('td')).length:0;
+ // 有的站（如郑和 AntD 冻结表头）表头与表体分属两张 table，第一张还可能是个空壳，
+ // 所以按「谁有 thead th」来选表头，行数按全页数据行统计。
+ const tables=[...document.querySelectorAll('table')];
+ let heads=[];
+ for(const t of tables){
+   const hs=[...t.querySelectorAll('thead th')].map(e=>(e.innerText||'').trim().replace(/[\s\u00a0]+/g,' ')).filter(Boolean);
+   if(hs.length){heads=hs;break;}
+ }
+ const rows=[...document.querySelectorAll('tbody tr')]
+   .filter(tr=>tr.querySelector('td')&&!(tr.className||'').includes('measure-row')).length;
  const blockKeys=['暂无数据','暂无相关','No data','没有找到','加载失败','滑块','登录后查看','请先登录'];
  const blocked=blockKeys.filter(k=>body.includes(k));
  return {ok:true, ready, textLen:body.length, heads, rowCount:rows, blocked, head:body.slice(0,300)};
@@ -553,6 +560,17 @@ _JS_IMAGE = r"""
  const prefer=imgs.filter(x=>/tt_product|500fd|fastmoss|product/i.test(x.src)).sort((a,b)=>b.area-a.area);
  const any=imgs.sort((a,b)=>b.area-a.area);
  return (prefer[0]||any[0]||{}).src || '';
+})()
+"""
+
+_JS_ROW_KEYS_ZHENGHE = r"""
+(() => {
+ // 郑和列表每行的商品ID就在 tr[data-row-key]（形如 "1738227849494693751undefined"），
+ // 直接从 DOM 取比点标题开新标签稳：新标签在 WebView2 里读不到正文。
+ const rows=[...document.querySelectorAll('tr[data-row-key]')]
+   .filter(tr=>tr.querySelector('span.link'));
+ const keys=rows.map(tr=>String(tr.getAttribute('data-row-key')||''));
+ return {ok:keys.length>0, keys};
 })()
 """
 
@@ -1497,6 +1515,15 @@ class SelectionPipeline:
         st = b.open(url, wait=self.detail_wait)
         win = (st or {}).get("window") or {}
         if not (st or {}).get("ok"):
+            # 郑和是 SPA：首开常超过一次等待（返回 ok=false + 错误「页面加载超时」，
+            # 但地址已经跳过去了）。这种情况再给一次机会，不能一次超时判死整轮。
+            win0 = ((st or {}).get("state") or {}).get("window") or {}
+            landed = str(win0.get("url") or "").startswith(url.split("?")[0])
+            if landed:
+                self.log("榜单页首次加载超时，但地址已到位，再等一轮。", "warn")
+                st = b.open(url, wait=self.detail_wait)
+                win = (st or {}).get("window") or {}
+        if not (st or {}).get("ok"):
             raise RuntimeError("内置浏览器打不开榜单页")
         try:
             wait_text = "商品类目" if self.platform == "zhenghe" else "商品分类"
@@ -1522,6 +1549,14 @@ class SelectionPipeline:
         self._apply_page_filters()
         time.sleep(1.5)
         first = self._read_table()
+        # 郑和切周期/切榜后首屏常只渲染 10 行，剩下 10 行稍后才补上；
+        # 按 10 行算 page_size 会让「第 N 名」换算出的页码整体错位。
+        if (self.platform == "zhenghe" and first.get("rows")
+                and len(first["rows"]) < 20):
+            time.sleep(1.3)
+            again = self._read_table()
+            if len(again.get("rows") or []) > len(first["rows"]):
+                first = again
         if not first.get("rows"):
             diag = self._diagnose_empty(first.get("heads") or [])
             hint = diag.get("suggestion") or ""
@@ -1659,6 +1694,10 @@ class SelectionPipeline:
             text = (browser().text(limit=4000).get("text") or "")
         except Exception as e:
             swallow.note("_zhenghe_needs_login:1254", e)
+            return False
+        # 「个人版」只有在登录后才出现；有这个就不要因为页头残留的「注册 / 登录」
+        # 字样把整轮降级成只采榜单行（详情/主图全丢）。
+        if "个人版" in text:
             return False
         return "注册 / 登录" in text or "注册/登录" in text
 
@@ -2191,6 +2230,10 @@ class SelectionPipeline:
             if not self.detail_warned and not self.list_only:
                 detail = self._zhenghe_detail(idx, rank, fallback.get("标题") or "")
             if detail is None:
+                # 详情没拿到也别丢链接：用行上的商品ID补出来，商品库还能点开复核
+                pid_fb = str(fallback.get("商品ID") or getattr(self, "_zh_last_pid", "") or "")
+                if pid_fb and not fallback.get("商品链接"):
+                    fallback["商品链接"] = "%s/product/search/detail?id=%s" % (ZHENGHE_BASE, pid_fb)
                 if not self.detail_warned:
                     self.log("郑和详情页打不开（多半是未登录）。后续名次只保留榜单行数据。", "warn")
                     self.detail_warned = True
@@ -2367,6 +2410,91 @@ class SelectionPipeline:
                 swallow.note("_feigua_detail:1857", e)
 
     def _zhenghe_detail(self, idx: int, rank: int, title: str) -> Optional[Dict[str, Any]]:
+        """郑和详情：先拿行上的商品ID直开详情页，拿不到再退回点标题。
+
+        点标题会开新标签，WebView2 里新标签的正文读不到（text 返回空），
+        所以主路径改成「读 data-row-key → 同标签打开 /product/search/detail?id=xxx」。
+        """
+        b = browser()
+        pid = ""
+        keys: List[str] = []
+        # 榜单刚刷新/刚翻页时行还没铺满，keys 会短于 idx：
+        # 以前这时回退到「点标题」，点在错误的 link 上会把第 1 名的详情写进第 3 名。
+        for _ in range(5):
+            res = _result(b.eval(_JS_ROW_KEYS_ZHENGHE)) or {}
+            keys = (res.get("keys") if isinstance(res, dict) else None) or []
+            if len(keys) > idx:
+                break
+            _settle(b, 0.8)
+        if 0 <= idx < len(keys):
+            m = re.match(r"([0-9]{6,})", str(keys[idx]))
+            pid = m.group(1) if m else ""
+        if not pid:
+            return self._zhenghe_detail_click(idx, rank, title)
+
+        list_url = ""
+        try:
+            list_url = str((b.state().get("window") or {}).get("url") or "")
+        except Exception as e:
+            swallow.note("_zhenghe_detail:list-url", e)
+        detail_url = "%s/product/search/detail?id=%s" % (ZHENGHE_BASE, pid)
+        # 详情失败时调用方用它把详情链接补进榜单行，商品库仍可点开复核
+        self._zh_last_pid = pid
+        row: Optional[Dict[str, Any]] = None
+        try:
+            for attempt in range(2):
+                try:
+                    st = b.open(detail_url, wait=self.detail_wait)
+                    if not (st or {}).get("ok"):
+                        _settle(b, 2.2)
+                    text = b.text(limit=18000).get("text") or ""
+                    if len(text) >= 400 and "商品类目" in text:
+                        img = _result(b.eval(_JS_IMAGE)) or ""
+                        row = parse_detail_text(text, "zhenghe", title=title, url=detail_url,
+                                                rank=rank, rank_type=self.rank_type,
+                                                country=self.country)
+                        row["商品ID"] = pid
+                        row["__detail_text"] = text
+                        # 标题兜底校验：详情页标题和榜单行对不上，说明开错了商品，
+                        # 宁可当这行失败，也不把别人的数据写进来。
+                        if title and row.get("标题"):
+                            a = re.sub(r"\s+", "", str(title))[:10].lower()
+                            bb = re.sub(r"\s+", "", str(row["标题"]))[:10].lower()
+                            if a and bb and a not in bb and bb not in a:
+                                self.log(f"第 {rank} 名详情标题与榜单行不一致，按失败处理（防止错位写库）。", "warn")
+                                row = None
+                                break
+                        if img:
+                            row["主图"] = self._download_image(rank, pid, img) or img
+                        break
+                    # 详情没渲染出来（慢/网关抖动）：再来一次，第二次仍空才放弃
+                    self.log(f"第 {rank} 名详情页未渲染，重试一次。", "warn")
+                    time.sleep(1.2)
+                except Exception as e:
+                    swallow.note("_zhenghe_detail:open", e)
+                    time.sleep(1.0)
+            return row
+        finally:
+            # 回榜单：详情是直接 open 的，必须自己走回来，否则下一名会点空
+            if list_url:
+                try:
+                    b.open(list_url, wait=self.detail_wait)
+                    b.wait_for(selector="tbody tr", timeout=8)
+                    # 回来时列表还在铺行，只等到 1 行就开始下一名会拿到错位的行
+                    for _ in range(8):
+                        n = _result(b.eval(
+                            "(() => document.querySelectorAll('tr[data-row-key]').length)()")) or 0
+                        try:
+                            n = int(n)
+                        except (TypeError, ValueError):
+                            n = 0
+                        if n >= 5:
+                            break
+                        _settle(b, 0.6)
+                except Exception as e:
+                    swallow.note("_zhenghe_detail:back", e)
+
+    def _zhenghe_detail_click(self, idx: int, rank: int, title: str) -> Optional[Dict[str, Any]]:
         b = browser()
         before = b.state()
         before_url = (before.get("window") or {}).get("url") or ""
