@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232fe6d4'/%3E%3Ctext x='16' y='23' font-size='17' text-anchor='middle' fill='%2304211f' font-family='sans-serif' font-weight='700'%3E%E8%90%A4%3C/text%3E%3C/svg%3E">
 <title>小莹 · 商品库</title>
 <style>
 :root{
@@ -171,7 +172,7 @@ td.t{max-width:280px;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .lib-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:96px 24px;text-align:center}
 .lib-empty svg{opacity:.9;margin-bottom:2px}
 .lib-empty-t{font-size:15px;color:var(--ink,#f5f5f7);font-weight:600;letter-spacing:.2px}
-.lib-empty-s{font-size:12.5px;color:var(--ink3,#86868b);line-height:1.7;max-width:420px}
+.lib-empty-s{font-size:12.5px;color:var(--ink3,#86868b);line-height:1.7;max-width:420px;white-space:normal;overflow-wrap:anywhere}
 .lib-empty-a{display:flex;gap:10px;margin-top:8px}
 </style>
 <link rel="stylesheet" href="../css/dash.css">
@@ -429,7 +430,7 @@ renderTables();
 setPage(INIT_PAGE);
 </script>
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.55" defer></script>
+<script src="../js/xy-keys.js?v=3.24.56" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){

@@ -106,6 +106,15 @@ PENDING_UPLOADS = []   # 待 FileChooserOpened 注入的本地文件路径
 DOWNLOAD_LOG = []      # 最近下载记录：{path, url, name, time}
 
 
+def _ver_query() -> str:
+    """页面版本号由宿主拼进查询串：页面不写死版本，升级后不会再残留旧号。"""
+    try:
+        from xiaoying import __version__ as ver
+    except Exception:
+        return ""
+    return f"?v={ver}" if ver else ""
+
+
 def _layout_tabs(*_args):
     """把“+”放在最后一个标签的右边，而不是永远贴在窗口最右侧。"""
     global TAB_STRIP, TAB_PLUS, TABFLOW
@@ -2897,8 +2906,8 @@ def main():
     Path(args.storage).mkdir(parents=True, exist_ok=True)
     port = _start_http()
     STATE["http_port"] = port
-    HOME_URL = f"http://127.0.0.1:{port}/browser_home.html"
-    PANEL_URL = f"http://127.0.0.1:{port}/fastmoss_api_panel.html"
+    HOME_URL = f"http://127.0.0.1:{port}/browser_home.html{_ver_query()}"
+    PANEL_URL = f"http://127.0.0.1:{port}/fastmoss_api_panel.html{_ver_query()}"
     start_url = _normalize_url(args.url)
 
     for p in (CMD_PATH, RESP_PATH):
