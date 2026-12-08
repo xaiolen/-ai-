@@ -727,8 +727,10 @@ function ec(id){
   return CHARTS[id];
 }
 function reg(id, fn){ BUILDERS.push({id:id, fn:fn}); }
+var _buildGen = 0;
 function buildAll(){
   var p = P(), d = D(p);
+  var list = [];
   BUILDERS.forEach(function(b){
     var el = document.getElementById(b.id);
     if(!el) return;
@@ -736,9 +738,30 @@ function buildAll(){
     // 切回该页时 setPage 的 60ms 延迟构建会按需补上。
     var sec = el.closest ? el.closest('.page') : null;
     if(sec && !sec.classList.contains('on')) return;
-    var c = ec(b.id); if(c) c.setOption(b.fn(p,d), true);
+    list.push(b);
   });
+  // 分批渲染：一帧最多建 2 张图。17 张表同帧布局会在首屏留下 130ms 长任务（掉到 58 帧的根因），
+  // 拆开后每帧只做一两张，视觉上仍是依次浮现，主线程不再卡顿。
+  var gen = ++_buildGen, i = 0;
+  (function step(){
+    if(gen !== _buildGen) return;          // 期间又切页：放弃旧批次，避免重复渲染
+    var n = 0;
+    while(i < list.length && n < 2){
+      var b = list[i++]; n++;
+      var c = ec(b.id);
+      if(c){
+        var opt = b.fn(p, d);
+        // 首屏十几张图同时跑 1 秒入场动画，会把主线程占满、一进页面就滚必然掉帧；
+        // 首次构建直接出图（卡片本身仍有依次浮现的入场），之后的数据刷新照旧带过渡动画。
+        if(_firstBuild && opt) opt.animation = false;
+        c.setOption(opt, true);
+      }
+    }
+    if(i < list.length) requestAnimationFrame(step);
+    else _firstBuild = false;
+  })();
 }
+var _firstBuild = true;
 
 /* ── KPI 迷你趋势 ── */
 var SPARK_KEYS = ['gmv','orders','expo','units','cvr','aov'];
@@ -1816,7 +1839,7 @@ var __live = false;
 </script>
 
 <script src="../js/apple-motion.js" defer></script>
-<script src="../js/xy-keys.js?v=3.24.56" defer></script>
+<script src="../js/xy-keys.js?v=3.24.57" defer></script>
 </body>
 </html>
 

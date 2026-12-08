@@ -53,7 +53,7 @@
   /* 一层极细噪点，玻璃后面不该是纯净色块 */
   .bg-photo::after{
     content:"";position:absolute;inset:0;opacity:.16;
-    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/><feColorMatrix type='saturate' values='0'/></filter><rect width='140' height='140' filter='url(%23n)' opacity='0.5'/></svg>");
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='1'/><feColorMatrix type='saturate' values='0'/></filter><rect width='140' height='140' filter='url(%23n)' opacity='0.5'/></svg>");
     mix-blend-mode:overlay;
   }
   /* 五步配方：模糊 + 增色 + 叠白10% + 亮边 + 折射高光 */
@@ -223,7 +223,8 @@
       linear-gradient(158deg,#04080b 0%, #050d12 52%, #03070a 100%);
   }
   .bg-photo::before{filter:none;opacity:.26;animation:none}
-  .bg-photo::after{opacity:.10}
+  /* 噪点层用 feTurbulence 实时栅格化，首屏要吃掉上百毫秒；深色底上它几乎看不出来，直接去掉 */
+  .bg-photo::after{display:none}
   .glass{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:linear-gradient(160deg,rgba(255,255,255,.05),rgba(255,255,255,.02));border:1px solid var(--line)}
   .glass::before{display:none}
   .glass::after{background:linear-gradient(180deg,rgba(255,255,255,.06) 0%,rgba(255,255,255,0) 14%)}
