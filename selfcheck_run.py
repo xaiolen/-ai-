@@ -21,15 +21,6 @@ def main() -> int:
     auto = not a.check
     from xiaoying.selfcheck import run_selfcheck, REPORT_DIR
     rep = run_selfcheck(auto_fix=auto, log=lambda m, *_: print(m))
-    # 核心链路离线回归测试；不通过记入报告，但不打断安装
-    try:
-        from xiaoying import selftest_core
-        rc_test = selftest_core.main()
-        rep["selftest_rc"] = rc_test
-        rep["ok"] = bool(rep.get("ok")) and rc_test == 0
-    except Exception as e:  # noqa: BLE001
-        rep["selftest_rc"] = 1
-        rep["selftest_error"] = str(e)[:200]
     print(f"\n自检{'通过' if rep.get('ok') else '有问题'}；报告：{REPORT_DIR / 'latest.txt'}")
     if not a.silent:
         try:

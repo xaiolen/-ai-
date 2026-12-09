@@ -19,33 +19,11 @@
     "tesseract_cmd": "",
     "rapidocr": { "enabled": true, "max_side": 1024 }
   },
-  "gateway": {
-    "enabled": true,
-    "host": "127.0.0.1",
-    "port": 8766,
-    "auto_start": true,
-    "allow_desktop_actions": false,
-    "allow_browser_eval": false,
-    "token_file": "runtime/gateway_token.txt",
-    "max_body_mb": 12
-  },
   "endpoints": {
     "_note": "本机端口集中在这里：换 Ollama 端口只改这一个数，代码里所有 http://127.0.0.1:11434 会自动跟着走（老配置里的默认端口也会被自动改写）。",
     "ollama_host": "127.0.0.1",
     "ollama_port": 11434,
     "a_model_port": 8081
-  },
-  "knowledge": {
-    "enabled": false,
-    "platform": "gitee",
-    "owner": "",
-    "repo": "",
-    "branch": "main",
-    "files": [],
-    "token": "",
-    "top_k": 3,
-    "timeout": 12,
-    "max_chars": 4000
   },
   "profit": {
     "_note": "选品页成本假设。rate_source=auto 时汇率/平台费率按天联网刷新；manual 则完全用这里手填的数。auto_tax 打开才把当日流转税计入成本（默认关：VAT/SST 一般已含在售价里）。fee_feed_url 填你自己的费率 JSON（形如 {\"as_of\":\"2026-12-07\",\"source\":\"…\",\"fees\":{\"tiktok:MY\":{\"platform_rate\":0.06}}}），没填就用内置参考表。",
@@ -70,13 +48,5 @@
     "max_seconds": 0,
     "detail_wait": 20,
     "resume": false
-  },
-  "execution": {
-    "mode": "local",
-    "fallback_local": true,
-    "confirm_high_risk": true,
-    "idempotency": true,
-    "windows": { "enabled": false, "url": "", "token": "", "timeout": 1800 },
-    "github": { "enabled": false, "repo": "", "workflow": "xiaoying-task.yml", "ref": "main", "token": "", "timeout": 1800 }
   }
 }

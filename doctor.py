@@ -38,8 +38,6 @@ CORE_FILES = [
     "doctor.py",
     "selfcheck_run.py",
     "xiaoying/app.py",
-    "xiaoying/vision.py",
-    "xiaoying/assistant.py",
     "xiaoying/config.py",
     "xiaoying/selection_ui.py",
     "xiaoying/playwright_fetch.py",

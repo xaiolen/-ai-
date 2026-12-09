@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Xiaoying RPA Studio
+title Xiaoying
 
 rem Keep this file ASCII-only. Windows cmd parses .bat with the OEM code page,
 rem and non-ASCII lines here can break the if/start blocks below.

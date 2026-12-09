@@ -125,15 +125,6 @@ def clean_db_history(days: int | None = None) -> Dict[str, object]:
         result["selection"] = selection_store.prune_old(keep)
     except Exception as e:
         result["selection"] = {"error": str(e)}
-    try:
-        from .run_state import RunStore
-        store = RunStore()
-        try:
-            result["runs"] = store.prune_finished(keep)
-        finally:
-            store.close()
-    except Exception as e:
-        result["runs"] = {"error": str(e)}
     return result
 
 

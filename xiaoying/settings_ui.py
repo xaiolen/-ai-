@@ -916,14 +916,6 @@ class SettingsWindow(tk.Toplevel):
             # 全局快捷键已停用：保存后不再重绑组合键。
 
             try:
-                from .llm import LLM
-                from .ocr import OCR
-                self.app.llm = LLM(self.cfg)
-                self.app.ocr = OCR(self.cfg)
-                self.app.assistant.refresh_llm(self.cfg)
-            except Exception:
-                pass
-            try:
                 self.app._apply_cursor_policy()
             except Exception:
                 pass
