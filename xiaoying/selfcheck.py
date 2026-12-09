@@ -50,8 +50,6 @@ REQUIRED_FILES = [
     "requirements.txt",
     "README.md",
     "xiaoying/app.py",
-    "xiaoying/vision.py",
-    "xiaoying/assistant.py",
     "xiaoying/config.py",
     "xiaoying/selection_ui.py",
     "xiaoying/playwright_fetch.py",
