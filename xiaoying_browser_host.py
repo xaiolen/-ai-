@@ -142,7 +142,7 @@ DEFAULT_SITES = [
     {"id": "temu", "name": "Temu 马来西亚", "url": "https://www.temu.com/my", "color": "#fb7701", "icon": "T"},
     {"id": "1688", "name": "1688 货源", "url": "https://www.1688.com/", "color": "#ff6a00", "icon": "16"},
     {"id": "creative", "name": "TikTok 创意中心", "url": "https://ads.tiktok.com/business/creativecenter/inspiration/popular/hashtag/pc/en", "color": "#00c3b3", "icon": "C"},
-    {"id": "panel", "name": "API 控制台", "url": "xy://panel", "color": "#2ee59d", "icon": "萤"},
+    {"id": "panel", "name": "API 控制台", "url": "xy://panel", "color": "#0071e3", "icon": "萤"},
 ]
 
 
@@ -357,8 +357,8 @@ layer.id = '__xy_pick_layer';
 layer.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,0.06);cursor:crosshair;pointer-events:none';
 const tip = document.createElement('div');
 tip.textContent = '点击要拾取的元素 · Esc 取消';
-tip.style.cssText = 'position:fixed;left:50%;top:16px;transform:translateX(-50%);background:#111;color:#fff;'
-  + 'font:13px/1.6 Microsoft YaHei,sans-serif;padding:7px 14px;border-radius:6px;z-index:2147483647;pointer-events:none';
+tip.style.cssText = 'position:fixed;left:50%;top:16px;transform:translateX(-50%);background:#1d1d1f;color:#fff;'
+  + 'font:13px/1.6 Microsoft YaHei,sans-serif;padding:7px 14px;border-radius:9px;z-index:2147483647;pointer-events:none';
 const box = document.createElement('div');
 box.style.cssText = 'position:fixed;border:2px solid #ff4d4f;background:rgba(255,77,79,0.08);'
   + 'z-index:2147483647;pointer-events:none;display:none';
@@ -1268,9 +1268,9 @@ def _sanitize_sites(items):
             continue
         if not (url.startswith(("http://", "https://")) or url == "xy://panel"):
             continue
-        color = str(s.get("color") or "#3b82f6")
+        color = str(s.get("color") or "#0071e3")
         if not color.startswith("#") or len(color) not in (4, 7):
-            color = "#3b82f6"
+            color = "#0071e3"
         icon = str(s.get("icon") or name[:2])[:2]
         out.append({"id": str(s.get("id") or f"s{i+1}")[:24], "name": name,
                     "url": url, "color": color, "icon": icon})
@@ -1339,14 +1339,14 @@ def _make_tab_item(tab):
     panel.Height = 30
     panel.Width = 128
     panel.Margin = Padding(0, 1, 3, 0)
-    panel.BackColor = Color.FromArgb(247, 248, 250)
+    panel.BackColor = Color.FromArgb(255, 255, 255)
     panel.Cursor = Cursors.Hand
 
     label = Label()
     label.Text = "新标签页"
     label.AutoEllipsis = True
     label.TextAlign = _content_alignment_middle_left()
-    label.ForeColor = Color.FromArgb(90, 102, 114)
+    label.ForeColor = Color.FromArgb(95, 95, 102)
     label.Font = Font("Microsoft YaHei UI", 10.0)
     label.BackColor = Color.Transparent
     label.Bounds = _rect(10, 0, 96, 29)
@@ -1356,7 +1356,7 @@ def _make_tab_item(tab):
     close = Label()
     close.Text = "✕"
     close.TextAlign = _content_alignment_middle_center()
-    close.ForeColor = Color.FromArgb(122, 133, 144)
+    close.ForeColor = Color.FromArgb(142, 142, 147)
     close.Font = Font("Segoe UI", 9.0)
     close.BackColor = Color.Transparent
     close.Bounds = _rect(106, 6, 18, 18)
@@ -1366,7 +1366,7 @@ def _make_tab_item(tab):
     accent = Panel()
     accent.Height = 2
     accent.Dock = DockStyle.Bottom
-    accent.BackColor = Color.FromArgb(44, 52, 60)
+    accent.BackColor = Color.FromArgb(0, 113, 227)
     accent.Visible = False
 
     panel.Controls.Add(label)
@@ -1426,8 +1426,8 @@ def _update_tab_chrome(tab):
     label.Width = max(50, w - 30)
     close.Left = w - 22
     active = tab["id"] == ACTIVE_ID
-    item.BackColor = Color.FromArgb(221, 227, 234) if active else Color.FromArgb(247, 248, 250)
-    label.ForeColor = Color.FromArgb(18, 23, 28) if active else Color.FromArgb(90, 102, 114)
+    item.BackColor = Color.FromArgb(242, 242, 245) if active else Color.FromArgb(255, 255, 255)
+    label.ForeColor = Color.FromArgb(29, 29, 31) if active else Color.FromArgb(95, 95, 102)
     label.Font = Font("Microsoft YaHei UI", 10.0, FontStyle.Bold if active else FontStyle.Regular)
     if tab.get("accent"):
         tab["accent"].Visible = active
@@ -1546,7 +1546,7 @@ def _create_tab(url: str = HOME_URL, activate: bool = True):
     # 初始化完成后再由 _set_active 隐藏其它标签。
     wv.Visible = bool(activate or ACTIVE_ID is None)
     try:
-        wv.DefaultBackgroundColor = Color.FromArgb(230, 233, 237)
+        wv.DefaultBackgroundColor = Color.FromArgb(245, 245, 247)
     except Exception:
         pass
     CONTENT.Controls.Add(wv)
@@ -2171,14 +2171,14 @@ DOCK_JS = r"""
     dock.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;display:flex;gap:8px;align-items:center;font-family:Microsoft YaHei UI,Segoe UI,sans-serif;';
     const btn = document.createElement('button');
     btn.textContent = 'FastMoss API';
-    btn.style.cssText = 'height:38px;padding:0 16px;border-radius:10px;border:1px solid rgba(44,52,60,.55);background:rgba(255,255,255,.92);color:#2C343C;font-size:12px;font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(90,102,114,.22);backdrop-filter:blur(6px);';
+    btn.style.cssText = 'height:38px;padding:0 16px;border-radius:9px;border:1px solid transparent;background:#0071e3;color:#fff;font-size:12px;font-weight:500;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.05);';
     btn.onclick = () => {
       if (window.pywebview && window.pywebview.api) window.pywebview.api.open_panel();
       else alert('浏览器桥还没就绪，请稍等 1 秒再点');
     };
     const web = document.createElement('button');
     web.textContent = 'API 选品';
-    web.style.cssText = 'height:38px;padding:0 14px;border-radius:10px;border:1px solid rgba(201,208,216,.9);background:rgba(247,248,250,.9);color:#5A6672;font-size:12px;cursor:pointer;';
+    web.style.cssText = 'height:38px;padding:0 14px;border-radius:9px;border:1px solid rgba(0,0,0,.16);background:#ffffff;color:#5f5f66;font-size:12px;cursor:pointer;';
     web.onclick = () => { location.href = '/zh/e-commerce/search?region=MY'; };
     dock.appendChild(web);
     dock.appendChild(btn);
@@ -2546,7 +2546,7 @@ def _create_main_form():
     form.Height = 950
     form.MinimumSize = Size(1100, 700)
     form.StartPosition = FormStartPosition.CenterScreen
-    form.BackColor = Color.FromArgb(230, 233, 237)
+    form.BackColor = Color.FromArgb(245, 245, 247)
     form.KeyPreview = True
     # Win10/11 深色标题栏，避免外层系统白条和宇宙内容断层
     try:
@@ -2586,7 +2586,7 @@ def _build_tab_strip():
     strip = Panel()
     strip.Dock = DockStyle.Fill
     strip.Margin = Padding(0)
-    strip.BackColor = Color.FromArgb(247, 248, 250)
+    strip.BackColor = Color.FromArgb(255, 255, 255)
     TAB_STRIP = strip
 
     logo = Label()
@@ -2595,7 +2595,7 @@ def _build_tab_strip():
     logo.TextAlign = _content_alignment_middle_center()
     logo.Font = Font("Microsoft YaHei UI", 9, FontStyle.Bold)
     logo.ForeColor = Color.White
-    logo.BackColor = Color.FromArgb(44, 52, 60)
+    logo.BackColor = Color.FromArgb(0, 113, 227)
     logo.Bounds = _rect(7, 4, 30, 29)
     logo.Cursor = Cursors.Hand
     logo.Click += lambda s, e: _navigate_active(HOME_URL)
@@ -2606,12 +2606,12 @@ def _build_tab_strip():
     plus.Font = Font("Segoe UI", 14, FontStyle.Bold)
     plus.FlatStyle = FlatStyle.Flat
     plus.FlatAppearance.BorderSize = 0
-    plus.BackColor = Color.FromArgb(236, 239, 243)
-    plus.ForeColor = Color.FromArgb(44, 52, 60)
+    plus.BackColor = Color.FromArgb(255, 255, 255)
+    plus.ForeColor = Color.FromArgb(29, 29, 31)
     plus.Cursor = Cursors.Hand
     plus.TabStop = False
     try:
-        plus.FlatAppearance.MouseOverBackColor = Color.FromArgb(226, 231, 237)
+        plus.FlatAppearance.MouseOverBackColor = Color.FromArgb(242, 242, 245)
     except Exception:
         pass
     plus.Bounds = _rect(44, 4, 32, 30)
@@ -2622,7 +2622,7 @@ def _build_tab_strip():
     flow = FlowLayoutPanel()
     flow.WrapContents = False
     flow.AutoScroll = False
-    flow.BackColor = Color.FromArgb(247, 248, 250)
+    flow.BackColor = Color.FromArgb(255, 255, 255)
     flow.Padding = Padding(0, 3, 0, 0)
     flow.Margin = Padding(0)
     flow.Bounds = _rect(44, 0, 900, 36)
@@ -2654,10 +2654,10 @@ def _build_toolbar():
         b.FlatStyle = FlatStyle.Flat
         b.FlatAppearance.BorderSize = 0
         b.BackColor = Color.FromArgb(255, 255, 255)
-        b.ForeColor = Color.FromArgb(44, 52, 60)
+        b.ForeColor = Color.FromArgb(29, 29, 31)
         b.Cursor = Cursors.Hand
         b.TabStop = False
-        b.FlatAppearance.MouseOverBackColor = Color.FromArgb(226, 231, 237)
+        b.FlatAppearance.MouseOverBackColor = Color.FromArgb(242, 242, 245)
         return b
 
     back = navbtn("←")
@@ -2677,9 +2677,9 @@ def _build_toolbar():
     api_b.Font = Font("Microsoft YaHei UI", 9)
     api_b.FlatStyle = FlatStyle.Flat
     api_b.FlatAppearance.BorderSize = 1
-    api_b.FlatAppearance.BorderColor = Color.FromArgb(44, 52, 60)
-    api_b.BackColor = Color.FromArgb(236, 239, 243)
-    api_b.ForeColor = Color.FromArgb(44, 52, 60)
+    api_b.FlatAppearance.BorderColor = Color.FromArgb(200, 200, 205)
+    api_b.BackColor = Color.FromArgb(255, 255, 255)
+    api_b.ForeColor = Color.FromArgb(29, 29, 31)
     api_b.Cursor = Cursors.Hand
     api_b.TabStop = False
     api_b.Click += lambda s, e: _open_panel_tab()
@@ -2689,9 +2689,9 @@ def _build_toolbar():
     pull_b.Font = Font("Microsoft YaHei UI", 9, FontStyle.Bold)
     pull_b.FlatStyle = FlatStyle.Flat
     pull_b.FlatAppearance.BorderSize = 1
-    pull_b.FlatAppearance.BorderColor = Color.FromArgb(44, 52, 60)
-    pull_b.BackColor = Color.FromArgb(220, 235, 226)
-    pull_b.ForeColor = Color.FromArgb(24, 64, 42)
+    pull_b.FlatAppearance.BorderColor = Color.FromArgb(0, 92, 186)
+    pull_b.BackColor = Color.FromArgb(0, 113, 227)
+    pull_b.ForeColor = Color.FromArgb(255, 255, 255)
     pull_b.Cursor = Cursors.Hand
     pull_b.TabStop = False
     pull_b.Click += lambda s, e: _pull_click()
@@ -2701,13 +2701,13 @@ def _build_toolbar():
     cache_b.Font = Font("Microsoft YaHei UI", 9)
     cache_b.FlatStyle = FlatStyle.Flat
     cache_b.FlatAppearance.BorderSize = 1
-    cache_b.FlatAppearance.BorderColor = Color.FromArgb(201, 208, 216)
-    cache_b.BackColor = Color.FromArgb(247, 248, 250)
-    cache_b.ForeColor = Color.FromArgb(90, 102, 114)
+    cache_b.FlatAppearance.BorderColor = Color.FromArgb(200, 200, 205)
+    cache_b.BackColor = Color.FromArgb(255, 255, 255)
+    cache_b.ForeColor = Color.FromArgb(95, 95, 102)
     cache_b.Cursor = Cursors.Hand
     cache_b.TabStop = False
     try:
-        cache_b.FlatAppearance.MouseOverBackColor = Color.FromArgb(226, 231, 237)
+        cache_b.FlatAppearance.MouseOverBackColor = Color.FromArgb(242, 242, 245)
     except Exception:
         pass
 
@@ -2757,14 +2757,14 @@ def _build_toolbar():
     settings_b.Click += _show_settings_menu
 
     addr_box = Panel()
-    addr_box.BackColor = Color.FromArgb(236, 239, 243)
+    addr_box.BackColor = Color.FromArgb(255, 255, 255)
     addr_box.BorderStyle = BorderStyle.FixedSingle
     addr_box.Padding = Padding(8, 4, 8, 2)
     address = TextBox()
     address.BorderStyle = getattr(BorderStyle, "None")
     address.Font = Font("Microsoft YaHei UI", 10.5)
-    address.BackColor = Color.FromArgb(236, 239, 243)
-    address.ForeColor = Color.FromArgb(18, 23, 28)
+    address.BackColor = Color.FromArgb(255, 255, 255)
+    address.ForeColor = Color.FromArgb(29, 29, 31)
     address.Dock = DockStyle.Fill
     address.GotFocus += lambda s, e: address.SelectAll()
 
@@ -2829,7 +2829,7 @@ def _build_content():
     content.Dock = DockStyle.Fill
     content.Margin = Padding(0)
     content.Padding = Padding(0)
-    content.BackColor = Color.FromArgb(230, 233, 237)
+    content.BackColor = Color.FromArgb(245, 245, 247)
     CONTENT = content
     return content
 

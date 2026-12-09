@@ -375,5 +375,43 @@ class TestBlockMessage(unittest.TestCase):
             self.assertEqual(self._msg(bad), "")
 
 
+class TestAuthProbeDispatch(unittest.TestCase):
+    """探测结论回主线程分流：已登录开跑，未登录摆登录面板；标志必须复位。"""
+
+    def _make(self):
+        import xiaoying.selection_ui as ui
+        cls = None
+        for name in dir(ui):
+            obj = getattr(ui, name)
+            if isinstance(obj, type) and "_after_auth_probe" in obj.__dict__:
+                cls = obj
+                break
+        if cls is None:  # pragma: no cover - 结构变了才走到
+            raise RuntimeError("找不到持有 _after_auth_probe 的类")
+        wb = object.__new__(cls)
+        wb._auth_probing = True
+        return wb
+
+    def test_logged_in_goes_launch(self):
+        wb = self._make()
+        calls = {"launch": 0, "login": 0}
+        wb._launch_pipeline = lambda cfg: calls.__setitem__("launch", calls["launch"] + 1)
+        wb._auto_login_then_run = lambda cfg: calls.__setitem__("login", calls["login"] + 1)
+        wb._after_auth_probe({"k": 1}, True)
+        self.assertEqual(calls["launch"], 1)
+        self.assertEqual(calls["login"], 0)
+        self.assertFalse(wb._auth_probing)
+
+    def test_not_logged_goes_login(self):
+        wb = self._make()
+        calls = {"launch": 0, "login": 0}
+        wb._launch_pipeline = lambda cfg: calls.__setitem__("launch", calls["launch"] + 1)
+        wb._auto_login_then_run = lambda cfg: calls.__setitem__("login", calls["login"] + 1)
+        wb._after_auth_probe({"k": 1}, False)
+        self.assertEqual(calls["login"], 1)
+        self.assertEqual(calls["launch"], 0)
+        self.assertFalse(wb._auth_probing)
+
+
 if __name__ == "__main__":
     unittest.main()

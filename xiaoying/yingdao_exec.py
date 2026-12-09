@@ -1281,24 +1281,24 @@ def _http(ctx, a, b):
         except Exception:
             pass
     timeout = _int(a.get("connect_timeout_seconds", 30), 30)
+    kw = {"headers": headers, "timeout": timeout}
     if method in ("GET", "HEAD", "DELETE", "OPTIONS"):
-        r = requests.request(method, url, headers=headers, params=body if isinstance(body, dict) else None,
-                             timeout=timeout)
+        kw["params"] = body if isinstance(body, dict) else None
+    elif isinstance(body, dict) and not headers.get("Content-Type"):
+        kw["json"] = body
     else:
-        if isinstance(body, dict) and not headers.get("Content-Type"):
-            r = requests.request(method, url, headers=headers, json=body, timeout=timeout)
-        else:
-            r = requests.request(method, url, headers=headers, data=body, timeout=timeout)
-    if _bool(a.get("save_to_file"), False):
-        folder = _path(a.get("save_folder") or "runtime")
-        folder.mkdir(parents=True, exist_ok=True)
-        fn = str(a.get("save_filename") or Path(url).name or "download.bin")
-        p = folder / fn; p.write_bytes(r.content)
-        return _store(ctx, b, str(p))
-    try:
-        return _store(ctx, b, r.json())
-    except Exception:
-        return _store(ctx, b, r.text)
+        kw["data"] = body
+    with requests.request(method, url, **kw) as r:
+        if _bool(a.get("save_to_file"), False):
+            folder = _path(a.get("save_folder") or "runtime")
+            folder.mkdir(parents=True, exist_ok=True)
+            fn = str(a.get("save_filename") or Path(url).name or "download.bin")
+            p = folder / fn; p.write_bytes(r.content)
+            return _store(ctx, b, str(p))
+        try:
+            return _store(ctx, b, r.json())
+        except Exception:
+            return _store(ctx, b, r.text)
 
 
 def _download(ctx, a, b):
@@ -1318,8 +1318,8 @@ def _download(ctx, a, b):
 
 def _webhook_json(url, payload):
     import requests
-    r = requests.post(url, json=payload, timeout=20)
-    return {"status": r.status_code, "text": r.text}
+    with requests.post(url, json=payload, timeout=20) as r:
+        return {"status": r.status_code, "text": r.text}
 
 
 def _dingtalk(ctx, a, b):
@@ -1355,7 +1355,8 @@ def _captcha(ctx, a, b):
     if src == "internet" and a.get("image_url"):
         import requests
         from io import BytesIO
-        img = Image.open(BytesIO(requests.get(a["image_url"], timeout=20).content))
+        with requests.get(a["image_url"], timeout=20) as _cr:
+            img = Image.open(BytesIO(_cr.content))
     elif src == "local" and a.get("image_path"):
         img = Image.open(_path(a["image_path"]))
     elif hasattr(ctx, "shot"):
@@ -3194,7 +3195,8 @@ def _img_from(a, ctx):
     if src == "url" and a.get("url"):
         import requests
         from io import BytesIO
-        return Image.open(BytesIO(requests.get(a["url"], timeout=20).content))
+        with requests.get(a["url"], timeout=20) as _ur:
+            return Image.open(BytesIO(_ur.content))
     if src == "window":
         w = _window(a); r = w.BoundingRectangle
         return ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom))
@@ -3635,9 +3637,9 @@ def _res_clip(ctx, a, b):
 def _web_get(ctx, a, b):
     import requests
     url = str(_need(a, "url"))
-    r = requests.get(url, timeout=_int(a.get("timeout", 30), 30))
-    r.encoding = r.apparent_encoding
-    return _store(ctx, b, r.text)
+    with requests.get(url, timeout=_int(a.get("timeout", 30), 30)) as r:
+        r.encoding = r.apparent_encoding
+        return _store(ctx, b, r.text)
 
 
 def _web_get_all(ctx, a, b):
@@ -3645,7 +3647,9 @@ def _web_get_all(ctx, a, b):
     urls = _as_list(_need(a, "urls", "url"))
     out = []
     for u in urls:
-        try: out.append(requests.get(str(u, timeout=15), timeout=30).text)
+        try:
+            with requests.get(str(u), timeout=30) as _ag:
+                out.append(_ag.text)
         except Exception as e: out.append(str(e))
     return _store(ctx, b, out)
 

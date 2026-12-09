@@ -1,69 +1,25 @@
 # -*- coding: utf-8 -*-
-"""内置浏览器宿主冒烟：真起一次 WebView2 窗口，等 ready，数一下标签和窗口，再关掉。\n\n用法：& 'D:\\小莹AI\\py\\python.exe' 'scripts\\smoke_browser_host.py'\n就绪判据：INFO 里 ready:true、tabs>=1、窗口标题含「内置浏览器」。"""
-import ctypes
+"""旧独立浏览器宿主冒烟（已停用）。
+
+历史：以前内置浏览器由独立进程 ``xiaoying_browser_host.py`` 起一个 WebView2
+窗口，本脚本真开一次窗等 ready、数标签再关掉。
+
+现状：浏览器已改为侧边栏内嵌的第二实例（WebHost），随主程序起身并嵌在右侧
+主区，不再另起独立窗口；旧独立宿主进程不再被任何入口拉起。第二实例的真机
+验证请在主程序内进入「浏览器」视图查看，不再走本脚本。
+
+本文件保留仅为避免历史引用断裂，运行后只回一份停用标记，不拉起任何窗口。
+"""
 import json
-import os
-import subprocess
 import sys
-import time
-from pathlib import Path
-
-ROOT = Path(r"D:\小莹AI")
-PY = ROOT / "py" / "python.exe"
-INFO = ROOT / "runtime" / "browser_host.json"
-STORAGE = ROOT / "runtime" / "browser_data" / "_smoke"
 
 
-def window_titles():
-    out = []
-    user32 = ctypes.windll.user32
-
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def cb(hwnd, _lp):
-        n = user32.GetWindowTextLengthW(hwnd)
-        if n:
-            buf = ctypes.create_unicode_buffer(n + 1)
-            user32.GetWindowTextW(hwnd, buf, n + 1)
-            if buf.value.strip():
-                out.append(buf.value)
-        return True
-
-    user32.EnumWindows(cb, None)
-    return out
-
-
-def main():
-    INFO.unlink(missing_ok=True)
-    proc = subprocess.Popen(
-        [str(PY), str(ROOT / "xiaoying_browser_host.py"),
-         "--url", "xy://home", "--storage", str(STORAGE)],
-        cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    t0 = time.time()
-    info = {}
-    # 启动时先写一份 ready:false，别把它当结论；等 ready 变 true 或写出 error 才算数
-    while time.time() - t0 < 45:
-        time.sleep(0.5)
-        try:
-            info = json.loads(INFO.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if info.get("ready") is True or info.get("error"):
-            break
-    elapsed = time.time() - t0
-    titles = window_titles()
-    win = [t for t in titles if "内置浏览器" in t]
+def main() -> int:
     sys.stdout.write(json.dumps({
-        "ready": info.get("ready"),
-        "error": info.get("error"),
-        "tabs": info.get("tabs"),
-        "http_port": info.get("http_port"),
-        "elapsed": round(elapsed, 1),
-        "window": win[:1],
-    }, ensure_ascii=False) + chr(10))
-    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return 0 if info.get("ready") else 1
+        "deprecated": True,
+        "message": "旧独立浏览器宿主已停用，内嵌第二实例随主程序启动",
+    }, ensure_ascii=False) + "\n")
+    return 0
 
 
 if __name__ == "__main__":

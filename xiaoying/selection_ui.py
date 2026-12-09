@@ -532,6 +532,7 @@ class Workbench(tk.Toplevel):
         self.unified_var = tk.StringVar(value="FastMoss · 仅网页")
         self.auth_var = tk.StringVar(value="登录：检测中")
         self._login_flowing = False
+        self._auth_probing = False
         self._pending_cfg: Optional[Dict[str, Any]] = None
         self.estimate_var = tk.StringVar(value="预计：20 条")
         self.calib_var = tk.StringVar(value="结果 0 条 · 未校准")
@@ -1891,7 +1892,7 @@ class Workbench(tk.Toplevel):
                     self._dash_sig_busy = False
 
             try:
-                threading.Thread(target=work, daemon=True).start()
+                threading.Thread(target=work, name="dash-signal", daemon=True).start()
             except Exception:
                 self._dash_sig_busy = False
         return getattr(self, "_dash_sig_next", None)
@@ -3519,7 +3520,7 @@ class Workbench(tk.Toplevel):
             pool.submit(self._load_prod_thumb, url, iid, gen)
         else:
             threading.Thread(target=self._load_prod_thumb,
-                             args=(url, iid, gen), daemon=True).start()
+                             args=(url, iid, gen), name="prod-thumb", daemon=True).start()
 
     def _retry_failed_thumbs(self) -> None:
         """批量重下当前所有缺图行；没有失败项时提示。"""
@@ -4877,7 +4878,7 @@ class Workbench(tk.Toplevel):
             except Exception:
                 self._auth_probing = False
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="auth-probe", daemon=True).start()
 
     def _open_login_page(self) -> None:
         """打开登录：自动点开平台的登录面板（二维码 / 手机号），而不是只丢一个首页。"""
@@ -4894,7 +4895,7 @@ class Workbench(tk.Toplevel):
                 platform, log=lambda m: self._ui_post(lambda m=m: self.log(m)))
             self._ui_post(lambda: self._after_open_login(info))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="login-open", daemon=True).start()
 
     def _after_open_login(self, info: Dict[str, Any]) -> None:
         self._login_flowing = False
@@ -4944,7 +4945,7 @@ class Workbench(tk.Toplevel):
             )
             self._ui_post(lambda: self._after_login(res))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="login-ensure", daemon=True).start()
 
     def _web_log(self, text: str, level: str = "info") -> None:
         """把一行日志推到网页层的日志面板（网页是唯一界面，原生日志用户看不到）。"""
@@ -4964,6 +4965,15 @@ class Workbench(tk.Toplevel):
             browser().show()
         except Exception:
             pass
+        try:
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(1500, lambda: self.attributes("-topmost", False))
+        except Exception:
+            pass
+
+    def _raise_main_window(self) -> None:
+        """仅把主窗口提到最前（不拉浏览器）：用于非登录类错误提醒。"""
         try:
             self.lift()
             self.attributes("-topmost", True)
@@ -5735,53 +5745,72 @@ class Workbench(tk.Toplevel):
         if self._login_flowing:
             self._log_both("登录面板已打开：登录后会自动开始；也可以在设置里改用已登录的账号。", "warn")
             return
+        if self._auth_probing:
+            self._log_both("正在探测登录态，稍等片刻，不用重复点开始。", "warn")
+            return
         cfg = self._validate()
         if not cfg:
             return
         self._begin_run(cfg)
 
     def _begin_run(self, cfg: Dict[str, Any]) -> None:
-        """登录态先行：没登录就自动把登录面板摆到用户面前，登录成功后自动接着跑。"""
-        # 这一步以前全程静默：浏览器卡住时用户只看到「点了开始没反应」。
-        # 记一行探测结果和耗时，出问题能直接在 app 日志里定位。
-        t0 = time.time()
-        state = ""
-        try:
-            state = self._probe_auth()
-        except Exception as exc:
-            app_log.error("selection.auth", exc)
-        logged = "已登录" in state
-        # 「浏览器未开」不是「没登录」：上次点停止会把浏览器一起关掉，
-        # 这时直接拉起浏览器（登录态在 cookie 里）再探一次，能省掉整段登录等待。
-        if not logged and ("未开" in state or "未打开" in state):
+        """登录态先行：探测/拉起浏览器是同步远程 IO，放后台线程跑，主线程不冻结；
+        拿到结论后回主线程决定直接开跑还是摆登录面板。"""
+        self._auth_probing = True
+        self.status_var.set("准备中")
+
+        def _probe() -> None:
+            t0 = time.time()
+            state = ""
             try:
-                t1 = time.time()
-                r = browser().ensure(timeout=25)
-                if (r or {}).get("ok"):
-                    state = self._probe_auth()
-                    logged = "已登录" in state
-                # 冷启动时浏览器停在空白页/首页，「未打开某个站」不等于没登录。
-                # 先把「当前平台」的站点首页打开再探一次，cookie 还在就直接开跑；
-                # 以前这里写死 FastMoss 首页，切到郑和/飞瓜后会一直探到「未打开」→ 白等一轮登录。
-                if not logged and "未登录" not in state:
-                    home = self._platform_home()
-                    try:
-                        t_home = time.time()
-                        browser().open(home, wait=12)
-                        app_log.info("selection.auth-home",
-                                     "%s 首页已打开（%.1fs）" % (home, time.time() - t_home))
-                    except Exception as exc:
-                        app_log.warn("selection.auth-home", exc, "打开 %s 失败" % home)
-                    state = self._probe_auth()
-                    logged = "已登录" in state
-                app_log.info("selection.auth", "拉起浏览器后复探：%s（%.1fs）→ %s"
-                             % (state or "-", time.time() - t1,
-                                "直接开跑" if logged else "先走登录"))
+                state = self._probe_auth()
             except Exception as exc:
-                app_log.error("selection.auth-boot", exc)
-        app_log.info("selection.auth", "登录态探测：%s（%.1fs）→ %s"
-                     % (state or "探测失败", time.time() - t0,
-                        "直接开跑" if logged else "先走登录"))
+                app_log.error("selection.auth", exc)
+            logged = "已登录" in state
+            # 「浏览器未开」不是「没登录」：上次点停止会把浏览器一起关掉，
+            # 这时直接拉起浏览器（登录态在 cookie 里）再探一次，能省掉整段登录等待。
+            if not logged and ("未开" in state or "未打开" in state):
+                try:
+                    t1 = time.time()
+                    r = browser().ensure(timeout=25)
+                    if (r or {}).get("ok"):
+                        state = self._probe_auth()
+                        logged = "已登录" in state
+                    # 冷启动时浏览器停在空白页/首页，「未打开某个站」不等于没登录。
+                    # 先把「当前平台」的站点首页打开再探一次，cookie 还在就直接开跑。
+                    if not logged and "未登录" not in state:
+                        home = self._platform_home()
+                        try:
+                            t_home = time.time()
+                            browser().open(home, wait=12)
+                            app_log.info("selection.auth-home",
+                                         "%s 首页已打开（%.1fs）" % (home, time.time() - t_home))
+                        except Exception as exc:
+                            app_log.warn("selection.auth-home", exc, "打开 %s 失败" % home)
+                        state = self._probe_auth()
+                        logged = "已登录" in state
+                    app_log.info("selection.auth", "拉起浏览器后复探：%s（%.1fs）→ %s"
+                                 % (state or "-", time.time() - t1,
+                                    "直接开跑" if logged else "先走登录"))
+                except Exception as exc:
+                    app_log.error("selection.auth-boot", exc)
+            app_log.info("selection.auth", "登录态探测：%s（%.1fs）→ %s"
+                         % (state or "探测失败", time.time() - t0,
+                            "直接开跑" if logged else "先走登录"))
+            self._ui_post(lambda l=logged: self._after_auth_probe(cfg, l))
+
+        def _safe_probe() -> None:
+            try:
+                _probe()
+            except Exception as exc:
+                app_log.error("selection.auth-probe", exc)
+                self._ui_post(lambda: self._after_auth_probe(cfg, False))
+
+        threading.Thread(target=_safe_probe, name="auth-probe", daemon=True).start()
+
+    def _after_auth_probe(self, cfg: Dict[str, Any], logged: bool) -> None:
+        """探测结论回主线程：已登录直接开跑，未登录摆登录面板（内部已是后台等待）。"""
+        self._auth_probing = False
         if logged:
             self._launch_pipeline(cfg)
             return
@@ -5830,20 +5859,39 @@ class Workbench(tk.Toplevel):
                             f"{cfg.get('rank_type') or ''} · {cfg.get('period') or ''}")
         self.log(f"开始：{self.meta['name']} · {cfg['rank_type']} · {cfg['country']} · "
                  f"{cfg['category']} · {scope}")
-        pipeline = SelectionPipeline(cfg, self.events.put, self.stop_event, self.pause_event)
-        self._active_run_id = pipeline.run_id
-        self._run_total = total_hint
-        try:
-            selection_store.record_run_start(pipeline.run_id, cfg.get("platform") or self.current_platform,
-                                             cfg, total_hint)
-        except Exception as exc:
-            self.log(f"运行历史写入失败（不影响本次采集）：{exc}", "warn")
-        self.worker = threading.Thread(target=pipeline.run, daemon=True)
-        self.worker.start()
-        # 开工：光标从待命点散到「进度条 / 结果表 / 日志」，明确是去干这三件事
-        self._cursor_fan_widgets(("progress", "tree", "log_text"),
-                                 purpose="开始采集")
-        self.after(80, self._poll)
+        # 流水线构造期会同步取汇率/费率/店铺画像（联网）；以前在主线程做，
+        # 网络一慢就堵死 Tk 事件循环，界面冻在「页面加载中」。这里把构造与启动
+        # 整体丢到后台线程，主线程只更新按钮/状态后立即返回。
+        def _build_and_start() -> None:
+            try:
+                pipeline = SelectionPipeline(cfg, self.events.put, self.stop_event, self.pause_event)
+            except Exception as exc:
+                self._ui_post(lambda: self._on_launch_failed(exc))
+                return
+            self._active_run_id = pipeline.run_id
+            self._run_total = total_hint
+            try:
+                selection_store.record_run_start(pipeline.run_id, cfg.get("platform") or self.current_platform,
+                                                 cfg, total_hint)
+            except Exception as exc:
+                self.log(f"运行历史写入失败（不影响本次采集）：{exc}", "warn")
+            self.worker = threading.Thread(target=pipeline.run, name="pipeline-run", daemon=True)
+            self.worker.start()
+            self._ui_post(lambda: self._cursor_fan_widgets(
+                ("progress", "tree", "log_text"), purpose="开始采集"))
+            self._ui_post(lambda: self.after(80, self._poll))
+
+        threading.Thread(target=_build_and_start, name="pipeline-launch", daemon=True).start()
+
+    def _on_launch_failed(self, exc: Exception) -> None:
+        """流水线构造失败（初始化/国家校验/联网口径异常）：恢复可操作状态并把错误说人话。"""
+        self._set_filter_locked(False)
+        self.start_btn.configure(state="normal", bg=C["panel2"])
+        self.pause_btn.configure(text="暂停", bg=C["hover"], fg=C["accent"])
+        self.status_var.set("就绪")
+        self._run_error = True
+        self.log(f"本次未能启动采集：{exc}", "error")
+        self._guide_for_error(str(exc))
 
     def _toggle_pause(self) -> None:
         if not (self.worker and self.worker.is_alive()):
@@ -5996,6 +6044,12 @@ class Workbench(tk.Toplevel):
             self.log(err_text, "error")
             app_log.error("选品流水线错误", ev.get("exc"), err_text)
             self._guide_for_error(err_text)
+            # 出错/需人工处理时把界面弹到前面，避免后台静默失败没人看到；
+            # 登录类同时把内置浏览器顶上来，其它错误只提主窗。
+            if any(k in err_text for k in ("登录", "注册", "会员", "游客", "登录墙")):
+                self._focus_login()
+            else:
+                self._raise_main_window()
         elif kind == "done":
             self.rows = list(ev.get("rows") or [])
             self.last_new = int(ev.get("new") or 0)
@@ -6549,7 +6603,7 @@ class Workbench(tk.Toplevel):
                 pool.submit(self._load_prod_thumb, url, iid, gen)
             else:
                 threading.Thread(target=self._load_prod_thumb,
-                                 args=(url, iid, gen), daemon=True).start()
+                                 args=(url, iid, gen), name="prod-thumb", daemon=True).start()
         if len(seen) > 4000:           # 长边滚动别把这张表撑爆
             self._prod_thumb_req = {}
         if budget < 60 and getattr(self, "_prod_thumb_job", None) is not None:
@@ -6582,7 +6636,7 @@ class Workbench(tk.Toplevel):
                 pool.submit(self._load_thumb, url, iid, gen)
             else:
                 threading.Thread(target=self._load_thumb,
-                                 args=(url, iid, gen), daemon=True).start()
+                                 args=(url, iid, gen), name="thumb", daemon=True).start()
         if len(seen) > 4000:
             self._thumb_req = {}
         if budget < 60:
@@ -7116,7 +7170,7 @@ class Workbench(tk.Toplevel):
                         return
                     label.configure(text=f"大图加载失败：{exc}")
                 win.after(0, fail)
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="big-image", daemon=True).start()
 
     def _batch_add_watch(self) -> None:
         rows = self._selected_rows()
@@ -7715,7 +7769,7 @@ class Workbench(tk.Toplevel):
                 win.after(0, lambda: thumb.configure(text="主图\n暂不可用"))
 
         if str(row.get("主图") or "").strip():
-            threading.Thread(target=load_img, daemon=True).start()
+            threading.Thread(target=load_img, name="main-image", daemon=True).start()
 
         body = tk.Frame(win, bg=C["bg"])
         body.pack(fill="both", expand=True, padx=16, pady=(0, 10))
@@ -7929,7 +7983,7 @@ class Workbench(tk.Toplevel):
                     note_lbl.configure(text=f"抓评论失败：{exc}", fg=C["err"])
                 win.after(0, fail)
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="comment-fetch", daemon=True).start()
 
     def _open_url(self, url: str) -> None:
         """打开外链：后台线程起内置浏览器（首启 2~4 秒不再冻界面），失败退系统浏览器。"""

@@ -46,13 +46,16 @@ def test_runstore() -> None:
 
 
 def test_instance_lock() -> None:
+    import os
     from xiaoying.instance_lock import InstanceLock
-    a = InstanceLock()
+    # 用测试专用临时锁名，避免与正在运行的真实主程序持有的单实例锁互斥
+    name = f"Local\\xiaoying-selftest-lock-{os.getpid()}"
+    a = InstanceLock(name)
     assert a.acquire() is True
-    b = InstanceLock()
+    b = InstanceLock(name)
     assert b.acquire() is False  # 同进程第二次必判占用
     a.release()
-    c = InstanceLock()
+    c = InstanceLock(name)
     assert c.acquire() is True
     c.release()
     print("[ok] 单实例锁 获取/占用/释放")
@@ -538,7 +541,8 @@ def test_browser_profile_proxy() -> None:
     # 启动/收尾会清掉命令与响应残留；IPC 读到损坏响应不崩在调用点。
     svc = browser.BrowserService.get()
     assert hasattr(svc, "close") and callable(browser._read_json)
-    assert browser._read_json(browser.RESP_PATH) in (None, dict)
+    resp = browser._read_json(browser.RESP_PATH)
+    assert resp is None or isinstance(resp, dict)
     print("[ok] 浏览器：profile 隔离目录派生、代理参数解析与非法兜底、连接配置规整、启动失败归类")
 
 

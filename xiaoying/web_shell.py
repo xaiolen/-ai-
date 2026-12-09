@@ -11,6 +11,7 @@ iframe 预载，切页只切 opacity——不换文档，所以没有"黑一下"
 """
 import contextlib
 import os
+import time
 from pathlib import Path
 
 from .web_host import WebHost
@@ -19,6 +20,13 @@ _APP_DIR = Path(__file__).resolve().parent.parent
 _DOCS = _APP_DIR / "docs"
 _RUNTIME = _APP_DIR / "runtime" / "webview2"
 _STORAGE = _RUNTIME / "web_storage"
+# 内嵌浏览器独立视图的第二 WebView2 实例：独立用户数据目录、独立调试端口（0=不开）。
+# 与主壳 web_storage 分离，避免两套实例抢同一 UserData 目录 / 调试端口。
+_BROWSER_STORAGE = _RUNTIME / "browser_storage"
+_BROWSER_HOME = "browser_home.html"
+# 业务页侧边栏宽度（五份页面 grid-template-columns:180px 1fr 一致）。
+# 浏览器独立视图只铺右侧主区，左侧这条导航栏始终留在主壳上，不被第二实例盖住。
+_SIDEBAR_W = 180
 
 _OPEN_MAP = {
     "open:selection": "show_selection",
@@ -33,15 +41,41 @@ _PAGE_URL = {
     "profit": "pages/profit.html",
     "festival": "pages/calendar.html",
     "policy": "pages/policy.html",
+    "settings": "pages/settings.html",
 }
 # 网页内 nav 的 data-pg → 内部页 key
 _PG_TO_KEY = {"pick": "selection", "lib": "products", "profit": "profit",
-              "calendar": "festival", "policy": "policy"}
+              "calendar": "festival", "policy": "policy", "settings": "settings"}
 # shell 文档本身（宿主 entry，也是外部浏览器打开的默认页）
 SHELL = "shell.html"
 
 
+# 当前主壳 widget 引用：供后台线程（流水线 / 浏览器服务）在没有 ui 入参时取第二实例。
+_UI = None
+
+
+def current_ui():
+    """当前主壳 widget；网页壳未创建时返回 None。"""
+    return _UI
+
+
+def current_bhost():
+    """取第二实例（内嵌浏览器）WebHost；未起壳 / 未起身返回 None。"""
+    st = _state(_UI)
+    return (st or {}).get("bhost")
+
+
+def notify(text: str) -> None:
+    """非模态通知浮层：把需登录等提示挂到当前壳窗口，不挡操作、不中止流程。"""
+    ui = current_ui()
+    if ui is None:
+        return
+    _notify(ui, str(text or ""))
+
+
 def _state(ui):
+    if ui is None:
+        return None
     return getattr(ui, "_web_shell_state", None)
 
 
@@ -56,8 +90,14 @@ def current_page(ui) -> str:
     return str((st or {}).get("page") or "selection")
 
 
+_NOTIFY_MAX = 3  # 同屏最多并存的提示条数，超出挤掉最早一条
+
+
 def _notify(ui, text: str) -> None:
-    """把引擎失败的原因写进应用日志，并在界面上挂一条非模态提示（不挡操作）。"""
+    """把引擎失败 / 未登录等原因写进应用日志，并在界面挂一条非模态 Toast。
+
+    轻量队列：同文去重避免逐商品刷屏；纵向堆叠、逐条 6s 销毁；不挡主操作。
+    """
     try:
         app = getattr(ui, "app", None)
         if app is not None and hasattr(app, "log"):
@@ -66,12 +106,21 @@ def _notify(ui, text: str) -> None:
         pass
     try:
         import tkinter as tk
-        # 同一窗口上重复报错时先清掉旧提示，避免多条浮层叠在一起挡界面。
-        old = getattr(ui, "_xy_notify_win", None)
-        if old is not None:
+        queue = getattr(ui, "_xy_notify_wins", None)
+        if queue is None:
+            queue = []
+            ui._xy_notify_wins = queue
+        # 同文去重：存活队列里已有相同提示则不再重复挂。
+        if any(t.get("text") == text and t.get("win") is not None and t["win"].winfo_exists()
+               for t in queue):
+            return
+        # 超上限挤掉最早一条。
+        while len(queue) >= _NOTIFY_MAX:
+            old = queue.pop(0)
             try:
-                if old.winfo_exists():
-                    old.destroy()
+                w = old.get("win")
+                if w is not None and w.winfo_exists():
+                    w.destroy()
             except Exception:
                 pass
         tip = tk.Toplevel(ui)
@@ -81,18 +130,25 @@ def _notify(ui, text: str) -> None:
         tip.configure(bg="#141c22")
         tk.Label(tip, text=text, bg="#141c22", fg="#d9e6e6", justify="left",
                  font=("Microsoft YaHei UI", 9), padx=16, pady=12).pack()
-        tip.geometry(f"+{ui.winfo_rootx() + 40}+{ui.winfo_rooty() + 90}")
+        x = ui.winfo_rootx() + 40
+        y = ui.winfo_rooty() + 90 + len(queue) * 56
+        tip.geometry(f"+{x}+{y}")
+        entry = {"win": tip, "text": text}
+        queue.append(entry)
         ui._xy_notify_win = tip
-        tip.after(6000, lambda: _destroy_notify(ui, tip))
+        tip.after(6000, lambda: _destroy_notify(ui, tip, entry))
     except Exception:
         pass
 
 
-def _destroy_notify(ui, tip) -> None:
+def _destroy_notify(ui, tip, entry=None) -> None:
     try:
         tip.destroy()
     except Exception:
         pass
+    queue = getattr(ui, "_xy_notify_wins", None)
+    if queue and entry in queue:
+        queue.remove(entry)
     if getattr(ui, "_xy_notify_win", None) is tip:
         ui._xy_notify_win = None
 
@@ -112,7 +168,9 @@ def _create(ui):
         log_path = Path(os.environ.get("TEMP", ".")) / "web_shell.log"
 
     st = {"host": None, "ready": False, "failed": False, "geo": None, "visible": True,
-          "log": str(log_path)}
+          "log": str(log_path),
+          # 第二实例（内嵌浏览器独立视图）：lazy 起停，初始隐藏
+          "bhost": None, "bready": False, "bvisible": False, "bgeo": None}
     os.environ["XIAOYING_WEB_HOST_LOG"] = st["log"]
 
     def on_ready(ok: bool, err: str) -> None:
@@ -174,11 +232,13 @@ def _create(ui):
                     from . import swallow
                     swallow.note("web_shell.action", e, level=swallow.MANUAL)
             return
-        # 三页静态稿侧栏点击：在同一 shell 文档内切显隐，不做整文档导航
+        # 侧栏点击：browser 进内嵌浏览器独立视图；业务页先退回业务层再切 iframe
         if text.startswith("page:"):
             key = text[len("page:"):].strip()
-            if key in _PAGE_URL:
-                ui.after(0, lambda k=key: open_view(ui, k))
+            if key == "browser":
+                ui.after(0, lambda: open_browser(ui))
+            elif key in _PAGE_URL:
+                ui.after(0, lambda k=key: (close_browser(ui), open_view(ui, k)))
             return
         # 静态稿按钮动作：跑榜 / 导出 / 备份 / 存库 / 登录等桥接回 Python 流水线
         if text.startswith("act:"):
@@ -188,43 +248,8 @@ def _create(ui):
             except Exception:
                 pass
             return
-        # 网页里的组合键：焦点在 WebView2 上时 Tk 收不到按键，由网页报上来，
-        # 这里按当前配置判一次再执行（键位只有 config.json 一份）。
+        # 网页里的组合键已停用：界面不再绑定任何快捷键，hot: 消息不再触发动作。
         if text.startswith("hot:"):
-            spec = text[len("hot:"):]
-            app = getattr(ui, "app", None)
-            if app is None:
-                return
-            try:
-                from . import hotkeys
-                aid = hotkeys.spec_to_action(spec)
-                # 走宿主的日志口：这一路出问题时能一眼看出「键到了没 / 绑了没」
-                from .web_host import _log as _hlog
-                _hlog(f"hot {spec} -> {aid or '未绑定'}")
-            except Exception as e:
-                from . import swallow
-                swallow.note("web_shell.hotkey", e)
-                return
-            if aid:
-                try:
-                    ui.after(0, lambda a=aid: hotkeys.run_action(app, a))
-                except Exception as e:
-                    from . import swallow
-                    swallow.note("web_shell.hotkey_run", e, level=swallow.MANUAL)
-                # 全局搜索：除聚焦指令框外，把壳层命令面板一并弹出来
-                if aid == "search":
-                    try:
-                        host = (st or {}).get("host")
-                        if host is not None and hasattr(host, "js"):
-                            host.js("window.__xyOpenCommandPanel&&window.__xyOpenCommandPanel()")
-                    except Exception:
-                        pass
-            else:
-                try:
-                    app.log(f"网页按键 {spec} 未绑定动作", "info")
-                except Exception as e:
-                    from . import swallow
-                    swallow.note("web_shell.hotkey_log", e)
             return
         fn = _OPEN_MAP.get(text)
         if not fn:
@@ -244,8 +269,105 @@ def _create(ui):
         st["host"] = host
     except Exception:
         return None
+    global _UI
+    _UI = ui
     ui._web_shell_state = st
     return st
+
+
+def _ensure_bhost(ui):
+    """懒起第二 WebView2 实例（内嵌浏览器独立视图）。
+
+    复用主壳 WebHost 的嵌入 SetParent、尺寸跟随、首帧闸、消息桥、空闲闸门、崩溃自愈；
+    独立用户数据目录、cdp_port=0 不开调试端口，与主壳实例隔离。
+    """
+    st = _state(ui)
+    if st is None:
+        return None
+    if st.get("bhost") is not None:
+        return st["bhost"]
+
+    def on_b_ready(ok: bool, err: str) -> None:
+        st["bready"] = ok
+
+    def on_b_message(text: str) -> None:
+        # 第二实例主页发回业务页：退回业务层再切 iframe；其余消息只记录，不回灌主壳。
+        if text == "hb":
+            return
+        if text.startswith("probe:shop:"):
+            # 店铺旁听探针回传：解析后落库（后台线程写 shop_page_metric）。
+            try:
+                import json as _json
+                payload = _json.loads(text[len("probe:shop:"):])
+                from . import probe_collector
+                probe_collector.record_shop_probe(payload)
+            except Exception as e:
+                swallow.note("web_shell.probe_shop", e)
+            return
+        if text.startswith("page:"):
+            bkey = text[len("page:"):].strip()
+            if bkey in _PAGE_URL:
+                ui.after(0, lambda k=bkey: (close_browser(ui), open_view(ui, k)))
+            return
+        with contextlib.suppress(Exception):
+            from .web_host import _log as _blog
+            _blog("browser-host " + text[:120])
+
+    try:
+        runtime = _RUNTIME if (_RUNTIME / "msedgewebview2.exe").exists() else None
+        bhost = WebHost(
+            ui, _DOCS, _BROWSER_STORAGE,
+            webview2_runtime=runtime,
+            ready_cb=on_b_ready, on_message=on_b_message,
+            entry=_BROWSER_HOME, cdp_port=0, with_toolbar=True, enable_probe=True)
+        bhost.start()
+        st["bhost"] = bhost
+        # 起身后先藏起：等用户切到浏览器视图再 show，避免盖在业务层上
+        with contextlib.suppress(Exception):
+            bhost.hide()
+    except Exception as exc:
+        from . import swallow
+        swallow.note("web_shell.bhost_ensure", exc)
+        return None
+    return st["bhost"]
+
+
+def open_browser(ui) -> bool:
+    """切到内嵌浏览器视图：主壳保持显示，第二实例只铺右侧主区（侧边栏留在左）。"""
+    st = _state(ui)
+    if not st or st.get("failed"):
+        return False
+    bh = _ensure_bhost(ui)
+    if bh is None:
+        return False
+    # 主壳不隐藏：左侧 180px 侧边栏一直在原处，第二实例只盖红线右侧的主内容区。
+    bh.show()
+    cv = getattr(ui, "home", None)
+    if cv is not None:
+        with contextlib.suppress(Exception):
+            w, h = cv.winfo_width(), cv.winfo_height()
+            if w >= 80 and h >= 80:
+                bw = max(80, int(w) - _SIDEBAR_W)
+                bh.resize(_SIDEBAR_W, 0, bw, int(h))
+                st["bgeo"] = (_SIDEBAR_W, 0, bw, int(h))
+    st["bvisible"] = True
+    st["page"] = "browser"
+    return True
+
+
+def close_browser(ui) -> bool:
+    """从浏览器视图退回业务层：藏第二实例；主壳全程未藏，无需重新 show。"""
+    st = _state(ui)
+    if not st:
+        return False
+    bh = st.get("bhost")
+    if bh is not None:
+        with contextlib.suppress(Exception):
+            bh.hide()
+    st["bvisible"] = False
+    if st.get("page") == "browser":
+        st["page"] = "selection"
+    return True
 
 
 def _open_settings(ui):
@@ -317,7 +439,7 @@ def sync_geometry(ui) -> None:
     看着就是"跟不上的卡"。尺寸同步本身只是一次 SetWindowPos，很便宜。
     """
     st = _state(ui)
-    if not st or st.get("failed") or not st.get("visible"):
+    if not st or st.get("failed"):
         return
     host = st.get("host")
     cv = getattr(ui, "home", None)
@@ -332,12 +454,20 @@ def sync_geometry(ui) -> None:
     except Exception:
         return
     geo = (0, 0, int(w), int(h))
-    if st.get("geo") != geo:
+    if st.get("visible") and st.get("geo") != geo:
         try:
             host.resize(*geo)
             st["geo"] = geo
         except Exception:
             pass
+    bh = st.get("bhost")
+    if bh is not None and st.get("bvisible"):
+        with contextlib.suppress(Exception):
+            bw = max(80, int(w) - _SIDEBAR_W)
+            bgeo = (_SIDEBAR_W, 0, bw, int(h))
+            if st.get("bgeo") != bgeo:
+                bh.resize(*bgeo)
+                st["bgeo"] = bgeo
 
 
 def open_view(ui, key: str) -> bool:
@@ -358,12 +488,27 @@ def open_view(ui, key: str) -> bool:
     st["page"] = key
     with contextlib.suppress(Exception):
         host.js("xyOpenView('%s')" % key)
+    # 切页先出画面、再灌数据：hydrate 要查库 + 拼 JSON + 注入，
+    # 同步跑会把这一下压在切页那一帧前面（实测选品页顿 94ms、利润页 67ms）。
+    # 这里挪到切完 90ms 之后再跑，画面先行，数据随后补上；切走前要复核没切走。
+    def _later() -> None:
+        try:
+            if _state(ui).get("page") != key:
+                return                      # 这 90ms 里又切走了，别再灌旧页
+            from . import web_actions
+            t0 = time.perf_counter()
+            web_actions.hydrate(ui, key)
+            cost = (time.perf_counter() - t0) * 1000
+            if cost > 40:
+                from . import app_log
+                app_log.info("切页回灌 %s 用了 %.0fms（切页本身已先行）" % (key, cost))
+        except Exception as exc:
+            from . import swallow
+            swallow.note("web_shell.open_view_hydrate", exc)
     try:
-        from . import web_actions
-        web_actions.hydrate(ui, key)
-    except Exception as exc:
-        from . import swallow
-        swallow.note("web_shell.open_view_hydrate", exc)
+        ui.after(90, _later)
+    except Exception:
+        _later()
     return True
 
 
@@ -412,6 +557,9 @@ def refresh_hydrate(ui) -> None:
         return
     try:
         from . import web_actions
+        if key == "products":
+            # 跑完一轮/删过东西，库真的变了：先作废缓存，否则会推旧行
+            web_actions._drop_lib_cache(ui)
         web_actions.hydrate(ui, key)
     except Exception:
         pass
@@ -441,6 +589,13 @@ def set_visible(ui, visible: bool) -> None:
         _ambient(ui, False)
     with contextlib.suppress(Exception):
         (st["host"].show if visible else st["host"].hide)()
+    bh = st.get("bhost")
+    if bh is not None:
+        with contextlib.suppress(Exception):
+            if visible and st.get("bvisible"):
+                bh.show()
+            else:
+                bh.hide()
     if not visible:
         _ambient(ui, True)
 
@@ -453,3 +608,7 @@ def shutdown(ui) -> None:
             st["host"].stop()
         except Exception:
             pass
+    bh = (st or {}).get("bhost")
+    if bh is not None:
+        with contextlib.suppress(Exception):
+            bh.stop()

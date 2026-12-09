@@ -531,6 +531,8 @@ def hydrate(ui: Any, key: str) -> None:
             from . import policy_watch
             payload = {"rows": policy_watch.list_policies(), "stats": policy_watch.stats()}
             host.js_when_ready(_body("__hydratePolicy", payload))
+        elif key == "settings":
+            host.js_when_ready(_body("__hydrateSettings", _settings_payload()))
     except Exception as exc:
         app_log.error("web-hydrate", exc, key)
 
@@ -1529,6 +1531,116 @@ def _open_tiktok(ui: Any, payload: Dict[str, Any]) -> None:
         toast(ui, "打开浏览器失败：%s" % exc, "error")
 
 
+# ------------------------------------------------------------- 设置页：存储与浏览器配置
+
+def _storage_sections() -> List[Dict[str, Any]]:
+    """设置页列出的文件产物类别（选择器仓库/元素库在数据库里，不进文件清理）。"""
+    from .config import RUNTIME_DIR
+    from .selection_data import IMAGE_DIR, OUTPUT_DIR
+    return [
+        {"key": "images", "label": "商品主图", "dir": str(IMAGE_DIR), "clean": "images"},
+        {"key": "exports", "label": "导出快照", "dir": str(OUTPUT_DIR), "clean": "exports"},
+        {"key": "logs", "label": "运行日志", "dir": str(RUNTIME_DIR / "logs"), "clean": "logs"},
+        {"key": "failures", "label": "失败截图", "dir": str(RUNTIME_DIR / "failures"), "clean": "failures"},
+        {"key": "tmp", "label": "临时文件", "dir": str(RUNTIME_DIR / "tmp"), "clean": "tmp"},
+        {"key": "browser_cache", "label": "浏览器缓存", "dir": str(RUNTIME_DIR / "browser_data"), "clean": "browser_cache"},
+    ]
+
+
+def _settings_payload() -> Dict[str, Any]:
+    """组装设置页数据：各目录路径 + 文件数/体积 + 当前浏览器连接配置。"""
+    from . import cache_cleaner
+    from .config import load_config
+    stats = cache_cleaner.stats()
+    bc = cache_cleaner.browser_cache_stats()
+    sections: List[Dict[str, Any]] = []
+    for s in _storage_sections():
+        if s["clean"] == "browser_cache":
+            st = {"files": bc["files"], "mb": bc["mb"]}
+        else:
+            st = stats.get(s["clean"]) or {"files": 0, "mb": 0.0}
+        sections.append({**s, "files": float(st.get("files", 0)), "mb": float(st.get("mb", 0))})
+    b = (load_config().get("browser") or {})
+    return {"sections": sections, "browser": {
+        "proxy": str(b.get("proxy") or ""),
+        "profile": str(b.get("profile") or ""),
+        "user_agent": str(b.get("user_agent") or ""),
+        "call_timeout": str(b.get("call_timeout") or ""),
+    }}
+
+
+def _settings_push(ui: Any) -> None:
+    """把设置页数据回灌到当前设置页 iframe。"""
+    host = _host(ui)
+    if host is None:
+        return
+    data = json.dumps(_settings_payload(), ensure_ascii=False)
+    host.js_when_ready(
+        "try{if(window.xyHydrate){window.xyHydrate('settings',%s);}}catch(e){}" % data)
+
+
+def _settings_clean(ui: Any, payload: Dict[str, Any]) -> None:
+    """按类别清理文件产物；浏览器缓存只清可再生 Cache，不碰 Cookie 与登录资料。"""
+    keys = payload.get("keys") or []
+    if keys == ["all"]:
+        keys = [s["key"] for s in _storage_sections()]
+    secs = {s["key"]: s for s in _storage_sections()}
+    keys = [k for k in keys if k in secs]
+    if not keys:
+        toast(ui, "没有可清理的类别。", "warn")
+        return
+
+    def work() -> None:
+        from . import cache_cleaner, selection_store
+        deleted = 0
+        freed = 0.0
+        errs: List[str] = []
+        for k in keys:
+            clean = secs[k]["clean"]
+            try:
+                if clean == "browser_cache":
+                    r = cache_cleaner.clean_browser_cache()
+                else:
+                    r = cache_cleaner.clean([clean])
+                    if clean == "images":
+                        # 图片目录再扫一遍，删掉没被任何在售/回收站商品引用的孤儿图
+                        selection_store.cleanup_orphan_images()
+                deleted += int(r.get("deleted", 0))
+                freed += float(r.get("mb", 0))
+            except Exception as e:
+                errs.append(str(e)[:80])
+                swallow.note("web-settings-clean", e)
+
+        def done() -> None:
+            if errs:
+                toast(ui, f"清理完成 {deleted} 项，部分失败：{'; '.join(errs[:2])}", "warn")
+            else:
+                toast(ui, f"已清理 {deleted} 个文件，释放 {freed:.1f} MB。", "ok")
+            _settings_push(ui)
+        _after(ui, 0, done)
+
+    threading.Thread(target=work, daemon=True, name="settings-clean").start()
+
+
+def _settings_save_browser(ui: Any, payload: Dict[str, Any]) -> None:
+    """保存浏览器连接配置（代理 / profile / UA / 超时），规整后落 config.json。"""
+    from . import browser as _b
+    from .config import load_config, save_config
+    cfg = load_config()
+    norm = _b.normalize_browser_cfg(payload or {}, defaults=cfg.get("browser") or {})
+    cfg.setdefault("browser", {}).update(norm)
+    save_config(cfg)
+    toast(ui, "浏览器连接配置已保存；下次启动内置浏览器时生效。", "ok")
+    _settings_push(ui)
+
+
+def _settings_open_dir(ui: Any, payload: Dict[str, Any]) -> None:
+    """在系统资源管理器打开对应产物目录。"""
+    sec = next((s for s in _storage_sections() if s["key"] == payload.get("key")), None)
+    if sec:
+        webbrowser.open(sec["dir"])
+
+
 # ------------------------------------------------------------- 占位动作
 
 # ------------------------------------------------------------- 分发
@@ -1573,6 +1685,11 @@ _ACTIONS: Dict[str, Callable[[Any, Dict[str, Any]], None]] = {
     "policy_refresh": lambda ui, p: _policy_refresh(ui, p),
     "policy_read": lambda ui, p: _policy_read(ui, p),
     # 店铺真实数据
+    # 设置页
+    "settings_clean": lambda ui, p: _settings_clean(ui, p),
+    "settings_save_browser": lambda ui, p: _settings_save_browser(ui, p),
+    "settings_open_dir": lambda ui, p: _settings_open_dir(ui, p),
+    "settings_stats": lambda ui, p: _settings_push(ui),
 }
 
 

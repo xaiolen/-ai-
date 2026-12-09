@@ -148,14 +148,21 @@ BROWSER_CACHE_NAMES = ("cache", "code cache", "gpucache", "dawncache")
 
 
 def _browser_cache_dirs(base: Path | None = None) -> List[Path]:
-    base = base or (RUNTIME / "browser_data")
-    if not base.exists():
-        return []
+    if base is not None:
+        bases = [base]
+    else:
+        # 旧独立宿主目录 + 主壳/第二实例两套 WebView2 UserData，缓存目录都扫。
+        bases = [RUNTIME / "browser_data",
+                 RUNTIME / "webview2" / "web_storage",
+                 RUNTIME / "webview2" / "browser_storage"]
     out: List[Path] = []
     try:
-        for d in base.rglob("*"):
-            if d.is_dir() and d.name.lower() in BROWSER_CACHE_NAMES:
-                out.append(d)
+        for b in bases:
+            if not b.exists():
+                continue
+            for d in b.rglob("*"):
+                if d.is_dir() and d.name.lower() in BROWSER_CACHE_NAMES:
+                    out.append(d)
     except Exception:
         pass
     return out
@@ -181,12 +188,14 @@ def clean_browser_cache() -> Dict[str, object]:
 
     仅用于浏览器未打开时；浏览器正在运行时请用 BrowserService.clear_cache()。
     """
-    base = RUNTIME / "browser_data"
-    if not base.exists():
+    bases = [RUNTIME / "browser_data",
+             RUNTIME / "webview2" / "web_storage",
+             RUNTIME / "webview2" / "browser_storage"]
+    if not any(b.exists() for b in bases):
         return {"deleted": 0, "mb": 0, "note": "没有浏览器数据"}
     deleted = 0
     freed = 0
-    for d in _browser_cache_dirs(base):
+    for d in _browser_cache_dirs():
         for p in _files(d):
             try:
                 freed += p.stat().st_size

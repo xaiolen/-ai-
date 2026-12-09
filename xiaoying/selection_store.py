@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
-from .selection_data import FIELDS, OUTPUT_DIR, csv_cell, num, estimate_profit
+from .selection_data import FIELDS, OUTPUT_DIR, IMAGE_DIR, csv_cell, num, estimate_profit
 from . import data_source
 from . import app_log
 
@@ -1889,6 +1889,65 @@ def _migrate_v7(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version=7")
 
 
+def _payload_image(payload_json: str) -> str:
+    """从记录 payload_json 取主图本地路径；取不到返回空串。"""
+    try:
+        d = json.loads(payload_json or "{}")
+    except Exception:
+        return ""
+    if not isinstance(d, dict):
+        return ""
+    return str(d.get("主图") or d.get("image") or "")
+
+
+def _image_local_path(raw: Any) -> Optional[Path]:
+    """把记录里的图片字段解析成 IMAGE_DIR 内的本地文件 Path。
+
+    http/https/data/虚拟域名之外的本地路径才认；越出图片目录的一律拒绝，
+    避免删库时误删别的产物。URL 在线图不落盘，返回 None。
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low.startswith(("http://", "https://", "data:", "//")):
+        return None
+    if "xiaoying.img" in low:
+        name = s.replace("\\", "/").rstrip("/").split("/")[-1]
+        if not name:
+            return None
+        cand = IMAGE_DIR / name
+        return cand if cand.exists() else None
+    p = Path(s)
+    if not p.is_absolute():
+        p = IMAGE_DIR / s
+    try:
+        p = p.resolve()
+        base = IMAGE_DIR.resolve()
+    except Exception:
+        return None
+    if p == base or base in p.parents:
+        return p
+    return None
+
+
+def _referenced_image_paths(conn: sqlite3.Connection, include_trash: bool = False) -> set:
+    """收集 products（可选回收站 deleted_products）记录正在引用的本地图片路径。"""
+    used: set = set()
+    tables = ["products"] + (["deleted_products"] if include_trash else [])
+    for table in tables:
+        try:
+            rows = conn.execute(f"SELECT image, payload_json FROM {table}").fetchall()
+        except Exception:
+            continue
+        for image, payload in rows:
+            for raw in (image, _payload_image(payload or "")):
+                p = _image_local_path(raw)
+                if p is not None:
+                    used.add(str(p))
+    return used
+
+
 def delete_products(items: List[Tuple[str, str]]) -> int:
     """按 (platform, product_key) 从本机商品库删除，返回实际处理的条数。
 
@@ -1902,9 +1961,10 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
     try:
         now = _now()
         done: List[Tuple[str, str]] = []
+        to_unlink: set = set()
         for p, k in todo:
             row = conn.execute(
-                "SELECT payload_json FROM products WHERE platform=? AND product_key=?",
+                "SELECT image, payload_json FROM products WHERE platform=? AND product_key=?",
                 (p, k)).fetchone()
             if not row:
                 # 前端缓存里可能留着旧的 product_key（同一商品重采后 key 会变），
@@ -1912,7 +1972,7 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
                 pid = str(k).split("|")[0]
                 if pid:
                     row = conn.execute(
-                        "SELECT payload_json FROM products WHERE platform=? AND product_key LIKE ?",
+                        "SELECT image, payload_json FROM products WHERE platform=? AND product_key LIKE ?",
                         (p, pid + "|%")).fetchone()
                     if row:
                         k = str(conn.execute(
@@ -1920,11 +1980,16 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
                             (p, pid + "|%")).fetchone()[0])
             if not row:
                 continue
+            img_raw, payload = row[0], row[1]
+            for raw in (img_raw, _payload_image(payload or "")):
+                ip = _image_local_path(raw)
+                if ip is not None:
+                    to_unlink.add(str(ip))
             conn.execute(
                 "INSERT INTO deleted_products(platform, product_key, payload_json, deleted_at)"
                 " VALUES(?,?,?,?) ON CONFLICT(platform, product_key) DO UPDATE SET"
                 " payload_json=excluded.payload_json, deleted_at=excluded.deleted_at",
-                (p, k, row[0], now))
+                (p, k, payload, now))
             done.append((p, k))
         n = 0
         for p, k in done:
@@ -1932,11 +1997,52 @@ def delete_products(items: List[Tuple[str, str]]) -> int:
                 "DELETE FROM products WHERE platform=? AND product_key=?", (p, k))
             n += max(0, int(cur.rowcount or 0))
         conn.commit()
+        # 立即删图口径：删库后把这些本地图清掉；仍被其它在售商品引用的同图保留，
+        # 避免一款多图复用的时候误删还在用的主图。
+        still_used = _referenced_image_paths(conn, include_trash=False)
+        for ip in to_unlink:
+            if ip in still_used:
+                continue
+            try:
+                Path(ip).unlink()
+            except Exception as e:
+                swallow.note("selection_store.delete_products_image", e)
         # 返回真的删掉几条：executemany 的 rowcount 会把「参数条数」当结果（实测删 0 行也报 1），
         # 所以改成逐条 DELETE 累加，数字必须和库里的变化对得上。
         return n
     finally:
         conn.close()
+
+
+def cleanup_orphan_images() -> Dict[str, Any]:
+    """扫图片目录，删掉没被任何在售商品（含回收站）引用的孤儿图。
+
+    返回 {deleted, mb, orphans}；回收站引用的图保留，撤销还能恢复。
+    """
+    init_db()
+    if not IMAGE_DIR.exists():
+        return {"deleted": 0, "mb": 0.0, "orphans": 0}
+    conn = _connect()
+    try:
+        used = _referenced_image_paths(conn, include_trash=True)
+    finally:
+        conn.close()
+    deleted = 0
+    freed = 0
+    orphans = 0
+    for p in IMAGE_DIR.iterdir():
+        if not p.is_file():
+            continue
+        orphans += 1
+        try:
+            if str(p.resolve()) in used:
+                continue
+            freed += p.stat().st_size
+            p.unlink()
+            deleted += 1
+        except Exception as e:
+            swallow.note("selection_store.cleanup_orphan_images", e)
+    return {"deleted": deleted, "mb": round(freed / 1048576.0, 1), "orphans": orphans}
 
 
 def merge_duplicate(platform: str, keep_key: str, drop_key: str) -> Dict[str, Any]:

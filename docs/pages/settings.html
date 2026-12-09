@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小莹 · 设置</title>
+<style>
+:root{
+  --bg:#f5f5f7; --paper:#ffffff; --paper2:#fbfbfd; --paper3:#f2f2f5;
+  --ink:#1d1d1f; --ink2:#5f5f66; --ink3:#8e8e93;
+  --line:rgba(0,0,0,.08); --line2:rgba(0,0,0,.055); --line3:rgba(0,0,0,.16);
+  --sel:#0071e3; --ok:#1f8f4e; --warn:#b26b00; --bad:#d13b33;
+  --sh:0 1px 2px rgba(0,0,0,.04); --sh2:0 1px 2px rgba(0,0,0,.05);
+  --sans:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"SF Mono",ui-monospace,"Cascadia Code",Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;background:#f5f5f7;overflow:hidden;font-family:var(--sans);
+  -webkit-font-smoothing:antialiased;color:var(--ink)}
+#viewport{position:fixed;inset:0;display:flex}
+#stage{position:relative;width:100%;height:100%;flex:1;min-width:0;display:grid;grid-template-columns:180px 1fr;background:var(--bg)}
+.side{background:var(--paper2);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;padding:20px 14px 16px}
+.brand{display:flex;align-items:center;gap:11px;padding:0 6px 20px}
+.mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:var(--sel)}
+.mark i{font-style:normal;font-size:14px;font-weight:700;color:#fff}
+.brand b{font-size:14.5px;font-weight:600;letter-spacing:-.01em}
+.brand s{display:block;text-decoration:none;font-size:10.5px;color:var(--ink3);letter-spacing:1.2px;margin-top:2px}
+.navlab{font-size:10px;color:var(--ink3);letter-spacing:1.4px;padding:14px 8px 7px}
+.nav{display:flex;flex-direction:column;gap:1px}
+.nav button{display:flex;align-items:center;gap:10px;padding:9px 10px;border:0;background:transparent;cursor:pointer;
+  border-radius:10px;font-family:var(--sans);font-size:13.5px;color:var(--ink2);position:relative;transition:background .16s ease,color .16s ease}
+.nav button:hover{background:rgba(0,0,0,.04);color:var(--ink)}
+.nav button.on{background:var(--paper);color:var(--ink);border:0;font-weight:500;
+  box-shadow:0 1px 2px rgba(0,0,0,.06),0 0 0 .5px rgba(0,0,0,.05)}
+.nav svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.5;opacity:.8}
+.spacer{flex:1}
+
+.main{position:relative;overflow:auto;display:flex;flex-direction:column;gap:16px;padding:22px 26px 20px}
+.h1row{display:flex;align-items:flex-end;gap:18px}
+h1{font-size:23px;font-weight:600;letter-spacing:-.3px}
+.h1row .sp{margin-left:auto;display:flex;align-items:center;gap:10px}
+
+.card{background:var(--paper);border:1px solid var(--line);border-radius:14px;box-shadow:var(--sh);padding:16px 18px}
+.card .ch{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.card .ch h2{font-size:15px;font-weight:600}
+.card .ch .hint{font-size:11.5px;color:var(--ink3)}
+
+.btn{font-family:var(--sans);font-size:13px;padding:9px 16px;border-radius:999px;cursor:pointer;
+  border:1px solid var(--line3);background:var(--paper);color:var(--ink);box-shadow:var(--sh2);transition:.16s;white-space:nowrap}
+.btn.pri{background:var(--sel);color:#fff;border-color:var(--sel)}
+.btn.sm{font-size:12px;padding:7px 13px}
+.btn.danger{color:var(--bad);border-color:rgba(209,59,51,.32)}
+.btn.danger.armed{background:var(--bad);color:#fff;border-color:var(--bad)}
+.btn.gh{background:transparent;box-shadow:none}
+
+.rows{display:flex;flex-direction:column}
+.row{display:grid;grid-template-columns:150px 1fr 150px 176px;align-items:center;gap:14px;
+  padding:13px 2px;border-top:1px solid var(--line2)}
+.row:first-child{border-top:0}
+.row .label{font-size:13.5px;font-weight:500}
+.row .dir{font-family:var(--mono);font-size:11.5px;color:var(--ink2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .size{font-size:12.5px;color:var(--ink2);text-align:right}
+.row .ops{display:flex;justify-content:flex-end;gap:8px}
+
+.form{display:grid;grid-template-columns:1fr 1fr;gap:16px 22px;max-width:760px}
+.field{display:flex;flex-direction:column;gap:7px}
+.field.wide{grid-column:1 / -1}
+.field label{font-size:12.5px;color:var(--ink2)}
+.field .input{display:flex;align-items:center;gap:8px}
+.field input{width:100%;font-family:var(--sans);font-size:13px;color:var(--ink);
+  border:1px solid var(--line3);border-radius:9px;background:var(--paper2);padding:9px 12px;outline:none;transition:.15s}
+.field input:focus{border-color:var(--sel);background:var(--paper)}
+.field .note{font-size:11px;color:var(--ink3)}
+.form .actions{grid-column:1 / -1;display:flex;gap:10px;align-items:center}
+
+.empty{padding:26px 0;text-align:center;color:var(--ink3);font-size:12.5px}
+</style>
+</head>
+<body data-nav="settings">
+<div id="viewport">
+<div id="stage">
+  <aside class="side">
+    <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b></div></div>
+    <div class="navlab">主菜单</div>
+    <nav class="nav" id="nav"></nav>
+    <div class="spacer"></div>
+  </aside>
+
+  <main class="main">
+    <div>
+      <div class="h1row">
+        <h1>设置</h1>
+        <div class="sp">
+          <button class="btn danger sm" id="clean-all">全部清理</button>
+        </div>
+      </div>
+    </div>
+
+    <section class="card">
+      <div class="ch"><h2>存储与落盘路径</h2></div>
+      <div class="rows" id="storage-rows"><div class="empty">正在读取目录占用…</div></div>
+    </section>
+
+    <section class="card">
+      <div class="ch"><h2>浏览器连接配置</h2><span class="hint">保存后下次启动内置浏览器时生效</span></div>
+      <div class="form">
+        <div class="field">
+          <label>代理地址（留空直连）</label>
+          <div class="input"><input id="cfg-proxy" type="text" placeholder="http://127.0.0.1:7890" autocomplete="off"></div>
+        </div>
+        <div class="field">
+          <label>登录资料目录名</label>
+          <div class="input"><input id="cfg-profile" type="text" placeholder="default" autocomplete="off"></div>
+          <div class="note">多个配置用不同目录名区分，登录态各自保留</div>
+        </div>
+        <div class="field wide">
+          <label>User-Agent（留空用内置默认）</label>
+          <div class="input"><input id="cfg-ua" type="text" placeholder="Mozilla/5.0 …" autocomplete="off"></div>
+        </div>
+        <div class="field">
+          <label>调用超时（秒，5–120）</label>
+          <div class="input"><input id="cfg-timeout" type="number" min="5" max="120" step="1" placeholder="30"></div>
+        </div>
+        <div class="actions">
+          <button class="btn pri sm" id="cfg-save">保存配置</button>
+          <span class="note" id="cfg-note"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</div>
+
+<script>
+(function(){
+  function el(id){ return document.getElementById(id); }
+  function post(msg){
+    try{
+      if(window.__xyHostPost){ window.__xyHostPost(msg); return; }
+      if(window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+    }catch(e){}
+  }
+  function fmtSize(mb){ mb = Number(mb) || 0; return mb >= 1024 ? (mb/1024).toFixed(2) + ' GB' : mb.toFixed(1) + ' MB'; }
+  function fmtFiles(n){ n = Number(n) || 0; return n + ' 个文件'; }
+
+  var ARMED = {};
+  function arm(btn, keys){
+    var k = keys.join('|');
+    if(ARMED[k]){
+      post('act:settings_clean:' + JSON.stringify({keys:keys}));
+      resetArm(btn, k);
+      return;
+    }
+    ARMED[k] = true;
+    var old = btn.textContent;
+    btn.classList.add('armed');
+    btn.textContent = '确认清理';
+    setTimeout(function(){ resetArm(btn, k); }, 3000);
+  }
+  function resetArm(btn, k){
+    if(ARMED[k]){ delete ARMED[k]; btn.classList.remove('armed'); }
+    if(btn.dataset.restore) btn.textContent = btn.dataset.restore;
+  }
+
+  function render(sections){
+    var box = el('storage-rows');
+    if(!sections || !sections.length){ box.innerHTML = '<div class="empty">暂无产物目录</div>'; return; }
+    box.innerHTML = '';
+    sections.forEach(function(s){
+      var row = document.createElement('div'); row.className = 'row';
+      var lab = document.createElement('div'); lab.className = 'label'; lab.textContent = s.label;
+      var dir = document.createElement('div'); dir.className = 'dir'; dir.textContent = s.dir; dir.title = s.dir;
+      var size = document.createElement('div'); size.className = 'size'; size.textContent = fmtFiles(s.files) + ' · ' + fmtSize(s.mb);
+      var ops = document.createElement('div'); ops.className = 'ops';
+
+      var open = document.createElement('button'); open.className = 'btn gh sm'; open.textContent = '打开目录';
+      open.addEventListener('click', function(){ post('act:settings_open_dir:' + JSON.stringify({key:s.key})); });
+
+      var clean = document.createElement('button'); clean.className = 'btn danger sm'; clean.dataset.restore = '清理';
+      clean.textContent = '清理';
+      clean.addEventListener('click', function(){ arm(clean, [s.key]); });
+
+      ops.appendChild(open); ops.appendChild(clean);
+      row.appendChild(lab); row.appendChild(dir); row.appendChild(size); row.appendChild(ops);
+      box.appendChild(row);
+    });
+  }
+
+  function fillBrowser(b){
+    b = b || {};
+    el('cfg-proxy').value = b.proxy || '';
+    el('cfg-profile').value = b.profile || '';
+    el('cfg-ua').value = b.user_agent || '';
+    el('cfg-timeout').value = b.call_timeout || '';
+  }
+
+  window.__hydrateSettings = function(data){
+    data = data || {};
+    render(data.sections);
+    fillBrowser(data.browser);
+  };
+
+  el('clean-all').addEventListener('click', function(){ arm(this, ['all']); });
+
+  el('cfg-save').addEventListener('click', function(){
+    var payload = {
+      proxy: el('cfg-proxy').value.trim(),
+      profile: el('cfg-profile').value.trim(),
+      user_agent: el('cfg-ua').value.trim(),
+      call_timeout: el('cfg-timeout').value.trim()
+    };
+    post('act:settings_save_browser:' + JSON.stringify(payload));
+  });
+
+  window.__xyPost = function(m){
+    try{
+      if(window.__xyHostPost){ window.__xyHostPost(m); return; }
+      if(window.chrome && window.chrome.webview) window.chrome.webview.postMessage(m);
+    }catch(e){}
+  };
+  window.__xyToast = function(msg, kind){
+    var wrap = el('xy-toast-wrap') || (function(){ var d=document.createElement('div'); d.id='xy-toast-wrap'; document.body.appendChild(d); return d; })();
+    var t = document.createElement('div'); t.className='xy-toast '+(kind||'info');
+    t.textContent = String(msg==null?'':msg); wrap.appendChild(t);
+    setTimeout(function(){ t.style.opacity='0'; setTimeout(function(){ t.remove(); },260); }, 3600);
+  };
+})();
+</script>
+<script src="../js/xy-nav.js" defer></script>
+</body>
+</html>

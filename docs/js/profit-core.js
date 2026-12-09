@@ -292,8 +292,26 @@
       padding: [8, 11], textStyle: { color: INK, fontSize: 12, fontFamily: FONT },
       extraCssText: 'box-shadow:0 10px 28px -14px rgba(0,0,0,.22);border-radius:10px' };
   }
+  /* echarts 按需懒加载：首帧不解析 1.03MB 图表包，首次需要图表时再注入；就绪后注册主题。
+     加载期间 chart() 返回 null，文字/数字照常渲染，图表待就绪后补画。 */
+  var _echartsPromise = null;
+  function ensureEcharts() {
+    if (window.echarts) return Promise.resolve(window.echarts);
+    if (_echartsPromise) return _echartsPromise;
+    _echartsPromise = new Promise(function (resolve) {
+      var s = document.createElement('script');
+      s.src = '../js/echarts.min.js?v=3.24.99';
+      s.onload = function () {
+        try { if (window.__xyRegisterEchartsTheme) window.__xyRegisterEchartsTheme(); } catch (e) {}
+        resolve(window.echarts || null);
+      };
+      s.onerror = function () { resolve(null); };
+      document.head.appendChild(s);
+    });
+    return _echartsPromise;
+  }
   function chart(id) {
-    var e = el(id); if (!e) return null;
+    var e = el(id); if (!e || !window.echarts) return null;
     if (!CHARTS[id]) CHARTS[id] = echarts.init(e, null, { renderer: 'canvas', devicePixelRatio: Math.min(2, devicePixelRatio || 1) });
     return CHARTS[id];
   }
@@ -593,7 +611,7 @@
     }
     loadTax(applyTax);
     /* 开着软件也会每 6 小时自动同步一次，长时间不关也能拿到最新税率 */
-    setInterval(function () { if (taxSrc()) loadTax(applyTax); }, 6 * 3600 * 1000);
+    setInterval(function () { if (!document.hidden && taxSrc()) loadTax(applyTax); }, 6 * 3600 * 1000);
     var sbtn = el('pf-taxsrc');
     if (sbtn) sbtn.addEventListener('click', openTaxSrc);
 
@@ -602,6 +620,8 @@
       window.__pz = setTimeout(function () { Object.keys(CHARTS).forEach(function (k) { CHARTS[k].resize(); }); }, 120);
     });
     setTimeout(function () { Object.keys(CHARTS).forEach(function (k) { CHARTS[k].resize(); }); }, 60);
+    /* echarts 懒加载就绪后补画一次图表；未就绪期间文字数字已正常显示 */
+    ensureEcharts().then(function () { drawHead(); });
   }
 
   /* 与宿主共用：切页、toast、心跳 */

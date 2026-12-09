@@ -219,7 +219,7 @@ class AutopilotDialog:
         self.btn_start.configure(state="disabled")
         self.btn_stop.configure(state="normal")
         self.status.configure(text=f"运行中：{len(goals)} 个任务 · 目标 {mode}", fg=theme.C["ok"])
-        threading.Thread(target=self._worker, args=(ap, goals), daemon=True).start()
+        threading.Thread(target=self._worker, args=(ap, goals), name="autopilot-worker", daemon=True).start()
 
     def _worker(self, ap: Autopilot, goals: list[str]) -> None:
         result = ap.run_queue(goals, max_steps=int(float(self.steps.get() or 20)),

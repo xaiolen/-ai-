@@ -109,11 +109,16 @@ def _env_block() -> List[str]:
     cpu = os.environ.get("NUMBER_OF_PROCESSORS", "?")
     ln.append(f"  CPU 逻辑核 {cpu}  ·  {platform.processor() or ''}")
     try:
-        # 传目录时 shutil 取到过错的卷（实测报成 0.8GB），按盘符根目录查才对
-        probe = str(Path(str(ROOT)).drive) or str(ROOT)
-        du = shutil.disk_usage(probe)
-        free_gb = du.free / 1048576 ** 2
-        total_gb = du.total / 1048576 ** 2
+        # 优先按安装目录实际路径查所在卷；裸盘符（"D:"）在受限进程可能解析到错误卷，
+        # 目录路径失败时再回退盘符根目录。
+        probe = str(ROOT)
+        try:
+            du = shutil.disk_usage(probe)
+        except Exception:
+            probe = str(Path(str(ROOT)).drive) + "\\"
+            du = shutil.disk_usage(probe)
+        free_gb = du.free / 1073741824
+        total_gb = du.total / 1073741824
         ln.append(f"  磁盘（安装盘）剩余 {free_gb:.1f}GB / 共 {total_gb:.1f}GB")
     except Exception as e:
         ln.append(f"  磁盘读取失败 {e}")
@@ -122,6 +127,7 @@ def _env_block() -> List[str]:
 
 def _mem_gb() -> float:
     try:
+        import ctypes
         import ctypes.wintypes as wt
 
         class MEMORYSTATUSEX(ctypes.Structure):
@@ -137,7 +143,7 @@ def _mem_gb() -> float:
         m = MEMORYSTATUSEX()
         m.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
         ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
-        return round(m.ullTotalPhys / 1048576 ** 2, 1)
+        return round(m.ullTotalPhys / 1073741824, 1)
     except Exception:
         return -1.0
 
@@ -221,6 +227,31 @@ def _runtime_block() -> List[str]:
     return out
 
 
+def _thread_block() -> List[str]:
+    """线程水位只读采集：总数/daemon 数、未命名清单、归属分组。只观测，不改调度。"""
+    import threading
+    out: List[str] = []
+    try:
+        ths = threading.enumerate()
+        daemon = sum(1 for t in ths if t.daemon)
+        unnamed = [t.name for t in ths if not t.name or t.name.startswith("Thread-")]
+        out.append(f"  线程水位：共 {len(ths)}（daemon {daemon}，前台 {len(ths) - daemon}）")
+        if unnamed:
+            out.append("  未命名线程：" + ", ".join(unnamed[:12]))
+        groups: Dict[str, int] = {}
+        for t in ths:
+            nm = t.name or ""
+            key = nm.split("-")[0] if "-" in nm else nm
+            if key:
+                groups[key] = groups.get(key, 0) + 1
+        if groups:
+            top = sorted(groups.items(), key=lambda x: -x[1])[:10]
+            out.append("  归属分组：" + "，".join(f"{k} {v}" for k, v in top))
+    except Exception as e:
+        out.append(f"  线程水位采集失败：{type(e).__name__} {e}")
+    return out
+
+
 def build(open_after: bool = False) -> Optional[Path]:
     cfg = load_config()
     lines = [f"小莹AI 诊断包 · v{__version__}",
@@ -235,6 +266,7 @@ def build(open_after: bool = False) -> Optional[Path]:
     lines += env
     lines += ["", "【显卡】"] + _gpu_block()
     lines += ["", "【运行库与功能状态】"] + _runtime_block()
+    lines += ["", "【线程水位】"] + _thread_block()
     lines += ["", "【配置摘要（凭据已打码）】"] + _cfg_digest(cfg)
     lines += ["", "【日志尾部】"] + _log_tails()
     try:

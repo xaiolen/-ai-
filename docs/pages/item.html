@@ -47,9 +47,7 @@ window.__xyItem = function(data){
   };
   if(!info.key){
     document.getElementById('xid-page').innerHTML =
-      '<div style="font-size:13px;color:#a1a1a6;line-height:1.9">'
-      + '这个页面要带商品参数才打得开。<br>'
-      + '正常入口是「商品库」里双击一行，详情会在右侧抽屉里展开。</div>';
+      '<div style="font-size:13px;color:#a1a1a6;line-height:1.9">从商品库双击一行打开详情</div>';
     return;
   }
   if(window.xyItem) window.xyItem.mountPage(info);

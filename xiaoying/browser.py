@@ -27,6 +27,9 @@ from typing import Any, Dict, Optional
 from .config import ROOT
 from . import secret_vault
 from . import swallow
+from .browser_js import (
+    STATE_JS, TEXT_JS, ROWS_JS, CLICK_JS, XPATH_CLICK_JS, XPATH_INPUT_JS,
+    INPUT_JS, PRESS_JS, PICK_JS, DOCK_JS)
 
 RUNTIME = ROOT / "runtime"
 INFO_PATH = RUNTIME / "browser_host.json"
@@ -340,11 +343,15 @@ class BrowserError(RuntimeError):
 
 
 class BrowserService:
+    """内嵌浏览器服务：指令改驱侧边栏第二实例（WebHost），不再拉起独立进程。
+
+    对外方法签名与旧独立进程封装保持兼容；底层命令走第二实例的命令队列与
+    求值回传通道。第二实例由 web_shell 懒起、内嵌在右侧主区，不另起窗口。
+    """
+
     _inst: Optional["BrowserService"] = None
 
     def __init__(self) -> None:
-        self._last_id = 0
-        self._proc: Optional[subprocess.Popen] = None
         self._call_lock = threading.RLock()
 
     @classmethod
@@ -353,88 +360,46 @@ class BrowserService:
             cls._inst = BrowserService()
         return cls._inst
 
+    # ------------------------------------------------------------ 后端取件
+    @staticmethod
+    def _ui():
+        from . import web_shell
+        return web_shell.current_ui()
+
+    @staticmethod
+    def _bh():
+        from . import web_shell
+        return web_shell.current_bhost()
+
+    @staticmethod
+    def _st():
+        from . import web_shell
+        return web_shell._state(web_shell.current_ui())
+
     # ------------------------------------------------------------ 生命周期
     def info(self) -> Dict[str, Any]:
-        return _read_json(INFO_PATH) or {}
+        st = self._st() or {}
+        return {"ready": bool(st.get("bready")), "pid": os.getpid()}
 
     def running(self) -> bool:
-        info = self.info()
-        return bool(info.get("ready")) and _pid_alive(int(info.get("pid") or 0))
+        st = self._st()
+        return bool(st and st.get("bhost") is not None and st.get("bready"))
 
     def start(self, url: str = DEFAULT_URL, timeout: float = 30.0) -> Dict[str, Any]:
-        if self.running():
-            return {"ok": True, "already": True, **self.info()}
-        RUNTIME.mkdir(parents=True, exist_ok=True)
-        # 先终止上一轮残留的浏览器宿主（可能已崩溃但 json 仍标 ready），
-        # 避免旧进程持有命令文件句柄导致新一轮写 tmp 被拒（WinError 5）。
-        old_pid = int(self.info().get("pid") or 0)
-        if old_pid and _pid_alive(old_pid):
-            try:
-                subprocess.run(["taskkill", "/PID", str(old_pid), "/F"],
-                               capture_output=True, timeout=8,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            except Exception as e:
-                swallow.note("browser:start:353", e)
-        for p in (CMD_PATH, RESP_PATH, INFO_PATH, LOCK_PATH, CANCEL_PATH,
-                  CMD_PATH.with_suffix(".json.tmp"), RESP_PATH.with_suffix(".json.tmp"),
-                  INFO_PATH.with_suffix(".json.tmp")):
-            # 旧宿主刚被 taskkill，句柄可能还没释放：WinError 32/5 等一下再删，
-            # 这是启动时的常态，不该记进异常账本（以前每次重启都刷一条 PermissionError）。
-            for attempt in range(3):
-                try:
-                    p.unlink()
-                    break
-                except FileNotFoundError:
-                    break
-                except PermissionError:
-                    if attempt >= 2:
-                        break
-                    time.sleep(0.15 * (attempt + 1))
-                except Exception as e:
-                    swallow.note("browser:start:360", e)
-                    break
-        py = ROOT / "py" / "pythonw.exe"
-        if not py.exists():
-            py = ROOT / "py" / "python.exe"
-        if not py.exists():
-            py = Path("pythonw.exe")
-        token = _ensure_token()
-        if not token:
-            return {"ok": False, "error": "浏览器命令 token 生成失败，拒绝启动无鉴权浏览器"}
-        # 浏览器配置：账号 profile → 独立存储目录；代理 host:port（非法/为空直连）。
-        try:
-            from . import config as _cfgmod
-            _bcfg = (_cfgmod.load_config().get("browser") or {})
-        except Exception:
-            _bcfg = {}
-        storage = profile_storage(_bcfg.get("profile") or "")
-        proxy = str(_bcfg.get("proxy") or "").strip()
-        ua = str(_bcfg.get("user_agent") or "").strip()
-        cmd = [str(py), str(HOST_SCRIPT), "--url", url,
-               "--storage", str(storage),
-               "--token", token]
-        if proxy_arg(proxy):
-            cmd.extend(["--proxy", proxy])
-        if ua:
-            cmd.extend(["--user-agent", ua])
-        # 运行时目录选错会让建标签直接抛 E_UNEXPECTED（详见 pick_webview2_runtime）
-        _rt = pick_webview2_runtime(ROOT)
-        if _rt:
-            cmd.extend(["--webview2-runtime", _rt])
-        self._proc = subprocess.Popen(
-            cmd, cwd=str(ROOT),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        deadline = time.time() + timeout
+        """起身第二实例（内嵌，不弹独立窗）；网页壳未就绪则明确失败，不回退旧进程。"""
+        ui = self._ui()
+        if ui is None:
+            return {"ok": False, "error": "网页壳未就绪，内嵌浏览器不可用"}
+        from . import web_shell
+        if not web_shell.open_browser(ui):
+            return {"ok": False, "error": "内嵌浏览器起身失败"}
+        deadline = time.time() + max(2.0, float(timeout))
         while time.time() < deadline:
-            info = self.info()
-            if info.get("ready") and _pid_alive(int(info.get("pid") or 0)):
-                return {"ok": True, **info}
-            if info.get("error"):
-                return {"ok": False, "error": describe_startup_error(info["error"])}
-            time.sleep(0.4)
-        return {"ok": False, "error": "内置浏览器启动超时", "pid": getattr(self._proc, "pid", 0)}
+            st = self._st() or {}
+            if st.get("bready"):
+                return {"ok": True, **self.info()}
+            time.sleep(0.2)
+        return {"ok": False, "error": "内嵌浏览器启动超时"}
 
     def ensure(self, url: str = DEFAULT_URL, timeout: float = 30.0) -> Dict[str, Any]:
         if self.running():
@@ -442,30 +407,22 @@ class BrowserService:
         return self.start(url, timeout)
 
     def close(self) -> Dict[str, Any]:
-        if not self.running():
-            return {"ok": True, "running": False}
-        try:
-            self.call("close", {}, timeout=8, auto_start=False)
-        except Exception as e:
-            swallow.note("browser:close:415", e)
-        pid = int(self.info().get("pid") or 0)
-        if pid and _pid_alive(pid):
-            try:
-                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=8)
-            except Exception as e:
-                swallow.note("browser:close:421", e)
-        # 收尾清掉命令/响应/取消残留，避免下次冷启动读到上一轮的脏响应。
-        for p in (CMD_PATH, RESP_PATH, CANCEL_PATH):
-            try:
-                p.unlink()
-            except Exception as e:
-                swallow.note("browser:close:427", e)
+        """藏起第二实例；不杀进程、不删登录态。"""
+        bh = self._bh()
+        if bh is not None:
+            with contextlib.suppress(Exception):
+                bh.hide()
         return {"ok": True, "running": False}
 
     def show(self) -> Dict[str, Any]:
-        return self.call("show", {}, timeout=10)
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "error": "内嵌浏览器未就绪"}
+        with contextlib.suppress(Exception):
+            bh.show()
+        return {"ok": True}
 
-    # ------------------------------------------------------------ 指令通道
+    # ------------------------------------------------------------ 求值通道
     def _default_timeout(self) -> float:
         """IPC 默认超时：取 config.browser.call_timeout，区间 5..120，失败兜底 20s。"""
         try:
@@ -473,215 +430,200 @@ class BrowserService:
             b = (_cfgmod.load_config().get("browser") or {})
             return _to_timeout(b.get("call_timeout"), 20.0)
         except Exception as e:
-            swallow.note("browser:_default_timeout:441", e)
+            swallow.note("browser:_default_timeout", e)
             return 20.0
 
+    def _eval(self, js: str, timeout: Optional[float] = None) -> Dict[str, Any]:
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "error": "内嵌浏览器未就绪"}
+        try:
+            return bh.eval_script_sync(js, timeout=max(2.0, float(timeout or 10.0)))
+        except Exception as e:
+            swallow.note("browser._eval", e)
+            return {"ok": False, "error": repr(e)[:200]}
+
+    def eval(self, js: str) -> Dict[str, Any]:
+        return self._eval(js, self._default_timeout())
+
+    # ------------------------------------------------------------ 指令分发（兼容旧 call 协议）
     def call(self, cmd: str, args: Optional[Dict[str, Any]] = None,
              timeout: Optional[float] = None, auto_start: bool = True) -> Dict[str, Any]:
-        if timeout is None:
-            timeout = self._default_timeout()
-        timeout = float(timeout)
-        with self._call_lock:
-            try:
-                with _cross_process_lock(LOCK_PATH, timeout=max(5.0, min(timeout, 30.0))):
-                    return self._call_locked(cmd, args, timeout, auto_start)
-            except TimeoutError as exc:
-                return {"ok": False, "error": str(exc), "cmd": cmd}
-
-    def _call_locked(self, cmd: str, args: Optional[Dict[str, Any]] = None,
-                     timeout: float = 20.0, auto_start: bool = True) -> Dict[str, Any]:
+        args = args or {}
         if auto_start and not self.running():
             st = self.ensure()
             if not st.get("ok"):
                 return st
-        token = _ensure_token()
-        if not token:
-            return {"ok": False, "error": "浏览器命令 token 不可用"}
-        self._last_id = max(self._last_id + 1, int(time.time() * 1000) % 2147483647)
-        cid = self._last_id
-        # 没有取消文件是常态（每次调用都先清一次），不能当异常记：
-        # 一轮 500 条会写几百条假异常，把真正的故障淹掉。
-        with contextlib.suppress(FileNotFoundError, PermissionError):
-            CANCEL_PATH.unlink()
-        _write_json(CMD_PATH, {"id": cid, "cmd": cmd, "args": args or {},
-                               "ts": time.time(), "sig": _cmd_sig(token, cid, cmd, args or {})})
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            data = _read_json(RESP_PATH)
-            if data and int(data.get("id", -2)) == cid:
-                return data
-            if data is None:
-                # 没响应文件是常态（宿主还没写），不算异常：_read_json 无文件/权限/
-                # 半截 JSON 都返回 None，这里清掉残留即可，不再进异常账本
-                # （以前每条商品都要刷几十条假异常，把真正的错误埋掉）。
-                with contextlib.suppress(FileNotFoundError, PermissionError):
-                    RESP_PATH.unlink()
-            if not self.running():
-                return {"ok": False, "error": "内置浏览器进程已退出"}
-            time.sleep(0.12)
-        # 只取消“还没开始执行”的命令；已经在执行的命令由宿主自己收尾。
         try:
-            _write_json(CANCEL_PATH, {"id": cid, "ts": time.time()})
+            return self._dispatch(cmd, args, timeout)
         except Exception as e:
-            swallow.note("browser:_call_locked:490", e)
-        return {"ok": False, "error": f"内置浏览器指令超时：{cmd}", "id": cid}
+            swallow.note("browser.call", e)
+            return {"ok": False, "error": repr(e)[:200], "cmd": cmd}
 
-    # ------------------------------------------------------------ 页面操作
-    def open(self, url: str, wait: float = 25.0) -> Dict[str, Any]:
-        if url not in (HOME_URL, "about:home"):
-            if not url.startswith(("http://", "https://", "file:///", "xy://")):
-                url = "https://" + url
-        st = self.ensure(url)
-        if not st.get("ok"):
-            return st
-        r = self.call("open", {"url": url}, timeout=12)
-        if not r.get("ok"):
-            return r
-        deadline = time.time() + max(2.0, float(wait))
-        last = {}
-        while time.time() < deadline:
-            time.sleep(0.5)
-            last = self.state()
-            w = last.get("window") or {}
-            if w.get("ready") == "complete" and (w.get("textLength") or 0) > 50:
-                try:
-                    self.call("inject", {}, timeout=8)
-                except Exception as e:
-                    swallow.note("browser:open:514", e)
-                return {"ok": True, "url": w.get("url"), "title": w.get("title"), **last}
-        return {"ok": False, "error": "页面加载超时", "state": last}
+    def _dispatch(self, cmd: str, args: Dict[str, Any],
+                  timeout: Optional[float]) -> Dict[str, Any]:
+        t = timeout if timeout is not None else self._default_timeout()
+        if cmd == "state":
+            return self.state()
+        if cmd == "open":
+            return self.open(str(args.get("url") or ""), wait=t)
+        if cmd == "home":
+            return self.home()
+        if cmd == "panel":
+            return self.panel(timeout=t)
+        if cmd == "clear_cache":
+            return self.clear_cache()
+        if cmd == "new_tab":
+            return self.new_tab(str(args.get("url") or HOME_URL), bool(args.get("activate", True)))
+        if cmd == "close_tab":
+            return self.close_tab(args.get("id"))
+        if cmd == "switch_tab":
+            return self.switch_tab(args.get("id"), args.get("index"))
+        if cmd == "tabs":
+            return self.tabs()
+        if cmd == "inject":
+            return self.inject()
+        if cmd == "eval":
+            return self.eval(str(args.get("js") or "null"))
+        if cmd == "click_xpath":
+            return self._do_click_xpath(str(args.get("xpath") or ""), int(args.get("index", 0) or 0), t)
+        if cmd == "input_xpath":
+            return self._do_input_xpath(str(args.get("xpath") or ""), str(args.get("value") or ""),
+                                        bool(args.get("clear", True)), bool(args.get("submit", False)), t)
+        if cmd == "click":
+            return self._do_click(str(args.get("text") or ""), str(args.get("selector") or ""),
+                                  int(args.get("index", 0) or 0), t)
+        if cmd == "input":
+            return self._do_input(str(args.get("label") or ""), str(args.get("value") or ""),
+                                  str(args.get("selector") or ""), bool(args.get("clear", True)),
+                                  bool(args.get("submit", False)), t)
+        if cmd == "press":
+            return self._do_press(str(args.get("key") or "enter"), t)
+        if cmd == "text":
+            return self.text(str(args.get("selector") or "body"), int(args.get("limit", 20000) or 20000))
+        if cmd == "rows":
+            return self.rows(int(args.get("max", 50) or 50))
+        if cmd == "screenshot":
+            return self.screenshot(str(args.get("path") or ""))
+        if cmd == "cookies":
+            return self.cookies(str(args.get("url") or ""))
+        if cmd == "upload_files":
+            return self.upload_files(args.get("files") or [])
+        if cmd == "downloads":
+            return self.downloads()
+        if cmd == "back":
+            return self.back()
+        if cmd == "forward":
+            return self.forward()
+        if cmd == "reload":
+            return self.reload()
+        if cmd == "pick_start":
+            return self._pick_start()
+        if cmd == "pick_state":
+            return self._pick_state()
+        return {"ok": False, "error": f"未知浏览器指令：{cmd}", "cmd": cmd}
 
-    def clear_cache(self) -> Dict[str, Any]:
-        """只清理网页 DiskCache / CacheStorage，保留 Cookie 和登录态。
-
-        浏览器未打开时不自动拉起，交给设置页直接清理磁盘缓存。
-        """
-        if not self.running():
-            return {"ok": False, "error": "内置浏览器未打开"}
-        return self.call("clear_cache", {}, timeout=60, auto_start=False)
-
-    def cookies(self, url: str = "") -> Dict[str, Any]:
-        """读取当前页（或指定 URL）的 Cookie 列表。"""
-        return self.call("cookies", {"url": url}, timeout=15)
-
-    def upload_files(self, files) -> Dict[str, Any]:
-        """暂存待上传文件，下次文件选择框弹出时自动注入。"""
-        if isinstance(files, str):
-            files = [files]
-        return self.call("upload_files", {"files": list(files or [])}, timeout=15)
-
-    def downloads(self) -> Dict[str, Any]:
-        """读取最近下载记录（路径 / URL / 文件名）。"""
-        return self.call("downloads", {}, timeout=10)
-
-    def panel(self, timeout: float = 20.0) -> Dict[str, Any]:
-        """在新建标签页里打开本机 FastMoss API 控制台。"""
-        uri = str(PANEL_HTML)
-        st = self.ensure(uri)
-        if not st.get("ok"):
-            return st
-        r = self.call("panel", {}, timeout=15)
-        if not r.get("ok"):
-            return r
-        deadline = time.time() + max(2.0, float(timeout))
-        last = {}
-        while time.time() < deadline:
-            time.sleep(0.4)
-            last = self.state()
-            w = last.get("window") or {}
-            if w.get("ready") == "complete" and (w.get("textLength") or 0) > 20:
-                return {"ok": True, "url": w.get("url"), "title": w.get("title"), **last}
-        return {"ok": False, "error": "API 控制台加载超时", "state": last}
-
-    # ------------------------------------------------------------ 标签页 / 主页
-    def home(self) -> Dict[str, Any]:
-        self.ensure(HOME_URL)
-        return self.call("home", {}, timeout=15)
-
-    def new_tab(self, url: str = HOME_URL, activate: bool = True) -> Dict[str, Any]:
-        self.ensure(HOME_URL)
-        return self.call("new_tab", {"url": url, "activate": bool(activate)}, timeout=25)
-
-    def close_tab(self, tab_id: Optional[int] = None) -> Dict[str, Any]:
-        return self.call("close_tab", {"id": tab_id} if tab_id is not None else {}, timeout=15)
-
-    def switch_tab(self, tab_id: Optional[int] = None, index: Optional[int] = None) -> Dict[str, Any]:
-        args: Dict[str, Any] = {}
-        if tab_id is not None:
-            args["id"] = tab_id
-        if index is not None:
-            args["index"] = index
-        return self.call("switch_tab", args, timeout=15)
-
-    def tabs(self) -> Dict[str, Any]:
-        return self.call("tabs", {}, timeout=10)
+    # ------------------------------------------------------------ 页面读取
+    @staticmethod
+    def _normalize(url: str) -> str:
+        s = str(url or "").strip()
+        if s and not s.startswith(("http://", "https://", "file:///", "xy://")):
+            s = "https://" + s
+        return s
 
     def state(self) -> Dict[str, Any]:
-        r = self.call("state", {}, timeout=10)
-        return r
+        r = self._eval(STATE_JS, timeout=10.0)
+        w = r.get("result") if r.get("ok") else None
+        if not isinstance(w, dict):
+            w = {"ok": False, "url": "", "title": "", "ready": "error",
+                 "error": r.get("error") or "页面状态读取失败"}
+        tabs = [{"id": 1, "title": w.get("title") or "新标签页",
+                 "url": w.get("url") or "", "active": True}]
+        return {"ok": True, "window": w, "tabs": tabs, "active": 1, "count": 1, "max": 1}
 
+    def text(self, selector: str = "body", limit: int = 20000) -> Dict[str, Any]:
+        js = ("const __xy_selector=%s; const __xy_limit=%d; "
+              % (json.dumps(selector, ensure_ascii=False), int(limit))) + TEXT_JS
+        r = self._eval(js, timeout=20.0)
+        res = r.get("result") if r.get("ok") else None
+        if not isinstance(res, dict):
+            return {"ok": False, "error": r.get("error") or "读取文本失败", "text": "", "length": 0}
+        return {"ok": True, "text": res.get("text", ""), "length": res.get("length", 0)}
+
+    def rows(self, max_rows: int = 50) -> Dict[str, Any]:
+        js = "const __xy_max=%d; " % int(max_rows) + ROWS_JS
+        r = self._eval(js, timeout=20.0)
+        res = r.get("result") if r.get("ok") else None
+        if not isinstance(res, dict):
+            return {"ok": False, "error": r.get("error") or "读取表格失败", "rows": [], "count": 0}
+        return {"ok": True, "rows": res.get("rows", []), "count": res.get("count", 0)}
+
+    # ------------------------------------------------------------ 点击 / 输入 / 按键
     def click(self, text: str = "", selector: str = "", index: int = 0,
               timeout: Optional[float] = 12.0) -> Dict[str, Any]:
-        return self.call("click", {"text": text, "selector": selector, "index": index}, timeout=timeout)
+        return self.call("click", {"text": text, "selector": selector, "index": index}, timeout)
+
+    def _do_click(self, text: str, selector: str, index: int,
+                  timeout: float) -> Dict[str, Any]:
+        js = ("const __xy_target=%s; const __xy_selector=%s; const __xy_index=%d; "
+              % (json.dumps(text, ensure_ascii=False),
+                 json.dumps(selector, ensure_ascii=False), int(index))) + CLICK_JS
+        return self._act(js, timeout)
 
     def click_xpath(self, xpath: str, index: int = 0) -> Dict[str, Any]:
-        return self.call("click_xpath", {"xpath": xpath, "index": index}, timeout=15)
+        return self.call("click_xpath", {"xpath": xpath, "index": index})
+
+    def _do_click_xpath(self, xpath: str, index: int, timeout: float) -> Dict[str, Any]:
+        js = ("const __xy_xpath=%s; const __xy_index=%d; "
+              % (json.dumps(xpath, ensure_ascii=False), int(index))) + XPATH_CLICK_JS
+        return self._act(js, 15.0)
 
     def input_xpath(self, xpath: str, value: str, clear: bool = True,
                     submit: bool = False) -> Dict[str, Any]:
-        return self.call("input_xpath", {"xpath": xpath, "value": value,
-                                         "clear": clear, "submit": submit}, timeout=18)
+        return self.call("input_xpath", {"xpath": xpath, "value": value, "clear": clear,
+                                         "submit": submit})
 
-    # ------------------------------------------------------------ 网页拾取
-    def pick_element(self, timeout: float = 120.0) -> Dict[str, Any]:
-        """在内置浏览器里点选一个元素，返回 CSS/XPath/属性描述。"""
-        st = self.ensure()
-        if not st.get("ok"):
-            return st
-        try:
-            self.show()
-        except Exception as e:
-            swallow.note("browser:pick_element:607", e)
-        r = self.call("pick_start", {}, timeout=12)
-        if not r.get("ok"):
-            return r
-        deadline = time.time() + max(5.0, float(timeout))
-        while time.time() < deadline:
-            time.sleep(0.35)
-            s = self.call("pick_state", {}, timeout=8)
-            if s.get("picked"):
-                return {"ok": True, **(s.get("picked") or {})}
-            if s.get("error") == "cancelled":
-                return {"ok": False, "error": "已取消网页拾取"}
-            if not self.running():
-                return {"ok": False, "error": "内置浏览器已退出"}
-        return {"ok": False, "error": "网页拾取超时"}
+    def _do_input_xpath(self, xpath: str, value: str, clear: bool,
+                        submit: bool, timeout: float) -> Dict[str, Any]:
+        js = ("const __xy_xpath=%s; const __xy_value=%s; const __xy_clear=%s; const __xy_submit=%s; "
+              % (json.dumps(xpath, ensure_ascii=False), json.dumps(value, ensure_ascii=False),
+                 str(bool(clear)).lower(), str(bool(submit)).lower())) + XPATH_INPUT_JS
+        return self._act(js, 18.0)
 
     def input(self, label: str, value: str, selector: str = "",
               clear: bool = True, submit: bool = False) -> Dict[str, Any]:
         return self.call("input", {"label": label, "value": value, "selector": selector,
-                                   "clear": clear, "submit": submit}, timeout=15)
+                                  "clear": clear, "submit": submit})
+
+    def _do_input(self, label: str, value: str, selector: str, clear: bool,
+                  submit: bool, timeout: float) -> Dict[str, Any]:
+        js = ("const __xy_target=%s; const __xy_selector=%s; const __xy_value=%s; "
+              "const __xy_clear=%s; const __xy_submit=%s; "
+              % (json.dumps(label, ensure_ascii=False), json.dumps(selector, ensure_ascii=False),
+                 json.dumps(value, ensure_ascii=False), str(bool(clear)).lower(),
+                 str(bool(submit)).lower())) + INPUT_JS
+        return self._act(js, 15.0)
 
     def press(self, key: str = "enter") -> Dict[str, Any]:
-        return self.call("press", {"key": key}, timeout=10)
+        return self.call("press", {"key": key})
 
-    def eval(self, js: str) -> Dict[str, Any]:
-        return self.call("eval", {"js": js}, timeout=20)
+    def _do_press(self, key: str, timeout: float) -> Dict[str, Any]:
+        js = "const __xy_key=%s; " % json.dumps(str(key or "enter"), ensure_ascii=False) + PRESS_JS
+        return self._act(js, 10.0)
 
-    def text(self, selector: str = "body", limit: int = 20000) -> Dict[str, Any]:
-        return self.call("text", {"selector": selector, "limit": int(limit)}, timeout=20)
+    def _act(self, js: str, timeout: float) -> Dict[str, Any]:
+        r = self._eval(js, timeout=timeout)
+        if r.get("ok"):
+            res = r.get("result")
+            if isinstance(res, dict):
+                return {"ok": True, **res}
+            return {"ok": True, "result": res}
+        return {"ok": False, "error": r.get("error") or "操作失败", "result": r.get("result")}
 
-    def rows(self, max_rows: int = 50) -> Dict[str, Any]:
-        return self.call("rows", {"max": int(max_rows)}, timeout=20)
-
+    # ------------------------------------------------------------ 等待
     def wait_for(self, text: Any = "", selector: Any = "",
                  timeout: float = 20.0) -> Dict[str, Any]:
-        """等待元素 / 文案出现。
-
-        selector / text 既接受单个字符串，也接受候选列表：任一命中即过。
-        文案匹配做归一化（去空白、小写），降低平台改版 / 多语言导致的文案偏差。
-        超时返回结构化缺口信息，供上层判空与台账记账。
-        """
+        """等待元素 / 文案出现。selector / text 既接受单个字符串，也接受候选列表。"""
         sels = [selector] if isinstance(selector, str) and selector else list(selector or [])
         texts = [text] if isinstance(text, str) and text else list(text or [])
         deadline = time.time() + max(1.0, timeout)
@@ -691,7 +633,7 @@ class BrowserService:
             if sels:
                 js = ("(()=>{const S=" + json.dumps(sels, ensure_ascii=False) +
                       ";return S.some(s=>!!document.querySelector(s));})()")
-                r = self.eval(js)
+                r = self.call("eval", {"js": js}, timeout=8.0)
                 last = bool(r.get("result"))
                 hit = last
             elif texts:
@@ -699,7 +641,7 @@ class BrowserService:
                       "const b=document.body?n(document.body.innerText):'';"
                       "const T=" + json.dumps(texts, ensure_ascii=False) +
                       ".map(n);return T.some(t=>b.includes(t));})()")
-                r = self.eval(js)
+                r = self.call("eval", {"js": js}, timeout=8.0)
                 last = bool(r.get("result"))
                 hit = last
             if hit:
@@ -708,19 +650,165 @@ class BrowserService:
         return {"ok": False, "found": False, "error": "等待超时", "last": last,
                 "selector": selector or None, "text": text or None}
 
-    def screenshot(self, path: str = "") -> Dict[str, Any]:
-        p = Path(path) if path else (RUNTIME / "browser_shot.png")
-        if not p.is_absolute():
-            p = RUNTIME / p
-        if p.suffix.lower() not in (".png", ".jpg", ".jpeg"):
-            p = p.with_suffix(".png")
-        return self.call("screenshot", {"path": str(p)}, timeout=20)
+    # ------------------------------------------------------------ 导航 / 历史
+    def _home_url(self) -> str:
+        bh = self._bh()
+        if bh is None:
+            return HOME_URL
+        return f"https://{bh.vhost}/{bh.entry}"
+
+    def open(self, url: str, wait: float = 25.0) -> Dict[str, Any]:
+        url = self._normalize(url)
+        st = self.ensure(url)
+        if not st.get("ok"):
+            return st
+        bh = self._bh()
+        bh.navigate(url)
+        deadline = time.time() + max(2.0, float(wait))
+        last: Dict[str, Any] = {}
+        while time.time() < deadline:
+            time.sleep(0.5)
+            last = self.state()
+            w = last.get("window") or {}
+            if w.get("ready") == "complete" and (w.get("textLength") or 0) > 50:
+                try:
+                    self.inject()
+                except Exception as e:
+                    swallow.note("browser.open.inject", e)
+                return {"ok": True, "url": w.get("url"), "title": w.get("title"), **last}
+        return {"ok": False, "error": "页面加载超时", "state": last}
+
+    def home(self) -> Dict[str, Any]:
+        self.ensure(HOME_URL)
+        bh = self._bh()
+        if bh is not None:
+            bh.navigate(self._home_url())
+        return self.state()
+
+    def panel(self, timeout: float = 20.0) -> Dict[str, Any]:
+        self.ensure()
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "error": "内嵌浏览器未就绪"}
+        bh.navigate(f"https://{bh.vhost}/fastmoss_api_panel.html")
+        deadline = time.time() + max(2.0, float(timeout))
+        last: Dict[str, Any] = {}
+        while time.time() < deadline:
+            time.sleep(0.4)
+            last = self.state()
+            w = last.get("window") or {}
+            if w.get("ready") == "complete" and (w.get("textLength") or 0) > 20:
+                return {"ok": True, "url": w.get("url"), "title": w.get("title"), **last}
+        return {"ok": False, "error": "API 控制台加载超时", "state": last}
 
     def back(self) -> Dict[str, Any]:
-        return self.call("back", {}, timeout=10)
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "error": "内嵌浏览器未就绪"}
+        bh.back()
+        return {"ok": True}
+
+    def forward(self) -> Dict[str, Any]:
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "error": "内嵌浏览器未就绪"}
+        bh.forward()
+        return {"ok": True}
 
     def reload(self) -> Dict[str, Any]:
-        return self.call("reload", {}, timeout=10)
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "error": "内嵌浏览器未就绪"}
+        bh.reload()
+        return {"ok": True}
+
+    # ------------------------------------------------------------ 标签页（第二实例单标签语义）
+    def tabs(self) -> Dict[str, Any]:
+        st = self.state()
+        return {"ok": True, "tabs": st.get("tabs"), "active": st.get("active"),
+                "count": st.get("count"), "max": 1}
+
+    def new_tab(self, url: str = HOME_URL, activate: bool = True) -> Dict[str, Any]:
+        st = self.ensure(HOME_URL)
+        if not st.get("ok"):
+            return st
+        bh = self._bh()
+        bh.navigate(self._normalize(url))
+        return self.state()
+
+    def close_tab(self, tab_id: Optional[int] = None) -> Dict[str, Any]:
+        # 第二实例阶段一单标签：无可关闭的其它标签，返回当前状态。
+        return self.state()
+
+    def switch_tab(self, tab_id: Optional[int] = None, index: Optional[int] = None) -> Dict[str, Any]:
+        return self.state()
+
+    # ------------------------------------------------------------ 缓存 / Cookie / 上传 / 下载
+    def clear_cache(self) -> Dict[str, Any]:
+        """只清网页 DiskCache / CacheStorage，保留 Cookie 和登录态。"""
+        if not self.running():
+            return {"ok": False, "error": "内嵌浏览器未打开"}
+        from . import cache_cleaner
+        return cache_cleaner.clean_browser_cache()
+
+    def screenshot(self, path: str) -> Dict[str, Any]:
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "error": "内嵌浏览器未就绪"}
+        return bh.screenshot(str(path or ""))
+
+    def cookies(self, url: str = "") -> Dict[str, Any]:
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "error": "内嵌浏览器未就绪"}
+        return bh.cookies(url)
+
+    def upload_files(self, files) -> Dict[str, Any]:
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "error": "内嵌浏览器未就绪"}
+        if isinstance(files, str):
+            files = [files]
+        files = [str(f) for f in (files or []) if str(f or "").strip()]
+        bh.set_uploads(files)
+        return {"ok": True, "pending": len(files), "files": files}
+
+    def downloads(self) -> Dict[str, Any]:
+        bh = self._bh()
+        if bh is None:
+            return {"ok": False, "downloads": []}
+        return {"ok": True, "downloads": bh.downloads()}
+
+    # ------------------------------------------------------------ 网页拾取
+    def inject(self) -> Dict[str, Any]:
+        return self._eval(DOCK_JS, timeout=8.0)
+
+    def _pick_start(self) -> Dict[str, Any]:
+        return self._eval(PICK_JS, timeout=12.0)
+
+    def _pick_state(self) -> Dict[str, Any]:
+        picked = self._eval("return window.__xy_picked;", timeout=8.0).get("result")
+        err = self._eval("return window.__xy_pick_error || null;", timeout=8.0).get("result")
+        return {"ok": True, "picked": picked, "error": err}
+
+    def pick_element(self, timeout: float = 120.0) -> Dict[str, Any]:
+        st = self.ensure()
+        if not st.get("ok"):
+            return st
+        r = self._pick_start()
+        if not r.get("ok"):
+            return r
+        deadline = time.time() + max(5.0, float(timeout))
+        while time.time() < deadline:
+            time.sleep(0.35)
+            s = self._pick_state()
+            if s.get("picked"):
+                return {"ok": True, **(s.get("picked") or {})}
+            if s.get("error") == "cancelled":
+                return {"ok": False, "error": "已取消网页拾取"}
+            if not self.running():
+                return {"ok": False, "error": "内嵌浏览器已退出"}
+        return {"ok": False, "error": "网页拾取超时"}
 
 
 def browser() -> BrowserService:

@@ -20,7 +20,7 @@ html,body{width:100%;height:100%;background:#f5f5f7;overflow:hidden;font-family:
   -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;color:var(--ink)}
 #viewport{position:fixed;inset:0;display:flex}
 #stage{position:relative;width:100%;height:100%;flex:1;min-width:0;overflow:hidden;
-  display:grid;grid-template-columns:220px 1fr;background:var(--bg);color:var(--ink)}
+  display:grid;grid-template-columns:180px 1fr;background:var(--bg);color:var(--ink)}
 /* 侧栏 */
 .side{background:linear-gradient(180deg,#0a1017,#060a0f);border-right:1px solid var(--line);
   display:flex;flex-direction:column;padding:20px 14px 16px}
@@ -41,20 +41,12 @@ html,body{width:100%;height:100%;background:#f5f5f7;overflow:hidden;font-family:
 .nav button.on::before{content:"";position:absolute;left:-14px;top:50%;transform:translateY(-50%);width:2px;height:16px;border-radius:2px;background:var(--sel)}
 .nav svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.5;opacity:.8}
 .side .spacer{flex:1}
-.mini{font-size:10.5px;color:var(--ink3);padding:0 8px 8px;line-height:1.7}
-.stat{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink2);padding:8px 10px;border-top:1px solid var(--line);margin-top:8px}
-.stat i{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(55,211,153,.14)}
-.back{font-size:12.5px;color:var(--ink2);text-decoration:none;padding:6px 10px}
-.back:hover{color:var(--ink)}
 /* 主区 */
 .main{position:relative;overflow:hidden}
 .page{position:absolute;inset:0;display:none;flex-direction:column;padding:22px 26px 20px;gap:16px;overflow:hidden}
 .page.on{display:flex}
-.crumb{font-size:11.5px;color:var(--ink3);letter-spacing:.3px}
-.crumb b{color:var(--ink2);font-weight:400}
 .h1row{display:flex;align-items:flex-end;gap:18px}
 h1{font-size:23px;font-weight:600;letter-spacing:-.3px}
-h1 s{text-decoration:none;font-size:12px;font-weight:400;color:var(--ink3);letter-spacing:.2px;margin-left:12px}
 .h1row .sp{margin-left:auto;display:flex;align-items:center;gap:10px}
 .pill{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;color:var(--ink2);padding:6px 12px;border-radius:999px;
   background:var(--paper);border:1px solid var(--line);box-shadow:var(--sh2);white-space:nowrap}
@@ -88,6 +80,7 @@ h1 s{text-decoration:none;font-size:12px;font-weight:400;color:var(--ink3);lette
 .chip{font-size:12.5px;line-height:1;padding:7px 12px;border-radius:999px;border:1px solid var(--line);
   background:var(--paper);color:var(--ink2);cursor:pointer;transition:.14s;box-shadow:var(--sh2);white-space:nowrap}
 .chip:hover{color:var(--ink);border-color:var(--line3)}
+.chip svg{width:13px;height:13px;vertical-align:-2px;flex:none}
 .chip.on{background:linear-gradient(180deg,#ff9b52,#e5732a);color:#fff;border-color:#c85f1c;box-shadow:inset 0 1px 0 rgba(255,255,255,.16)}
 .chip.more{color:var(--ink3);border-style:dashed;background:transparent;box-shadow:none}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
@@ -264,6 +257,8 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 .mark-btn{border:0;background:transparent;cursor:pointer;font-size:13px;padding:2px 4px;border-radius:6px;opacity:.55}
 .mark-btn.on{opacity:1}
 .mark-btn:hover{background:#f0f0f2}
+.mark-btn svg{width:15px;height:15px;vertical-align:-3px}
+.lnk svg{width:14px;height:14px;vertical-align:-2px}
 .tag-chip{display:inline-block;font-size:10.5px;color:#5f5f66;background:#f0f0f2;border-radius:6px;padding:1px 7px;margin:1px 3px 1px 0}
 /* 图片墙 */
 .lib-wall{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:14px;padding:2px 2px 12px}
@@ -273,6 +268,7 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 .wall-card .wc-title{font-size:12.5px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .wall-card .wc-meta{font-size:11px;color:var(--ink3);display:flex;justify-content:space-between}
 .wall-card .wc-acts{display:flex;gap:4px;align-items:center}
+.wc-acts svg{width:13px;height:13px}
 /* 去重报告 / 标签编辑弹层 */
 #lib-dupe-panel,#lib-tag-panel{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.28)}
 #lib-dupe-panel.on,#lib-tag-panel.on{display:flex}
@@ -290,7 +286,7 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 <script src="../js/scroll-perf.js?v=3.24.99" defer></script>
 <link rel="stylesheet" href="../css/perf-guard.css?v=3.24.99"><script src="../js/perf-guard.js?v=3.24.99" defer></script>
 </head>
-<body class="xy">
+<body class="xy" data-nav="lib">
 <!--
   小莹 · 商品库
   侧栏 + 4 指标带（极浅竖线分隔）+ 卡片头部工具栏 + 14 列商品表（发丝行线 / 数字等宽右对齐）+ 底部分页
@@ -298,19 +294,10 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
 -->
 <div id="viewport"><div id="stage">
 <aside class="side">
-    <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b><s>智能商业矩阵</s></div></div>
+    <div class="brand"><div class="mark"><i>莹</i></div><div><b>小莹</b></div></div>
     <div class="navlab">主菜单</div>
-    <nav class="nav" id="nav">
-      <button data-pg="pick"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>半自动选品<s>Ctrl 2</s></button>
-      <button data-pg="lib" class="on"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16"/></svg>商品库<s>Ctrl 3</s></button>
-      <button data-pg="profit"><svg viewBox="0 0 24 24"><path d="M5 19V7m7 12V5m7 14v-8"/></svg>利润测算<s>Ctrl 4</s></button>
-      <button data-pg="calendar"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h16M8 3v4M16 3v4"/></svg>节日日历</button>
-      <button data-pg="policy"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h6M9 16h6"/></svg>平台政策</button>
-    </nav>
+    <nav class="nav" id="nav"></nav>
     <div class="spacer"></div>
-    <div class="mini">切换页面不会重置当前筛选<br><span style="color:var(--ink2)">Ctrl K 全局搜索指令</span></div>
-    
-    <div class="stat"><i></i>未配置接口密钥时自动走网页模式</div>
   </aside>
 <div class="main">
 <section class="page on" id="p-lib">
@@ -345,8 +332,8 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
         <span class="chips" id="lib-filter">
           <button class="chip on" data-f="">全部</button>
           <button class="chip" data-f="fav">★ 收藏</button>
-          <button class="chip" data-f="pinned">📌 置顶</button>
-          <button class="chip" data-f="blocked">🚫 黑名单</button>
+          <button class="chip" data-f="pinned"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-2 7 3 3H8l3-3z"/><path d="M12 14v6"/></svg> 置顶</button>
+          <button class="chip" data-f="blocked"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></svg> 黑名单</button>
         </span>
         <span class="sp">
           <button class="btn sm gh" id="lib-dupes">去重检查</button>
@@ -357,7 +344,7 @@ body.xy #lib-table table.xy-t{width:100%;min-width:1440px;table-layout:fixed}
       <div class="tw" style="flex:1;min-height:0" id="lib-table"></div>
       <div class="lib-wall" id="lib-wall" style="display:none"></div>
       <div style="padding:11px 18px;display:flex;align-items:center;gap:14px;border-top:1px solid var(--line2)">
-        <span class="hint">共 <b id="lib-total" style="color:var(--ink);font-weight:500">0</b> 条 · 全部载入，滚动即看</span>
+        <span class="hint">共 <b id="lib-total" style="color:var(--ink);font-weight:500">0</b> 条</span>
       </div>
     </div>
   </section>
@@ -506,7 +493,7 @@ function renderTables(){
       gmvAll: numCell(r.gmv),
       launch: '<span class="num">' + blank(String(r.launch||'').slice(0,10)) + '</span>',
       trend: spark(r.trend),
-      act: markBtns(r) + '<a class="lnk" href="javascript:void(0)" title="搜同款（新窗口打开图片搜索）" aria-label="搜同款" data-act="lib_img_search" data-i="' + oi + '">🔍</a>'
+      act: markBtns(r) + '<a class="lnk" href="javascript:void(0)" title="搜同款（新窗口打开图片搜索）" aria-label="搜同款" data-act="lib_img_search" data-i="' + oi + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M16 16l5 5"/></svg></a>'
     };
     return colIds.map(function(id){ return cells[id] || ''; });
   }
@@ -525,8 +512,11 @@ function renderTables(){
       return '<button class="mark-btn' + (on?' on':'') + '" title="'+title+'" data-act="lib_flag" data-platform="'+escT(p)+'" data-key="'+escT(k)+'" data-flag="'+flag+'" data-on="'+(on?0:1)+'">' + icon + '</button>';
     }
     var tags = Array.isArray(r.tags) ? r.tags.join(', ') : String(r.tags||'');
-    return btn('favorite', r.fav, '★', '收藏') + btn('pinned', r.pinned, '📌', '置顶') + btn('blocked', r.blocked, '🚫', '黑名单') +
-      '<button class="mark-btn" title="分组标签" data-act="lib_tag" data-platform="'+escT(p)+'" data-key="'+escT(k)+'" data-tags="'+escT(tags)+'">🏷</button> ';
+    var PIN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-2 7 3 3H8l3-3z"/><path d="M12 14v6"/></svg>';
+    var BLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></svg>';
+    var TAG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>';
+    return btn('favorite', r.fav, '★', '收藏') + btn('pinned', r.pinned, PIN, '置顶') + btn('blocked', r.blocked, BLOCK, '黑名单') +
+      '<button class="mark-btn" title="分组标签" data-act="lib_tag" data-platform="'+escT(p)+'" data-key="'+escT(k)+'" data-tags="'+escT(tags)+'">'+TAG+'</button> ';
   }
   /* 缺字段判断：只认「本该有却没有」的几项，避免把正常为空的字段也标成残缺 */
   function weak(r){
@@ -562,7 +552,7 @@ function renderTables(){
     + '<div class="lib-empty">'
     + '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="rgba(0,0,0,.22)" stroke-width="1.2"><path d="M3 7.5 12 3l9 4.5v9L12 21 3 16.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg>'
     + '<div class="lib-empty-t">商品库还是空的</div>'
-    + '<div class="lib-empty-s">去「半自动选品」跑一轮采集，结果会逐条自动入库；也可以先导入已有商品表</div>'
+    + '<div class="lib-empty-s">跑一轮采集即可自动入库</div>'
     + '<div class="lib-empty-a">'
     + '<button class="btn pri" data-goto="selection">去半自动选品</button>'
     + '<button class="btn gh" data-act="lib_backup">备份数据库</button>'
@@ -660,22 +650,6 @@ function setPage(k){
   document.querySelectorAll('.page').forEach(function(p){ p.classList.toggle('on', p.id === 'p-'+k); });
   document.querySelectorAll('#nav button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-pg')===k); });
 }
-var NAV_KEY = {pick:'selection', lib:'products', profit:'profit', calendar:'festival', policy:'policy'};
-var KEY_TO_PG = {selection:'pick', products:'lib', profit:'profit', festival:'calendar', policy:'policy'};
-window.__xyNavSync = function(key){
-  var pg = KEY_TO_PG[key];
-  document.querySelectorAll('#nav button').forEach(function(b){
-    b.classList.toggle('on', !!pg && b.getAttribute('data-pg') === pg);
-  });
-};
-try{ if(window.parent && window.parent.xyViewKey) window.__xyNavSync(window.parent.xyViewKey()); }catch(e){}
-document.getElementById('nav').addEventListener('click', function(e){
-  var b = e.target.closest('button'); if(!b) return;
-  var pg = b.getAttribute('data-pg');
-  if(NAV_KEY[pg] && window.__xyPost){
-    window.__xyPost('page:' + NAV_KEY[pg]);
-  }
-});
 /* Python 回灌 toast：宿主经 host.js 调 window.__xyToast(msg, kind) */
 window.__xyToast = function(msg, kind){
   kind = kind || 'info';
@@ -790,15 +764,9 @@ document.addEventListener('click', function(e){
         }
       });
       if(!removed){ window.__xyToast('还没有勾选要删除的商品。', 'warn'); return; }
-      // 全库删除要打字确认：之前五次里三次都是「全选 + 确认」把整库清空，
-      // 二级弹窗挡不住手快，所以这里要求输入「删除全部」四个字。
+      // 整库清空走应用内危险确认框（回收站 30 秒可恢复），不再用系统 prompt 打字确认。
       var total = (window.__LIB_ROWS || []).length;
       if(removed >= total && total > 1){
-        var typed = window.prompt('这会清空整个商品库（' + removed + ' 件）。\n确认请照抄四个字：删除全部');
-        if(typed !== '删除全部'){
-          window.__xyToast('已取消，商品库没动。', 'warn');
-          return;
-        }
         window.xyConfirm({
           title: '再确认一次：清空 ' + removed + ' 件？',
           text: '整库会进回收站，30 秒内可点「恢复删除」放回；超时只能靠备份恢复，商品顺序会乱。',
@@ -847,6 +815,7 @@ function showUndo(){
   sec.textContent = left + 's';
   clearInterval(window.__undoTimer);
   window.__undoTimer = setInterval(function(){
+    if(document.hidden) return;
     left -= 1;
     sec.textContent = Math.max(left, 0) + 's';
     if(left <= 0){ clearInterval(window.__undoTimer); box.classList.remove('on'); }
@@ -969,7 +938,7 @@ function renderWall(){
     return '<div class="wall-card">' + img +
       '<div class="wc-body"><div class="wc-title">' + escT(r.title||'') + '</div>' +
       '<div class="wc-meta"><span>' + escT(r.shop||r.site||'') + '</span><span>' + escT(r.price||'') + '</span></div>' +
-      '<div class="wc-acts">' + (r.fav?'★ ':'') + (r.pinned?'📌 ':'') + (r.blocked?'🚫 ':'') + '</div>' +
+      '<div class="wc-acts">' + (r.fav?'★ ':'') + (r.pinned?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-2 7 3 3H8l3-3z"/><path d="M12 14v6"/></svg> ':'') + (r.blocked?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></svg> ':'') + '</div>' +
       '</div></div>';
   }).join('');
 }
@@ -1068,7 +1037,7 @@ window.__openTagEditor = function(platform, key, tags){
   if(!panel){
     panel = document.createElement('div'); panel.id = 'lib-tag-panel';
     panel.innerHTML = '<div class="dupe-card"><h3>分组标签</h3>' +
-      '<div class="hint" style="font-size:12px;color:var(--ink3);margin-bottom:8px">用逗号分隔，保存后覆盖原有标签。</div>' +
+      '<div class="hint" style="font-size:12px;color:var(--ink3);margin-bottom:8px">多个标签用逗号分隔</div>' +
       '<input class="inp" id="lib-tag-input" style="width:100%" placeholder="如：美妆、复购款、待跟进">' +
       '<div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px">' +
       '<button class="btn sm gh" id="lib-tag-cancel">取消</button>' +
@@ -1096,6 +1065,7 @@ setPage(INIT_PAGE);
 <script src="../js/apple-motion.js?v=3.24.99" defer></script>
 <script src="../js/item.js?v=3.24.99" defer></script>
 <script src="../js/xy-keys.js?v=3.24.99" defer></script>
+<script src="../js/xy-nav.js" defer></script>
 <script>
 /* 空态等 [data-goto] 按钮：直接切页 */
 document.addEventListener('click', function(e){

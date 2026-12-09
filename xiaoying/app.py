@@ -365,9 +365,6 @@ class App(tk.Tk):
         except Exception:
             pass
         self.after(120, self._poll)
-        # 桌面常驻悬浮小球：首帧之后才挂，不抢启动那一帧
-        self._float_ball = None
-        self.after(800, self._ensure_float_ball)
         # 首帧之后再干这三件慢事：硬件选档、网页层模块预热、外部资源探测。
         # 以前都挤在 __init__ 里，点开图标到看见界面要多等 0.6 秒以上。
         self.after(900, self._defer_autoselect)
@@ -554,13 +551,6 @@ class App(tk.Tk):
             self.withdraw()
         except Exception:
             pass
-        try:
-            fb = getattr(self, "_float_ball", None)
-            if fb is not None:
-                fb.hide()
-        except Exception as exc:
-            from . import swallow
-            swallow.note("app.float_ball_close", exc)
         try:
             self._hide_splash(force=True)
         except Exception:
@@ -866,7 +856,7 @@ class App(tk.Tk):
                     self.log(f"模型「{m}」下载异常：{exc}", "err")
             self._pull_model_name = ""
 
-        self._pull_thread = threading.Thread(target=worker, daemon=True)
+        self._pull_thread = threading.Thread(target=worker, name="model-pull", daemon=True)
         self._pull_thread.start()
 
     def _auto_select_profile(self):
@@ -2483,13 +2473,6 @@ class App(tk.Tk):
             self.chat.insert("end", f"{text}\n", "bot")
         self.chat.see("end")
         self.chat.configure(state="disabled")
-        # 悬浮对话框同步显示；用户可以不看主界面，只在小窗里聊。
-        try:
-            fc = getattr(self, "float_chat", None)
-            if fc is not None and fc.winfo_exists():
-                fc.append(who, text)
-        except Exception:
-            pass
 
     def _on_chat_enter(self, e):
         if e.state & 0x1:
@@ -2695,7 +2678,7 @@ class App(tk.Tk):
                 r = {"ok": False, "message": f"执行失败：{e}"}
             self.q.put(("action_result", r))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="action-run", daemon=True).start()
 
     def _sidebar_ask(self, text: str):
         ctx = self._chat_context()
@@ -2735,7 +2718,7 @@ class App(tk.Tk):
                 out["message"] = _doctor.friendly_error(out.get("message") or "")
             self.q.put(("sidebar", out))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="sidebar-ask", daemon=True).start()
 
     def _is_model_error(self, out: dict) -> bool:
         if out.get("status") != "error":
@@ -2770,7 +2753,7 @@ class App(tk.Tk):
                 res = {"status": "error", "message": f"助手调用失败：{e}"}
             self.q.put(("canvas_card", res))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="canvas-suggest", daemon=True).start()
 
     def _apply_pending_patch(self):
         pend = self._pending_patch or {}
@@ -2803,7 +2786,7 @@ class App(tk.Tk):
                 out = {"status": "error", "message": f"规划失败：{e}"}
             self.q.put(("plan_ai", out))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="planner-plan", daemon=True).start()
 
     def plan_flow(self):
         text = self.chat_in.get("1.0", "end").strip()
@@ -2823,7 +2806,7 @@ class App(tk.Tk):
         def work():
             self.q.put(("plan", agent.plan(text)))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="agent-plan", daemon=True).start()
 
     def _set_draft(self, steps: List[dict], summary: str = ""):
         draft: List[Step] = []
@@ -2901,7 +2884,7 @@ class App(tk.Tk):
             finally:
                 self.q.put(("agent_state", ("● 在线", theme.C["ok"])))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="agent-chat", daemon=True).start()
 
     def quick_start(self, kind):
         if kind == "excel":
@@ -3010,7 +2993,7 @@ class App(tk.Tk):
                 finally:
                     self.q.put(("running", 0))
                     self.q.put(("history_refresh",))
-            threading.Thread(target=remote_work, daemon=True).start()
+            threading.Thread(target=remote_work, name="remote-run", daemon=True).start()
             return
 
         def on_step(idx, step, res):
@@ -3044,7 +3027,7 @@ class App(tk.Tk):
                 self.q.put(("running", 0))
                 self.q.put(("history_refresh",))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="workflow-run", daemon=True).start()
 
     def act_stop(self):
         """全局停止：流程、选品流水线、自主模式、浏览器动作一起停。"""
@@ -3128,33 +3111,6 @@ class App(tk.Tk):
             self.log(f"打开影刀指令库失败：{e}", "error")
             messagebox.showerror("影刀指令库", f"打开失败：{e}")
 
-    def act_direct_agent(self):
-        """兼容旧入口：现在统一打开悬浮对话框，不再进“执行台”大窗口。"""
-        self.open_float_chat()
-
-    def ensure_ball(self):
-        """常驻桌面的白色悬浮小球；点小球才弹出聊天框。"""
-        try:
-            ball = getattr(self, "chat_ball", None)
-            if ball is not None and ball.winfo_exists():
-                ball.lift()
-                return ball
-            from .chat_float import ChatBall
-            self.chat_ball = ChatBall(self, on_open_chat=self.open_float_chat,
-                                      on_open_workbench=self.show_workbench,
-                                      on_close_chat=self.close_float_chat)
-            return self.chat_ball
-        except Exception as e:
-            self.log(f"悬浮小球创建失败：{e}", "warn")
-            return None
-
-    def show_workbench(self):
-        """把收在后台的工作台唤到前台（白球右键 / 对话里都能进）。"""
-        try:
-            self._reveal_workbench(force_show=True)
-        except Exception as e:
-            self.log(f"打开工作台失败：{e}", "warn")
-
     def _apply_cursor_policy(self) -> None:
         """按配置隐藏/恢复系统真实指针（只在小莹窗口内生效）。"""
         try:
@@ -3166,61 +3122,14 @@ class App(tk.Tk):
         except Exception:
             pass
 
-    def close_float_chat(self):
-        """右键菜单里的“关闭对话框”：只收起面板，小球留在桌面上。"""
-        try:
-            fc = getattr(self, "float_chat", None)
-            if fc is not None and fc.winfo_exists():
-                fc.withdraw()
-        except Exception:
-            pass
-
-    def open_float_chat(self):
-        """打开置顶悬浮对话框：发什么就直接执行/回答。小球保留在桌面上。"""
-        try:
-            fc = getattr(self, "float_chat", None)
-            if fc is not None and fc.winfo_exists():
-                fc.deiconify()
-                fc.lift()
-                fc.focus_force()
-                return fc
-            from .chat_float import FloatingChat
-            self.float_chat = FloatingChat(self)
-            return self.float_chat
-        except Exception as e:
-            from . import app_log
-            app_log.record("error", "悬浮对话框", e)
-            messagebox.showerror("小莹对话框", f"打开失败：{e}", parent=self)
-            return None
-
     def act_browser(self):
-        """打开内置浏览器。
-
-        银白工作台内嵌浏览器通道已停用，这里不再回调工作台 _open_browser
-        （会与本方法形成自递归、异常被吞），统一走独立多标签浏览器窗口。
-        """
-        self._act_browser_legacy()
-
-    def _act_browser_legacy(self):
-        """兜底：工作台不可用时退回独立多标签浏览器（WebView2 主页，不依赖 Chrome）。"""
-        from .browser import browser, HOME_URL
-        b = browser()
-        if b.running():
-            def show_current():
-                r = b.show()
-                self.q.put(("browser", r))
-            threading.Thread(target=show_current, daemon=True).start()
+        """切到侧边栏内嵌浏览器视图（第二实例 WebView2），不再弹独立窗口。"""
+        from . import web_shell
+        ui = getattr(self, "_workbench", None) or web_shell.current_ui()
+        if ui is None:
+            self.log("网页壳未就绪，内嵌浏览器不可用", "warn")
             return
-        self.log("正在启动多标签浏览器（首次约 5-10 秒）…", "info")
-        self.set_status_right("正在启动多标签浏览器…")
-
-        def work():
-            r = b.ensure(HOME_URL)
-            if r.get("ok"):
-                b.show()
-            self.q.put(("browser", r))
-
-        threading.Thread(target=work, daemon=True).start()
+        web_shell.open_browser(ui)
 
     def _handle_remote(self, r):
         backend = str(r.get("backend") or (r.get("route") or {}).get("backend") or "remote")
@@ -3264,7 +3173,7 @@ class App(tk.Tk):
                 b.show()
             self.q.put(("fastmoss_panel", r))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="fastmoss-panel", daemon=True).start()
 
     def _handle_fastmoss_panel_event(self, r):
         if r.get("ok"):
@@ -3274,55 +3183,6 @@ class App(tk.Tk):
             self.log("FastMoss API 控制台打开失败：" + str(r.get("error") or r), "error")
             self.set_status_right("FastMoss API 控制台打开失败")
             messagebox.showerror("FastMoss API", "打开失败：\n" + str(r.get("error") or r))
-
-    def _ensure_float_ball(self):
-        """桌面常驻一颗小球：点一下用系统默认浏览器打开当前所在的页面。"""
-        from . import swallow
-        if getattr(self, "_float_ball", None) is not None:
-            try:
-                if self._float_ball.win.winfo_exists():
-                    return
-            except Exception as exc:
-                swallow.note("app.float_ball_alive", exc)
-        try:
-            from .float_ball import FloatBall
-            self._float_ball = FloatBall(
-                self, on_click=self._open_page_in_browser,
-                state_path=ROOT / "runtime" / "float_ball.json")
-        except Exception as exc:
-            swallow.note("app.float_ball", exc)
-
-    def _open_page_in_browser(self):
-        """把当前所在的业务页交给系统默认浏览器。
-
-        页面资源都按站点根引用，file:// 打开会 404，所以先把 docs 挂到
-        127.0.0.1 的本地端口上；取不到当前页就打半自动选品。
-        """
-        from . import web_shell, local_web, swallow
-        wb = getattr(self, "_workbench", None)
-        try:
-            key = web_shell.current_page(wb)
-        except Exception as exc:
-            swallow.note("app.current_page", exc)
-            key = "selection"
-        url = local_web.url(web_shell.page_rel(key), docs=ROOT / "docs")
-        if not url:
-            try:
-                self.log("浏览器打开失败：本地页面服务没起来", "warn")
-            except Exception as exc:
-                swallow.note("app.open_in_browser_log", exc)
-            return
-
-        def _go():
-            try:
-                import webbrowser
-                webbrowser.open(url)
-            except Exception as exc:
-                from . import swallow
-                swallow.note("app.open_in_browser", exc)
-
-        # 唤起浏览器要几百毫秒，放后台线程，别让小球点下去卡一下
-        threading.Thread(target=_go, name="open-in-browser", daemon=True).start()
 
     def act_workbench(self):
         """打开统一工作台：RPA 工具 / 半自动选品。"""
@@ -3588,7 +3448,7 @@ class App(tk.Tk):
                 self.log(f"体检完成：{out}", "ok")
             except Exception as e:
                 self.log(f"体检失败：{e}", "error")
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, name="doctor-checkup", daemon=True).start()
 
     def act_weekly_report(self, days: int = 0) -> None:
         """生成选品周报：天数默认取配置 reports.days，报告落 runtime/reports。"""
@@ -3606,7 +3466,7 @@ class App(tk.Tk):
                 self.log(f"周报完成：{out}", "ok")
             except Exception as e:
                 self.log(f"周报失败：{e}", "error")
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, name="weekly-report", daemon=True).start()
 
     def _refresh_model_catalog(self) -> Optional[str]:
         """生成“设置同名档位”的模型库目录，返回路径。"""
@@ -4507,6 +4367,21 @@ class App(tk.Tk):
         except Exception:
             pass
 
+    def runtime_status(self) -> dict:
+        """只读运行态快照：事件队列积压、运行/中止标志、线程水位。供诊断观测调用，不触发调度。"""
+        try:
+            queued = self.q.qsize()
+        except Exception:
+            queued = -1
+        ths = threading.enumerate()
+        return {
+            "queued": queued,
+            "running": bool(self.running),
+            "abort": self.abort.is_set(),
+            "threads": len(ths),
+            "daemon_threads": sum(1 for t in ths if t.daemon),
+        }
+
     def _poll(self):
         while True:
             try:
@@ -4644,7 +4519,7 @@ class App(tk.Tk):
             finally:
                 self.q.put(("running", 0))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="step-run", daemon=True).start()
 
     def _handle_recovery(self, payload: dict):
         """失败诊断卡片：节点高亮 + 2 秒取消窗口；任何动作都不会自动执行。"""
@@ -4904,6 +4779,13 @@ def main():
             pass
 
     boot("main start")
+    # 主线程预热 pythonnet clr 与 WebView2 程序集：避免首个 STA WebHost 线程
+    # 撞上半成品 clr，导致 System 命名空间未注册、第二实例构建失败。
+    try:
+        from .web_host import warmup_runtime
+        warmup_runtime()
+    except Exception as exc:
+        swallow.note("app.main_warmup", exc)
     app = App()
     boot("App built")
     app.withdraw()
@@ -4921,13 +4803,7 @@ def main():
             app.destroy()
         except Exception:
             pass
-    # 全局快捷键：绑定挂在根窗口上，工作台/设置弹窗都吃得到；设置里改完再 install 一次热重载。
-    try:
-        from . import hotkeys
-        hotkeys.install(app, app.cfg)
-        boot(hotkeys.summary())
-    except Exception as exc:
-        boot("hotkeys failed: " + repr(exc))
+    # 全局快捷键已停用：不再往根窗口 bind 任何组合键；RPA 流程内的模拟按键不受影响。
 
     def _audit_buttons() -> None:
         """启动后体检一遍按钮：没人接线的接上兜底，点了至少有一声反馈 + 一条日志。"""

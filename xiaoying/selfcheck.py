@@ -56,7 +56,6 @@ REQUIRED_FILES = [
     "xiaoying/assistant.py",
     "xiaoying/config.py",
     "xiaoying/selection_ui.py",
-    "xiaoying/chat_float.py",
     "xiaoying/playwright_fetch.py",
     "xiaoying/selfcheck.py",
     "xiaoying/pace.py",
@@ -721,7 +720,7 @@ def open_selfcheck_window(app) -> None:
             win.after(0, lambda: write(f"自检失败：{e}"))
 
     import threading
-    threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=worker, name="selfcheck-run", daemon=True).start()
     bottom = tk.Frame(win, bg=C["bg"])
     bottom.pack(fill="x", padx=22, pady=(0, 16))
     tk.Button(bottom, text="关闭", command=win.destroy, bg=C["panel"], fg=C["text"],

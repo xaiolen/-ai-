@@ -1956,12 +1956,15 @@ class SelectionPipeline:
             self.list_only = True
             self.log("FastMoss 当前未登录：只采榜单行（标题/价格/销量/佣金），详情和主图跳过；"
                      "登录后重跑可补全。不会因为未登录整条流水线中止。", "warn")
+            self._notify_login("FastMoss 当前未登录：仅采榜单行，详情与主图跳过；登录后重跑可补全。")
         if self.platform == "zhenghe" and self._zhenghe_needs_login():
             self.list_only = True
             self.log("郑和当前未登录。榜单行仍可采，详情页会跳过；登录后重跑即可拿全字段。", "warn")
+            self._notify_login("郑和当前未登录：榜单行仍可采，详情页跳过；登录后重跑拿全字段。")
         if self.platform == "feigua" and self._feigua_needs_login():
             self.list_only = True
             self.log("飞瓜数据当前未登录。榜单行仍可采，详情页会跳过；登录后重跑即可拿全字段。", "warn")
+            self._notify_login("飞瓜数据当前未登录：榜单行仍可采，详情页跳过；登录后重跑拿全字段。")
 
         self._apply_page_filters()
         time.sleep(1.5)
@@ -2227,6 +2230,14 @@ class SelectionPipeline:
             if name == self.country:
                 return code
         return ""
+
+    def _notify_login(self, msg: str) -> None:
+        """检测到未登录时弹非模态浮层提示（不中止流程）；壳未就绪则静默跳过。"""
+        try:
+            from . import web_shell
+            web_shell.notify(msg)
+        except Exception as e:
+            swallow.note("selection_pipeline.notify_login", e)
 
     def _zhenghe_needs_login(self) -> bool:
         try:
@@ -2906,6 +2917,7 @@ class SelectionPipeline:
                 st2 = b.state()
                 if (st2.get("window") or {}).get("guest"):
                     self.log("详情页要求登录，已跳过详情。", "warn")
+                    self._notify_login("FastMoss 详情页要求登录，已跳过该商品详情。")
                 return None
             for kw in ("佣金率",):
                 try:

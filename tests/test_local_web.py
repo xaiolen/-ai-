@@ -32,58 +32,6 @@ class LocalWebTest(unittest.TestCase):
         self.assertEqual("", local_web.url("shell.html"))
 
 
-class FloatBallTest(unittest.TestCase):
-    """小球本体：点一下要回调、拖过 5px 不能算点击、位置夹在屏幕内。"""
-
-    @classmethod
-    def setUpClass(cls):
-        import tkinter as tk
-        cls.root = tk.Tk()
-        cls.root.withdraw()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.root.destroy()
-
-    def _ball(self, hits):
-        from xiaoying.float_ball import FloatBall
-        return FloatBall(self.root, on_click=lambda: hits.append(1),
-                         state_path=None)
-
-    def test_click_fires_callback_once(self):
-        hits = []
-        b = self._ball(hits)
-        try:
-            b.click()
-            self.assertEqual(1, len(hits))
-        finally:
-            b.destroy()
-
-    def test_drag_does_not_click(self):
-        hits = []
-        b = self._ball(hits)
-        try:
-            b._press(type("E", (), {"x_root": 100, "y_root": 100})())
-            b._moved = 30
-            b._release()
-            self.assertEqual([], hits)
-        finally:
-            b.destroy()
-
-    def test_position_clamped_inside_screen(self):
-        b = self._ball([])
-        try:
-            x, y = b._clamp(-9999, -9999)
-            self.assertGreaterEqual(x, 0)
-            self.assertGreaterEqual(y, 0)
-            x, y = b._clamp(999999, 999999)
-            x0, y0, x1, y1 = b._screen_box()
-            self.assertLessEqual(x + 44, x1)
-            self.assertLessEqual(y + 44, y1)
-        finally:
-            b.destroy()
-
-
 class CurrentPageTest(unittest.TestCase):
     def test_shell_page_exists_and_hosts_three_pages(self):
         """外壳页只承载三业务页：入口在、三个 iframe 都在、旧大屏不再被引用。"""
@@ -128,6 +76,12 @@ class CurrentPageTest(unittest.TestCase):
         src = (ROOT / "xiaoying" / "web_actions.py").read_text(encoding="utf-8")
         self.assertIn("xyPageCall('__xyToast'", src)
         self.assertNotIn("window.__xyToast&&window.__xyToast", src)
+
+    def test_notify_silent_when_shell_not_ready(self):
+        """壳未就绪时后端通知入口静默返回，不抛异常、不强行建浮层。"""
+        web_shell._UI = None
+        web_shell.notify("需登录：仅采榜单行")  # 不应抛
+
 
 
 if __name__ == "__main__":

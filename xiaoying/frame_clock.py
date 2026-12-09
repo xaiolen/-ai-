@@ -125,7 +125,7 @@ class FrameClock:
         t_begin = time.perf_counter()
         now = t_begin
         # 注意：不能因为主窗 withdraw 就把整条链停掉——
-        # 桌面悬浮球本来就在主窗收起时独立显示，按它自己的 alive() 判断就好。
+        # 各订阅项按它自己的 alive() 判断就好。
         slow = not self._visible()
         for key, sub in list(self._subs.items()):
             if sub["next"] > now:

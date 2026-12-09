@@ -42,7 +42,6 @@ CORE_FILES = [
     "xiaoying/assistant.py",
     "xiaoying/config.py",
     "xiaoying/selection_ui.py",
-    "xiaoying/chat_float.py",
     "xiaoying/playwright_fetch.py",
     "xiaoying/selfcheck.py",
 ]

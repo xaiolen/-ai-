@@ -192,7 +192,7 @@ def _read_json_urls(urls: List[str], cfg: Dict[str, Any] | None,
         except Exception as e:
             errs.append(e)
 
-    ths = [threading.Thread(target=_one, args=(u,), daemon=True) for u in urls]
+    ths = [threading.Thread(target=_one, args=(u,), name="remote-asset-one", daemon=True) for u in urls]
     for t in ths:
         t.start()
     deadline = time.time() + min(15.0, float(c["timeout"]) + 3.0)
@@ -452,7 +452,7 @@ def _probe_sources(urls: List[str], cfg: Dict[str, Any] | None = None) -> List[t
         with lock:
             found.append((rate, idx, url, px, ranges_ok))
 
-    threads = [threading.Thread(target=_test, args=p, daemon=True) for p in plans]
+    threads = [threading.Thread(target=_test, args=p, name="remote-probe", daemon=True) for p in plans]
     for t in threads:
         t.start()
     for t in threads:
@@ -636,7 +636,7 @@ def _download_fast(urls: List[str], dest: Path, size: int,
                     bad.append(path.name)
 
     workers = min(_worker_count(cfg), len(jobs))
-    threads = [threading.Thread(target=_run, daemon=True) for _ in range(workers)]
+    threads = [threading.Thread(target=_run, name="remote-job", daemon=True) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:

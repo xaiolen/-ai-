@@ -164,7 +164,7 @@ def open_window(app) -> tk.Toplevel:
                                           if r.get("ok") else ("✗ " + str(r.get("message") or r.get("status")))),
                                     fg=C["ok"] if r.get("ok") else C["err"])
             win.after(0, done)
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="node-check", daemon=True).start()
 
     def test_gh():
         gh_state.configure(text="测试中…", fg=C["warn"])
@@ -175,7 +175,7 @@ def open_window(app) -> tk.Toplevel:
                                    else ("✗ " + str(r.get("message") or r.get("status"))),
                                    fg=C["ok"] if r.get("ok") else C["err"])
             win.after(0, done)
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="github-check", daemon=True).start()
 
     def save():
         cfg["execution"] = config_now()

@@ -122,8 +122,12 @@ class SiteCooldown:
         st = self._state.get(key)
         if not st:
             return 0.0
-        left = max(0.0, st["until"] - self._clock())
-        if left <= 0:
+        until = float(st.get("until", 0.0))
+        if until <= 0.0:
+            # 尚未达到冷却阈值（仍在累计失败次数）：保留 strikes 计数，不按过期清除。
+            return 0.0
+        left = max(0.0, until - self._clock())
+        if left <= 0.0:
             self._state.pop(key, None)
         return left
 

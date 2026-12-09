@@ -64,5 +64,30 @@ class TestTrendPoints(unittest.TestCase):
         self.assertEqual(web_actions._trend_points({}), [])
 
 
+class TestSettingsSections(unittest.TestCase):
+    EXPECTED = {"images", "exports", "logs", "failures", "tmp", "browser_cache"}
+
+    def test_sections_complete_and_inside_runtime(self):
+        from xiaoying.config import RUNTIME_DIR
+        secs = web_actions._storage_sections()
+        keys = {s["key"] for s in secs}
+        self.assertEqual(keys, self.EXPECTED)
+        base = RUNTIME_DIR.resolve()
+        for s in secs:
+            self.assertTrue(s["label"])
+            self.assertTrue(s["clean"])
+            self.assertTrue(s["dir"])
+            self.assertTrue(Path(s["dir"]).resolve().is_relative_to(base))
+
+    def test_payload_shape(self):
+        data = web_actions._settings_payload()
+        self.assertEqual({s["key"] for s in data["sections"]}, self.EXPECTED)
+        for s in data["sections"]:
+            self.assertIsInstance(s["files"], float)
+            self.assertIsInstance(s["mb"], float)
+        for key in ("proxy", "profile", "user_agent", "call_timeout"):
+            self.assertIn(key, data["browser"])
+
+
 if __name__ == "__main__":
     unittest.main()

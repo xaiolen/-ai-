@@ -510,7 +510,7 @@ class DirectAgentWindow(tk.Toplevel):
         self.status.configure(text="执行中…", fg="#2C343C")
         self.btn_run.configure(state="disabled", bg="#C9D0D8")
         router = DirectRouter(self.app, self._emit_thread, self._confirm_from_thread, self.abort)
-        self.worker = threading.Thread(target=self._run_worker, args=(router, text), daemon=True)
+        self.worker = threading.Thread(target=self._run_worker, args=(router, text), name="direct-agent", daemon=True)
         self.worker.start()
 
     def _run_worker(self, router: DirectRouter, text: str):

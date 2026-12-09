@@ -282,7 +282,6 @@ class SettingsWindow(tk.Toplevel):
 
         ui = self.cfg.get("ui") or {}
         self.hide_cursor = tk.BooleanVar(value=bool(ui.get("hide_system_cursor", False)))
-        self.start_mode = tk.StringVar(value=str(ui.get("start_mode") or "ball"))
         self.quiet = tk.BooleanVar(value=bool(ui.get("no_idle_work", True)))
         sel = self.cfg.get("model_selection") or {}
         self.auto_pick = tk.BooleanVar(value=bool(sel.get("auto", True))
@@ -465,20 +464,6 @@ class SettingsWindow(tk.Toplevel):
         Row(page, "✳", "隐藏系统鼠标指针",
             "小莹窗口内不显示系统箭头，只留叠加的动效光标",
             control=lambda r: Switch(r, self.hide_cursor))
-        sep(page)
-
-        group(page, "启动")
-        Row(page, "▷", "启动方式", "开软件后先出球，还是直接进工作台",
-            control=lambda r: pill(
-                r, ("悬浮球  ▾" if self.start_mode.get() == "ball" else "直接开窗口  ▾"),
-                lambda: self._pick_mode(r)))
-        sep(page)
-
-        group(page, "操作")
-        tk.Label(page, text="右键悬浮球：打开 / 关闭对话框、打开工作台。\n"
-                            "左键按住可拖到任意位置，点一下只会挤个眼。",
-                 bg=C["panel"], fg=C["sub"], font=F(9), justify="left",
-                 anchor="w").pack(fill="x", padx=24, pady=(2, 12))
 
     def _page_data(self, page):
         group(page, "工作边界")
@@ -798,7 +783,7 @@ class SettingsWindow(tk.Toplevel):
         Row(page, "✎", "一键自检修复", "缺东西时自动补齐（不会动你的数据）",
             control=lambda r: button(r, "修复", self._self_repair))
         sep(page)
-        tk.Label(page, text="银白玻璃主题 · 数据大屏为深色玻璃 · 悬浮球只有右键菜单",
+        tk.Label(page, text="银白玻璃主题 · 数据大屏为深色玻璃",
                  bg=C["panel"], fg=C["sub"], font=F(9)).pack(anchor="w", padx=26, pady=14)
 
     # -------------------------------------------------- 交互
@@ -811,14 +796,6 @@ class SettingsWindow(tk.Toplevel):
             self._show("model")
 
         Menu.open(anchor, items, pick, current=self.active)
-
-    def _pick_mode(self, anchor):
-        def pick(_label, val):
-            self.start_mode.set(val)
-            self._show("ui")
-
-        Menu.open(anchor, [("悬浮球（推荐）", "ball"), ("直接开窗口", "window")],
-                  pick, current=self.start_mode.get())
 
     def _edit_endpoint(self, task):
         win = _Dialog(self, f"编辑 · {task} 端点")
@@ -892,7 +869,7 @@ class SettingsWindow(tk.Toplevel):
             self.after(0, lambda: self.test_lbl.configure(
                 text=text, fg=C["ok"] if "全部可访问" in text else C["warn"]))
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, name="settings-check", daemon=True).start()
 
     # -------------------------------------------------- 保存
     def _save(self):
@@ -922,7 +899,6 @@ class SettingsWindow(tk.Toplevel):
             self.cfg.setdefault("llm", {})["secret_portable"] = bool(self.portable.get())
             ui = self.cfg.setdefault("ui", {})
             ui["hide_system_cursor"] = bool(self.hide_cursor.get())
-            ui["start_mode"] = self.start_mode.get() or "ball"
             ui["no_idle_work"] = bool(self.quiet.get())
             sel = self.cfg.setdefault("model_selection", {})
             sel["auto"] = bool(self.auto_pick.get())
@@ -937,12 +913,7 @@ class SettingsWindow(tk.Toplevel):
             self.cfg.setdefault("reports", {})["days"] = int(self.report_days)
             self.cfg.setdefault("data_source", {})["strict_gate"] = bool(self.strict.get())
             save_config(self.cfg)
-            # 存完立刻重绑：不然改了键要重启才生效。
-            try:
-                _hk.install(self.app, self.cfg)
-            except Exception as e:
-                from . import swallow
-                swallow.note("settings.rebind_hotkeys", e, level=swallow.MANUAL)
+            # 全局快捷键已停用：保存后不再重绑组合键。
 
             try:
                 from .llm import LLM

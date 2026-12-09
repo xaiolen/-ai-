@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import ctypes
 from ctypes import wintypes
 from pathlib import Path
 from typing import List, Optional, Tuple

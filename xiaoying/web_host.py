@@ -7,13 +7,16 @@
 """
 import ctypes
 from ctypes import wintypes
+import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
 import traceback
 from pathlib import Path
+from typing import Any, Dict
 
 _APP_DIR = Path(__file__).resolve().parent.parent
 _LIB = _APP_DIR / "py" / "Lib" / "site-packages" / "webview" / "lib"
@@ -62,6 +65,39 @@ def _log(msg: str) -> None:
     except Exception:
         pass
 
+
+def warmup_runtime() -> None:
+    """进程启动主线程预热：装配 pythonnet clr 运行时并挂 WebView2 程序集。
+
+    pythonnet 3.x 的 clr 是懒加载模块；首个 STA 工作线程若在 clr 尚未装配完成时
+    import，会拿到半成品模块，AddReference 之后 System 命名空间并未注册，
+    导致 `from System.Drawing/Windows.Forms import` 抛 ModuleNotFoundError，
+    整条 WebHost 构建失败、第二实例起不来。在任何 WebHost 线程启动前，于主线程
+    跑一次装配，全局 clr 即完成初始化，后续线程都拿到完整模块。异常吞掉，
+    交回 _entry 原有的构建失败兜底。
+    """
+    try:
+        import clr  # noqa: F401
+        clr.AddReference(str(_LIB / "Microsoft.Web.WebView2.Core.dll"))
+        clr.AddReference(str(_LIB / "Microsoft.Web.WebView2.WinForms.dll"))
+        from System.Drawing import Color as _SDColor  # noqa: F401
+        from System.Windows.Forms import Form as _SDForm  # noqa: F401
+    except Exception as exc:
+        from . import swallow
+        swallow.note("web_host.warmup_runtime", exc)
+
+
+def _normalize_url(url: str) -> str:
+    """地址栏输入 → 可导航 URL；不像域名（无点/无协议）返回空串，不做搜索跳转。"""
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    if "://" not in s:
+        if re.match(r"^[\w.-]+\.[a-z]{2,}", s):
+            s = "https://" + s
+        else:
+            return ""
+    return s
 
 
 # 空闲时喂给页面的两段脚本：只暂停动画与 rAF，不改任何样式与数据。
@@ -133,6 +169,52 @@ _RESUME_JS = """
    document.dispatchEvent(new Event('visibilitychange'));
   }catch(e){}
  }catch(e){}
+})();
+"""
+
+
+# 求值回传：宿主执行一段 JS，把返回值 JSON 序列化后 postMessage 回 Tk，按请求 id 配对。
+# body 兼容两种写法：函数体内 return 语句（STATE_JS 风格），或自执行 IIFE 表达式
+# （selection_pipeline 各 _JS_* 风格）。先按函数体包裹取值；拿不到（IIFE 作为表达式
+# 语句结果被丢弃）再兜底把 body 当表达式 eval，两种都能回传到返回值。异常也回一条 ok:false。
+_EVAL_JS = """
+(function(){
+ try{
+  var __r;
+  try {
+   __r = (function(){
+__BODY__
+   })();
+  } catch(__e1) { __r = undefined; }
+  if (typeof __r === 'undefined') {
+   try { __r = eval(__BODY__); } catch(__e2) { __r = undefined; }
+  }
+  var __d = JSON.stringify(__r === undefined ? null : __r);
+  window.chrome.webview.postMessage({__eval: __RID__, ok: true, data: __d});
+ }catch(__e){
+  var __m = String((__e && __e.message) || __e);
+  window.chrome.webview.postMessage({__eval: __RID__, ok: false, err: __m});
+ }
+})();
+"""
+
+
+# 外部页面常驻心跳：壳页(shell.html)自带 3s hb，但第二实例导航到外部站点后，
+# 新文档不带壳页脚本，宿主 20s 收不到 hb 会误判渲染假死并重载，打断首屏加载。
+# 每个新文档注入这段判重心跳，外部页也按 3s 回 hb（隐藏时跳过）。
+_HB_JS = r"""
+(function(){
+ if(window.__xyHbOn){return;}
+ window.__xyHbOn = true;
+ function sendHb(){
+  try{
+   if(document.hidden){return;}
+   if(window.chrome && window.chrome.webview){window.chrome.webview.postMessage('hb');}
+  }catch(e){}
+ }
+ sendHb();
+ setInterval(sendHb, 3000);
+ document.addEventListener('visibilitychange', sendHb);
 })();
 """
 
@@ -324,8 +406,16 @@ class WebHost:
                  webview2_runtime: Path | None = None, ready_cb=None,
                  on_message=None, vhost: str = "xiaoying.web",
                  entry: str = "shell.html", start_url: str | None = None,
-                 cdp_port=None):
+                 cdp_port=None, with_toolbar: bool = False, enable_probe: bool = False):
         self.tk_widget = tk_widget
+        # 是否注入店铺旁听探针（第二实例浏览器视图需要；主壳业务页不需要）
+        self._enable_probe = bool(enable_probe)
+        # 是否在顶部带浏览器工具条（后退/前进/刷新/主页/地址栏）；主壳业务页不开
+        self._with_toolbar = bool(with_toolbar)
+        # 工具条控件引用：地址框、前后按钮，导航事件回写/置灰用
+        self._addr_box = None
+        self._back_btn = None
+        self._fwd_btn = None
         # 首屏地址：给外部网址时跳过本地 entry，省一次白屏
         self.start_url = start_url
         # CDP 端口：None 跟随 XIAOYING_CDP_PORT 环境变量；0 表示这个实例绝不开端口
@@ -371,6 +461,15 @@ class WebHost:
         # 等 NavigationCompleted 再 ShowWindow，期间露出的是 Tk 的深底画布。
         self._paint_ready = False
         self._want_show = False
+        # 求值回传：req_id -> on_result 回调（Tk 线程），结果经消息桥按 id 配对
+        self._eval_seq = 0
+        self._eval_pending: dict = {}
+        # 上传：文件选择框待注入的本地路径；下载：最近下载记录（最多 50 条）
+        self._pending_uploads: list = []
+        self._downloads: list = []
+        # 宿主侧同步命令结果（截图 / Cookie），Event 配对
+        self._last_cookies: Dict[str, Any] = {}
+        self._last_shot: Dict[str, Any] = {}
 
 
     # ---------- 线程安全 API ----------
@@ -385,12 +484,73 @@ class WebHost:
     def navigate(self, url: str) -> None:
         self._q.put(("nav", url))
 
+    def back(self) -> None:
+        """历史后退（无可后退页面时宿主侧静默忽略）。"""
+        self._q.put(("back", None))
+
+    def forward(self) -> None:
+        """历史前进（无可前进页面时宿主侧静默忽略）。"""
+        self._q.put(("forward", None))
+
+    def reload(self) -> None:
+        """刷新当前页。"""
+        self._q.put(("reload", None))
+
     def js(self, body: str) -> None:
         self._q.put(("js", body))
 
     def js_when_ready(self, body: str) -> None:
         """导航完成后再执行的 JS：页面未就绪时先排队，就绪回调里 flush。"""
         self._q.put(("js_deferred", body))
+
+    def eval_script(self, body: str, on_result=None) -> int:
+        """异步执行一段 JS 并取回返回值。
+
+        body 是 JS 片段（IIFE 内 return 出来的值会被序列化回传）；
+        on_result(payload) 在 Tk 线程回调，payload = {"ok":bool,"result":Any,"error":str}。
+        返回请求 id；不需要回调可省略 on_result。
+        """
+        self._eval_seq = (self._eval_seq + 1) & 0x7FFFFFFF
+        rid = self._eval_seq
+        if on_result is not None:
+            self._eval_pending[rid] = on_result
+        self._q.put(("eval", (rid, str(body or ""))))
+        return rid
+
+    def eval_script_sync(self, body: str, timeout: float = 10.0) -> dict:
+        """同步等待 eval 结果。只能在工作线程调用，别堵 Tk 主线程。"""
+        done = threading.Event()
+        out: dict = {"ok": False, "result": None, "error": "eval timeout"}
+
+        def _cb(payload: dict) -> None:
+            out.update(payload)
+            done.set()
+
+        self.eval_script(body, _cb)
+        done.wait(timeout=max(1.0, float(timeout)))
+        return out
+
+    def cookies(self, url: str = "") -> Dict[str, Any]:
+        """读取当前页（或指定 URL）的 Cookie 列表，同步返回。只能在工作线程调用。"""
+        ev = threading.Event()
+        self._q.put(("cookies", (str(url or ""), ev)))
+        ev.wait(timeout=15.0)
+        return self._last_cookies or {"ok": False, "error": "Cookie 读取超时"}
+
+    def screenshot(self, path: str) -> Dict[str, Any]:
+        """把当前页面截图为 PNG 落到指定路径，同步返回。只能在工作线程调用。"""
+        ev = threading.Event()
+        self._q.put(("screenshot", (str(path), ev)))
+        ev.wait(timeout=35.0)
+        return self._last_shot or {"ok": False, "error": "截图超时"}
+
+    def set_uploads(self, files) -> None:
+        """暂存待上传文件，下次文件选择框弹出时自动注入。"""
+        self._q.put(("upload_set", [str(f) for f in (files or []) if str(f or "").strip()]))
+
+    def downloads(self) -> list:
+        """最近下载记录（路径 / URL / 文件名 / 时间）副本。"""
+        return list(self._downloads)
 
     def resize(self, x: int, y: int, w: int, h: int) -> None:
         """把网页窗口挪到新位置。
@@ -524,10 +684,33 @@ class WebHost:
         except Exception:
             _log("idle gate failed " + traceback.format_exc(limit=1))
 
+    def _deliver_eval(self, obj: dict) -> None:
+        """把求值回传结果按 req_id 配对给等待的回调（after 到 Tk 线程）。"""
+        try:
+            rid = int(obj.get("__eval", -1))
+        except Exception:
+            return
+        cb = self._eval_pending.pop(rid, None)
+        if cb is None:
+            return
+        ok = bool(obj.get("ok"))
+        payload: dict = {"ok": ok, "result": None, "error": "" if ok else str(obj.get("err") or "eval 失败")}
+        if ok:
+            raw = obj.get("data")
+            try:
+                payload["result"] = json.loads(raw) if isinstance(raw, str) else raw
+            except Exception:
+                payload["result"] = raw
+        try:
+            self.tk_widget.after(0, lambda p=payload, f=cb: f(p))
+        except Exception as exc:
+            _log("eval deliver after failed " + repr(exc)[:120])
+
     def stop(self) -> None:
         if self._stopped:
             return
         self._stopped = True
+        self._eval_pending.clear()
         self._q.put(("quit", None))
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=6.0)
@@ -568,8 +751,10 @@ class WebHost:
         clr.AddReference(str(_LIB / "Microsoft.Web.WebView2.Core.dll"))
         clr.AddReference(str(_LIB / "Microsoft.Web.WebView2.WinForms.dll"))
         from System.Drawing import Color as SDColor
-        from System.Windows.Forms import (Application, DockStyle, Form,
-                                          FormBorderStyle, FormStartPosition)
+        from System.Windows.Forms import (Application, Button, DockStyle, Form,
+                                          FormBorderStyle, FormStartPosition,
+                                          Panel, TextBox, FlatStyle, Cursors,
+                                          BorderStyle)
         from Microsoft.Web.WebView2.Core import (
             CoreWebView2Environment, CoreWebView2EnvironmentOptions,
             CoreWebView2HostResourceAccessKind)
@@ -632,6 +817,9 @@ class WebHost:
             wv.DefaultBackgroundColor = SDColor.FromArgb(4, 8, 11)
         except Exception:
             pass
+        if self._with_toolbar:
+            self._build_toolbar(form, Button, TextBox, Panel, FlatStyle, Cursors,
+                                BorderStyle, SDColor, DockStyle)
         form.Controls.Add(wv)
         wv.BringToFront()
         t_core = time.time()
@@ -665,6 +853,118 @@ class WebHost:
         self._navigate_first_paint(core, Application)
         self._pump_loop(core, form, Application)
 
+    def _build_toolbar(self, form, Button, TextBox, Panel, FlatStyle, Cursors,
+                       BorderStyle, SDColor, DockStyle):
+        """顶部浏览器工具条：后退/前进/刷新/主页 + 地址栏 + 前往。
+
+        仅 with_toolbar=True 的内嵌浏览器实例构建；主壳业务页不进这条路径。
+        控件事件只往命令队列发指令，真正的 GoBack/GoForward/Reload 在泵循环执行。
+        """
+        from System.Drawing import Font, Rectangle
+        from System.Windows.Forms import Keys
+
+        bar = Panel()
+        bar.Dock = DockStyle.Top
+        bar.Height = 48
+        bar.BackColor = SDColor.FromArgb(255, 255, 255)
+
+        def navbtn(text):
+            b = Button()
+            b.Text = text
+            b.Font = Font("Segoe UI Symbol", 12)
+            b.FlatStyle = FlatStyle.Flat
+            b.FlatAppearance.BorderSize = 0
+            b.BackColor = SDColor.FromArgb(255, 255, 255)
+            b.ForeColor = SDColor.FromArgb(29, 29, 31)
+            b.Cursor = Cursors.Hand
+            b.TabStop = False
+            try:
+                b.FlatAppearance.MouseOverBackColor = SDColor.FromArgb(242, 242, 245)
+            except Exception as exc:
+                _log("toolbar hover color failed " + repr(exc)[:100])
+            return b
+
+        back = navbtn("←")
+        back.Click += lambda s, e: self.back()
+        fwd = navbtn("→")
+        fwd.Click += lambda s, e: self.forward()
+        reload_b = navbtn("↻")
+        reload_b.Click += lambda s, e: self.reload()
+        home = navbtn("⌂")
+        home.Click += lambda s, e: self.navigate(f"https://{self.vhost}/{self.entry}")
+
+        addr = TextBox()
+        addr.BorderStyle = BorderStyle.FixedSingle
+        addr.Font = Font("Microsoft YaHei UI", 9)
+        addr.BackColor = SDColor.FromArgb(255, 255, 255)
+        addr.ForeColor = SDColor.FromArgb(29, 29, 31)
+
+        go = Button()
+        go.Text = "前往"
+        go.Font = Font("Microsoft YaHei UI", 9)
+        go.FlatStyle = FlatStyle.Flat
+        go.FlatAppearance.BorderSize = 1
+        go.FlatAppearance.BorderColor = SDColor.FromArgb(200, 200, 205)
+        go.BackColor = SDColor.FromArgb(255, 255, 255)
+        go.ForeColor = SDColor.FromArgb(29, 29, 31)
+        go.Cursor = Cursors.Hand
+        go.TabStop = False
+
+        def go_addr(_s=None, _e=None):
+            u = _normalize_url(addr.Text)
+            if u:
+                self.navigate(u)
+
+        addr.KeyDown += lambda s, e: go_addr() if e.KeyCode == Keys.Enter else None
+        go.Click += go_addr
+
+        back.Bounds = Rectangle(8, 9, 32, 30)
+        fwd.Bounds = Rectangle(44, 9, 32, 30)
+        reload_b.Bounds = Rectangle(80, 9, 32, 30)
+        home.Bounds = Rectangle(116, 9, 32, 30)
+        go.Bounds = Rectangle(0, 9, 44, 30)
+
+        def layout_bar(_s=None, _e=None):
+            w = bar.ClientSize.Width
+            addr.Width = max(120, w - 156 - 52)
+            go.Left = w - 48
+
+        bar.Controls.Add(back)
+        bar.Controls.Add(fwd)
+        bar.Controls.Add(reload_b)
+        bar.Controls.Add(home)
+        bar.Controls.Add(addr)
+        bar.Controls.Add(go)
+        # 先挂 Top 工具条，再让 WebView2 Fill 填满剩余区域（Dock 顺序敏感）
+        form.Controls.Add(bar)
+        bar.Resize += layout_bar
+        layout_bar()
+
+        self._addr_box = addr
+        self._back_btn = back
+        self._fwd_btn = fwd
+
+    def _sync_toolbar(self) -> None:
+        """导航后回写地址框、按历史栈置灰前后按钮。
+
+        用户正在地址框输入时不覆盖文本，避免把刚打的字冲掉；
+        主壳（with_toolbar=False）没有控件，直接返回。
+        """
+        if not self._with_toolbar:
+            return
+        core = getattr(self, "_core", None)
+        if core is None:
+            return
+        try:
+            if self._addr_box is not None and not self._addr_box.Focused:
+                self._addr_box.Text = str(core.Source or "")
+            if self._back_btn is not None:
+                self._back_btn.Enabled = bool(core.CanGoBack)
+            if self._fwd_btn is not None:
+                self._fwd_btn.Enabled = bool(core.CanGoForward)
+        except Exception as exc:
+            _log("toolbar sync failed " + repr(exc)[:120])
+
     def _wire_core_events(self, core) -> None:
         """挂上网页消息 / 导航完成 / 进程崩溃自愈 / 虚拟域名映射。
 
@@ -675,6 +975,27 @@ class WebHost:
 
         if self.on_message:
             def _on_msg(sender, args):
+                # 对象消息（求值回传协议）：先按 JSON 解析，识别 __eval 直接走回传，
+                # 不进下面的字符串路由，避免和 hb / 业务指令混在一起。
+                obj = None
+                try:
+                    wmj = str(args.WebMessageAsJson)
+                    if wmj and wmj not in ("null", "undefined"):
+                        obj = json.loads(wmj)
+                except Exception:
+                    obj = None
+                if isinstance(obj, dict) and "__eval" in obj:
+                    self._deliver_eval(obj)
+                    return
+                if isinstance(obj, dict) and "__xy_shop" in obj:
+                    # 店铺旁听探针回传：序列化后抛给 Tk 侧落库，不进字符串路由。
+                    try:
+                        payload = json.dumps(obj["__xy_shop"], ensure_ascii=False)
+                        self.tk_widget.after(
+                            0, lambda p=payload: self.on_message("probe:shop:" + p))
+                    except Exception:
+                        _log("shop probe bridge failed " + traceback.format_exc()[-200:])
+                    return
                 try:
                     text = args.TryGetWebMessageAsString()
                 except Exception:
@@ -720,7 +1041,21 @@ class WebHost:
                             core.ExecuteScriptAsync(body)
                         except Exception:
                             pass
+                    # 第二实例浏览器视图：每个新文档注入店铺旁听探针；
+                    # 探针只在 seller 域名生效，本地业务页不匹配会自失效。
+                    if self._enable_probe:
+                        try:
+                            from . import probe_collector
+                            core.ExecuteScriptAsync(probe_collector.PROBE_JS)
+                        except Exception:
+                            _log("probe inject failed " + traceback.format_exc()[-200:])
+                    # 外部页面常驻心跳：避免导航到外部站点后无 hb 被误判假死重载。
+                    try:
+                        core.ExecuteScriptAsync(_HB_JS)
+                    except Exception:
+                        _log("hb inject failed " + traceback.format_exc()[-200:])
                     # 通知 Tk 侧：新文档已经加载，可以撤切页遮罩了
+                    self._sync_toolbar()
                     if self.on_message is not None:
                         try:
                             self.tk_widget.after(0, lambda: self.on_message("nav:done"))
@@ -732,6 +1067,11 @@ class WebHost:
         except Exception:
             _log("事件 NavigationCompleted 挂载失败 " + traceback.format_exc()[-300:])
         try:
+            core.SourceChanged += lambda s, e: self._sync_toolbar()
+            self._sync_toolbar()
+        except Exception:
+            _log("事件 SourceChanged 挂载失败 " + traceback.format_exc()[-300:])
+        try:
             core.Settings.AreDefaultContextMenusEnabled = False
             core.Settings.IsStatusBarEnabled = False
             core.Settings.AreDevToolsEnabled = False
@@ -740,6 +1080,67 @@ class WebHost:
             core.Settings.AreBrowserAcceleratorKeysEnabled = False
         except Exception:
             pass
+
+        # 下载：落到 runtime/downloads，记录路径/URL/文件名，不弹系统另存为。
+        try:
+            def _on_download_starting(e):
+                try:
+                    dl_dir = _APP_DIR / "runtime" / "downloads"
+                    dl_dir.mkdir(parents=True, exist_ok=True)
+                    name = ""
+                    try:
+                        name = str(e.DownloadOperation.SuggestedFileName or "")
+                    except Exception:
+                        name = ""
+                        _log("下载文件名取值失败 " + traceback.format_exc()[-160:])
+                    if not name:
+                        name = "download_%d" % int(time.time())
+                    target = dl_dir / name
+                    seq = 1
+                    while target.exists():
+                        target = dl_dir / ("%s_%d%s" % (target.stem, seq, target.suffix))
+                        seq += 1
+                    try:
+                        e.ResultFilePath = str(target)
+                        e.Handled = True
+                    except Exception:
+                        _log("下载路径设置失败 " + traceback.format_exc()[-200:])
+                    url = ""
+                    try:
+                        url = str(e.DownloadOperation.Uri or "")
+                    except Exception:
+                        url = str(getattr(e, "Uri", "") or "")
+                    rec = {"path": str(target), "url": url,
+                           "name": target.name, "time": time.time()}
+                    self._downloads.append(rec)
+                    if len(self._downloads) > 50:
+                        self._downloads.pop(0)
+                except Exception:
+                    _log("download event failed " + traceback.format_exc()[-200:])
+            core.DownloadStarting += _on_download_starting
+        except Exception:
+            _log("DownloadStarting 挂载失败 " + traceback.format_exc()[-200:])
+
+        # 文件选择框：有待注入文件则 SetFiles，否则放行系统默认对话框。
+        try:
+            def _on_file_chooser(e):
+                try:
+                    files = [str(f) for f in self._pending_uploads if f]
+                    if files:
+                        try:
+                            e.SetFiles(files)
+                        except Exception:
+                            try:
+                                e.SelectFilesAsync(files)
+                            except Exception:
+                                _log("上传注入失败 " + traceback.format_exc()[-200:])
+                        self._pending_uploads.clear()
+                except Exception:
+                    _log("file chooser event failed " + traceback.format_exc()[-200:])
+            if hasattr(core, "FileChooserOpened"):
+                core.FileChooserOpened += _on_file_chooser
+        except Exception:
+            _log("FileChooserOpened 挂载失败 " + traceback.format_exc()[-200:])
 
         # 引擎进程被杀（内存压力、安全软件、驱动崩溃）时自愈：
         # 以前遇到这种只能重开软件，现在自己重载一次。
@@ -945,8 +1346,72 @@ class WebHost:
                     self._nav_done = False
                     self._pending_js = []
                     core.Navigate(payload)
+                elif kind == "back":
+                    try:
+                        if bool(core.CanGoBack):
+                            core.GoBack()
+                    except Exception:
+                        _log("back failed " + traceback.format_exc()[-200:])
+                elif kind == "forward":
+                    try:
+                        if bool(core.CanGoForward):
+                            core.GoForward()
+                    except Exception:
+                        _log("forward failed " + traceback.format_exc()[-200:])
+                elif kind == "reload":
+                    self._last_hb = time.time()
+                    try:
+                        core.Reload()
+                    except Exception:
+                        _log("reload failed " + traceback.format_exc()[-200:])
                 elif kind == "js":
                     core.ExecuteScriptAsync(payload)
+                elif kind == "eval":
+                    rid, body = payload
+                    script = _EVAL_JS.replace("__RID__", str(rid)).replace("__BODY__", body)
+                    core.ExecuteScriptAsync(script)
+                elif kind == "cookies":
+                    url, ev = payload
+                    out: Dict[str, Any] = {"ok": False, "error": "页面未就绪"}
+                    try:
+                        if core is not None:
+                            target = url or str(core.Source or "")
+                            task = core.CookieManager.GetCookiesAsync(target)
+                            _pump_task(task, 15000, Application.DoEvents, "GetCookies")
+                            lst = task.Result
+                            items = []
+                            for i in range(lst.Count):
+                                c = lst[i]
+                                items.append({"name": str(c.Name), "value": str(c.Value),
+                                              "domain": str(c.Domain), "path": str(c.Path)})
+                            out = {"ok": True, "url": target, "cookies": items}
+                    except Exception as e:
+                        out = {"ok": False, "error": repr(e)[:200]}
+                    self._last_cookies = out
+                    ev.set()
+                elif kind == "screenshot":
+                    path, ev = payload
+                    out: Dict[str, Any] = {"ok": False, "error": "页面未就绪"}
+                    try:
+                        if core is not None:
+                            from System.IO import MemoryStream
+                            from Microsoft.Web.WebView2.Core import (
+                                CoreWebView2CapturePreviewImageFormat)
+                            ms = MemoryStream()
+                            task = core.CapturePreviewAsync(
+                                CoreWebView2CapturePreviewImageFormat.Png, ms)
+                            _pump_task(task, 35000, Application.DoEvents, "CapturePreview")
+                            data = bytes(ms.ToArray())
+                            p = Path(path)
+                            p.parent.mkdir(parents=True, exist_ok=True)
+                            p.write_bytes(data)
+                            out = {"ok": True, "path": str(p), "bytes": len(data)}
+                    except Exception as e:
+                        out = {"ok": False, "error": repr(e)[:200]}
+                    self._last_shot = out
+                    ev.set()
+                elif kind == "upload_set":
+                    self._pending_uploads = list(payload)
                 elif kind == "js_deferred":
                     if self._nav_done:
                         core.ExecuteScriptAsync(payload)
