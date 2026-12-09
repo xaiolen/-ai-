@@ -45,8 +45,6 @@ REQUIRED_FILES = [
     "doctor.py",
     "selfcheck_run.py",
     "fetch_assets.py",
-    "run_autopilot.py",
-    "run_gateway.py",
     "xiaoying_browser_host.py",
     "config.example.json",
     "requirements.txt",
