@@ -63,7 +63,7 @@ class TestLevels(unittest.TestCase):
     def test_replay_hint_maps_to_test_command(self):
         self.assertIn("test_store", swallow.replay_hint("selection_store:412"))
         self.assertIn("test_pipeline_ui", swallow.replay_hint("selection_pipeline.detail"))
-        self.assertIn("test_gateway_auth", swallow.replay_hint("gateway:280"))
+        self.assertIn("swallowed.json", swallow.replay_hint("selection_brain:1"))
 
     def test_dump_contains_counts(self):
         swallow.note("store.write", OSError("磁盘满"), level=swallow.MANUAL)

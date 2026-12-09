@@ -3,8 +3,8 @@
 
 背景
 ----
-安装包不再内置数 GB 的运行资源（Ollama 本体、模型库、WebView2、Playwright、便携 Python、
-MiniMind 权重），改为安装后按清单从公开资源仓库拉取。
+安装包不再内置数 GB 的运行资源（Ollama 本体、模型库、WebView2、Playwright、便携 Python），
+改为安装后按清单从公开资源仓库拉取。
 
 设计
 ----

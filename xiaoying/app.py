@@ -128,9 +128,6 @@ class App(tk.Tk):
         self._style_ttk()
         self._install_pace()
 
-        self.gateway = None
-        self.gateway_url = ""
-
         # 模型管理器（基座）：保留对象供关闭兜底 stop；不在启动时自动拉起/拉模型
         try:
             from .ollama_manager import OllamaManager
@@ -307,11 +304,6 @@ class App(tk.Tk):
                 try:
                     from . import proc_util
                     proc_util.kill_root_tree(str(ROOT), None, self_pid=os.getpid())
-                except Exception:
-                    pass
-                try:
-                    if getattr(self, "gateway", None):
-                        self.gateway.stop()
                 except Exception:
                     pass
                 try:

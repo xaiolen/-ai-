@@ -75,7 +75,9 @@ def enable_dpi_awareness():
 def check_deps():
     """缺依赖时抛异常，让上层进入体检修复，而不是 pythonw 下静默退出。"""
     missing = []
-    for mod, pkg in (("PIL", "pillow"), ("mss", "mss"), ("pyautogui", "pyautogui")):
+    for mod, pkg in (("PIL", "pillow"), ("numpy", "numpy"),
+                     ("playwright", "playwright"), ("win32com", "pywin32"),
+                     ("clr", "pythonnet")):
         try:
             __import__(mod)
         except Exception:

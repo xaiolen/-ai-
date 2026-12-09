@@ -3,8 +3,7 @@
 
 v2.0 新增：
 - active_profile + model_profiles：A/B/cloud 三套端点，运行时可切换；
-- endpoints：ground / vision / chat 可以指向不同模型服务；
-- gateway：本地 JSON 网关，给 SDK / 外部 RPA 调用。
+- endpoints：ground / vision / chat 可以指向不同模型服务。
 """
 from __future__ import annotations
 
@@ -198,14 +197,6 @@ DEFAULTS: Dict[str, Any] = {
         "max_rows": 20,
         "min_missing": 2,
     },
-    "ocr": {
-        "enabled": True,
-        "engine": "auto",
-        "lang": "chi_sim+eng",
-        "psm": 11,
-        "tesseract_cmd": "",
-        "rapidocr": {"enabled": True, "max_side": 1600},
-    },
     "runtime": {
         "action_delay": 0.35,
         "max_agent_steps": 12,
@@ -228,44 +219,6 @@ DEFAULTS: Dict[str, Any] = {
         "cooldown_factor": 2.0,
         "cooldown_max": 120.0,
     },
-    "autopilot": {
-        "enabled": False,
-        "target": "host",
-        "window_title": "",
-        "max_steps": 20,
-        "max_seconds": 600,
-        "allow_sensitive": False,
-        "stop_hotkey": "esc_or_ctrl_alt_q",
-        "confirm_each_task": True,
-        "sandbox": {
-            "enabled": False,
-            "shared_folder": "runtime/shared",
-            "memory_mb": 4096,
-            "networking": False,
-            "wait_title": "Windows Sandbox",
-        },
-        "hyperv": {"vm_name": "", "wait_title": ""},
-    },
-    "minimind": {
-        "enabled": False,
-        "prefer": False,
-        "endpoint": endpoints.ollama_v1(),
-        "model": "minimind-cua",
-        "timeout": 30,
-        "note": "64M MiniMind 动作小脑；明确意图由确定性规则先判定，模糊动作才交给小脑；enabled=true 时作为视觉模型失败后的兜底。",
-    },
-    "gateway": {
-        "_note": "allow_desktop_actions 打开后，任何持有 token 的本机程序都能让电脑点鼠标；allow_browser_eval 打开后可在本机浏览器执行任意脚本。两个默认都关，用完记得改回。",
-        "enabled": True,
-        "host": "127.0.0.1",
-        "port": 8766,
-        "auto_start": True,
-        "allow_desktop_actions": False,
-        "allow_browser_eval": False,
-        "token_file": "runtime/gateway_token.txt",
-        "max_body_mb": 12,
-    },
-    "opencore": {"host": "127.0.0.1", "port": 8765, "auto_worker": False},
     # 本机端点集中配置：换端口只改这里，其余模块一律问 xiaoying.endpoints 要。
     # 老配置里指向 11434/8081 的地址会自动跟着改写到这里的端口。
     "endpoints": {
@@ -319,33 +272,6 @@ DEFAULTS: Dict[str, Any] = {
         "collect_all": True,
         "shop_strict": False,
     },
-    # 在线仓库知识库：知识文档放 GitHub/Gitee 静态仓库，运行时抓 raw 文本按关键词召回。
-    # enabled=false 或 owner/repo/files 为空时不联网，静默回落本地记忆。
-    "knowledge": {
-        "enabled": False,
-        "platform": "gitee",  # gitee | github
-        "owner": "",
-        "repo": "",
-        "branch": "main",
-        "files": [],
-        "token": "",
-        "top_k": 3,
-        "timeout": 12,
-        "max_chars": 4000,
-    },
-    "execution": {
-        "mode": "local",
-        "fallback_local": True,
-        "confirm_high_risk": True,
-        "idempotency": True,
-        "windows": {"enabled": False, "url": "", "token": "", "timeout": 1800,
-                    "poll_interval": 1.0, "require_signature": True,
-                    "tls_verify": True, "tls_ca": ""},
-        "github": {"enabled": False, "repo": "", "workflow": "xiaoying-task.yml",
-                   "ref": "main", "token": "", "timeout": 1800, "artifact": "xiaoying-result"},
-        "concurrency": {"single_windows_task": True,
-                        "lock_dir": "runtime/execution_locks", "stale_seconds": 7200},
-    },
     "model_selection": {
         "auto": True,
         "locked": False,
@@ -370,8 +296,8 @@ DEFAULTS: Dict[str, Any] = {
     "data_source": {
         "strict_gate": False,
     },
-    # 安装包瘦身后的大件运行资源（Ollama 本体与模型、WebView2、Playwright、便携 Python、
-    # MiniMind 权重）不再随包，由客户端按清单从公开仓库按需下载；仓库地址可替换，
+    # 安装包瘦身后的大件运行资源（Ollama 本体与模型、WebView2、Playwright、便携 Python）
+    # 不再随包，由客户端按清单从公开仓库按需下载；仓库地址可替换，
     # token 留空即以公开方式访问，换电脑无需再配置。
     "remote_assets": {
         "enabled": True,
@@ -563,15 +489,6 @@ def load_config(path: str | os.PathLike | None = None) -> Dict[str, Any]:
                 pass
             cfg["_secrets"] = {"migrated": 0, "state": "error", "error": str(e)}
     cfg["_path"] = str(p)
-    # v3.10.3：旧配置里的 D 盘共享目录迁移到安装目录，换电脑不再依赖 D 盘。
-    try:
-        sand = (cfg.get("autopilot") or {}).get("sandbox") or {}
-        shared = str(sand.get("shared_folder") or "").lower()
-        # 老版本可能写成 D:\XiaoyingAI，也可能写成中文目录名，两种都迁到安装目录
-        if shared.startswith("d:\\xiaoyingai") or shared.startswith("d:\\小莹ai"):
-            sand["shared_folder"] = "runtime/shared"
-    except Exception:
-        pass
     try:
         from . import endpoints
         endpoints.apply(cfg)

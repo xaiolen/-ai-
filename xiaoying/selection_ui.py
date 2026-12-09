@@ -8169,16 +8169,6 @@ class Workbench(tk.Toplevel):
                             _app.abort.set()
                         except Exception:
                             pass
-                        if getattr(_app, "debug", None):
-                            try:
-                                _app.debug.stop()
-                            except Exception:
-                                pass
-                        if getattr(_app, "gateway", None):
-                            try:
-                                _app.gateway.stop()
-                            except Exception:
-                                pass
                         if getattr(_app, "ollama", None):
                             try:
                                 _app.ollama.stop()

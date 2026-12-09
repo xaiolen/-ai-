@@ -53,44 +53,12 @@ if (-not ($names -match [regex]::Escape($Model))) {
     }
 }
 
-# MiniMind 动作小脑：已注册就直接用，没注册则从 app\models 里补注册
-$tags = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 5
-$names = @($tags.models | ForEach-Object { $_.name })
-$mmName = "minimind-cua"
-if (-not ($names -match [regex]::Escape($mmName))) {
-    $mm = Join-Path $Root "models\minimind-cua.gguf"
-    if (Test-Path $mm) {
-        $mf = Join-Path $Root "models\Modelfile.minimind"
-        $tpl = @'
-FROM __MM__
-TEMPLATE """<|im_start|>system
-{{ .System }}<|im_end|>
-<|im_start|>user
-{{ .Prompt }}<|im_end|>
-<|im_start|>assistant
-<think>
-
-</think>
-
-"""
-PARAMETER stop "<|im_end|>"
-PARAMETER temperature 0
-PARAMETER top_p 0.9
-PARAMETER num_ctx 512
-'@
-        $tpl.Replace("__MM__", ($mm -replace "\\", "/")) | Set-Content -Path $mf -Encoding UTF8
-        Push-Location (Split-Path $mm)
-        try { & $exe create $mmName -f $mf | Out-Host } catch { Write-Host "MiniMind 注册失败：$($_.Exception.Message)" -ForegroundColor Yellow }
-        finally { Pop-Location }
-    }
-}
-
-Write-Host "模型服务已就绪：http://127.0.0.1:11434  ($Model + $mmName)" -ForegroundColor Green
+Write-Host "模型服务已就绪：http://127.0.0.1:11434  ($Model)" -ForegroundColor Green
 if (-not $NoApp) {
     $py = Join-Path $Root "py\pythonw.exe"
     if (Test-Path $py) {
         Start-Process -FilePath $py -ArgumentList "run.py" -WorkingDirectory $Root | Out-Null
-        Write-Host "已启动小莹 RPA。" -ForegroundColor Green
+        Write-Host "已启动小莹。" -ForegroundColor Green
     } else {
         Write-Host "未找到 $py，请手动启动程序。" -ForegroundColor Yellow
     }

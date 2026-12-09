@@ -34,7 +34,6 @@ DB_PATHS = [
     ROOT / "runtime" / "selection" / "selection_store.db",
     ROOT / "runtime" / "run_history.db",
     ROOT / "runtime" / "shop_ingest.db",
-    ROOT / "runtime" / "opencore.db",
 ]
 _LINE_RE = re.compile(r"^\d{2}:\d{2}:\d{2} \[(ERROR|WARN)\]\s*(?:\[([^\]]+)\])?\s*(.*)$")
 # logsetup 写的是另一种格式：2026-12-08 00:00:00 ERROR [thread] xiaoying: msg

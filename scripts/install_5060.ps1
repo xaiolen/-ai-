@@ -10,7 +10,6 @@ param(
     [string]$ModelsDir = "",
     [string]$Profile = "B8",
     [switch]$SkipModel,
-    [switch]$SkipMiniMind,
     [switch]$StartApp,
     [switch]$Force
 )
@@ -111,58 +110,12 @@ if (-not $SkipModel) {
     }
 }
 
-Write-Host "[4.5/6] 注册 MiniMind 动作小脑（64M，约 123MB）" -ForegroundColor Cyan
-if (-not $SkipMiniMind) {
-    $mm = Join-Path $Root "models\minimind-cua.gguf"
-    if (Test-Path $mm) {
-        $mf = Join-Path $Root "models\Modelfile.minimind"
-        $tpl = @'
-FROM __MM__
-TEMPLATE """<|im_start|>system
-{{ .System }}<|im_end|>
-<|im_start|>user
-{{ .Prompt }}<|im_end|>
-<|im_start|>assistant
-<think>
-
-</think>
-
-"""
-PARAMETER stop "<|im_end|>"
-PARAMETER temperature 0
-PARAMETER top_p 0.9
-PARAMETER num_ctx 512
-'@
-        $tpl.Replace("__MM__", ($mm -replace "\\", "/")) | Set-Content -Path $mf -Encoding UTF8
-        Push-Location (Split-Path $mm)
-        try {
-            & $exe create minimind-cua -f $mf | Out-Host
-            if ($LASTEXITCODE -eq 0) { Write-Host "MiniMind 已注册为 Ollama 模型 minimind-cua" -ForegroundColor Green }
-            else { Write-Host "MiniMind 注册失败（不影响主模型）" -ForegroundColor Yellow }
-        } catch { Write-Host "MiniMind 注册失败：$($_.Exception.Message)" -ForegroundColor Yellow }
-        finally { Pop-Location }
-    } else {
-        Write-Host "未找到 $mm，跳过 MiniMind（主模型仍可用）" -ForegroundColor Yellow
-    }
-}
-
 Write-Host "[5/6] 写入本机配置（B8 端点）" -ForegroundColor Cyan
 $cfgPath = Join-Path $Root "config.json"
 if (Test-Path $cfgPath) {
     try {
         $cfg = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
         $cfg.active_profile = $Profile
-        if (-not $cfg.minimind) {
-            $cfg | Add-Member -NotePropertyName minimind -NotePropertyValue ([pscustomobject]@{
-                enabled = $true; prefer = $false
-                endpoint = "http://127.0.0.1:11434/v1"; model = "minimind-cua"; timeout = 30
-            })
-        } else {
-            $cfg.minimind.enabled = $true
-            $cfg.minimind.prefer = $false
-            $cfg.minimind.endpoint = "http://127.0.0.1:11434/v1"
-            $cfg.minimind.model = "minimind-cua"
-        }
         $json = $cfg | ConvertTo-Json -Depth 12
         # 必须无 BOM 写 UTF-8；PowerShell 5.1 的 -Encoding UTF8 会带 BOM
         [IO.File]::WriteAllText($cfgPath, $json, (New-Object System.Text.UTF8Encoding($false)))
@@ -185,7 +138,7 @@ if ($StartApp) {
     $py = Join-Path $Root "py\pythonw.exe"
     if (Test-Path $py) {
         Start-Process -FilePath $py -ArgumentList "run.py" -WorkingDirectory $Root | Out-Null
-        Write-Host "已启动小莹 RPA。" -ForegroundColor Green
+        Write-Host "已启动小莹。" -ForegroundColor Green
     } else {
         Write-Host "没有找到 $py，请从安装包启动。" -ForegroundColor Yellow
     }
@@ -193,4 +146,3 @@ if ($StartApp) {
 
 Write-Host ""
 Write-Host "完成。日常启动：scripts\start_b8.ps1" -ForegroundColor Cyan
-Write-Host "自主执行：py\python.exe run_autopilot.py --goal `"你的任务`" --target host" -ForegroundColor Cyan

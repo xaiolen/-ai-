@@ -153,6 +153,4 @@ def replay_hint(where: str) -> str:
         return "复现：py\\python.exe -m unittest tests.test_pipeline_ui -v"
     if mod == "selection_store":
         return "复现：py\\python.exe -m unittest tests.test_store -v"
-    if mod == "gateway":
-        return "复现：py\\python.exe -m unittest tests.test_gateway_auth -v"
     return "复现：看 runtime/logs/swallowed.json 里这条的 where，再按该模块的单测跑一遍"

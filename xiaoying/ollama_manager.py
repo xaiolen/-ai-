@@ -2,8 +2,7 @@
 """便携 Ollama 运行时管理。
 
 目标：安装包把 Ollama 放在安装目录 runtime/ollama，不写系统 PATH、不写 D 盘。
-应用启动时自动拉起 ollama serve，并把 models/minimind-cua.gguf 注册成 minimind-cua。
-7B/3B 主模型不硬塞安装包，按需下载。
+应用启动时自动拉起 ollama serve。7B/3B 主模型不硬塞安装包，按需下载。
 """
 from __future__ import annotations
 
@@ -91,49 +90,11 @@ class OllamaManager:
                 return {"ok": False, "error": f"Ollama 启动失败：{e}"}
             if not self.wait(45.0):
                 return {"ok": False, "error": f"Ollama 启动超时，查看 {out}"}
-            reg = self.register_minimind()
-            return {"ok": True, "already": False, "models": self._model_names(), "minimind": reg}
+            return {"ok": True, "already": False, "models": self._model_names()}
 
     def _model_names(self) -> list[str]:
         tags = self._tags(2.0)
         return [str(m.get("name") or "") for m in (tags.get("models") or []) if isinstance(m, dict)]
-
-    def register_minimind(self) -> Dict[str, Any]:
-        exe = self.exe()
-        mm = ROOT / "models" / "minimind-cua.gguf"
-        if not exe or not mm.exists():
-            return {"ok": False, "error": "缺少 ollama.exe 或 minimind-cua.gguf"}
-        if "minimind-cua" in self._model_names():
-            return {"ok": True, "already": True}
-        mf = ROOT / "models" / "Modelfile.minimind"
-        tpl = '''FROM __MM__
-TEMPLATE """<|im_start|>system
-{{ .System }}<|im_end|>
-<|im_start|>user
-{{ .Prompt }}<|im_end|>
-<|im_start|>assistant
-<think>
-
-</think>
-
-"""
-PARAMETER stop "<|im_end|>"
-PARAMETER temperature 0
-PARAMETER top_p 0.9
-PARAMETER num_ctx 512
-'''
-        try:
-            mf.write_text(tpl.replace("__MM__", str(mm).replace("\\", "/")), encoding="utf-8")
-            r = subprocess.run([str(exe), "create", "minimind-cua", "-f", str(mf)],
-                               cwd=str(ROOT / "models"), env=self._env(),
-                               capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=180,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            if r.returncode == 0:
-                return {"ok": True, "created": True}
-            return {"ok": False, "error": (r.stderr or r.stdout or "")[-500:]}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
 
     def stop(self) -> None:
         """停本进程拉起的 Ollama，并兜底清理其派生的 llama-server 子进程。"""

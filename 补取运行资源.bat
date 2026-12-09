@@ -6,7 +6,7 @@ title Xiaoying AI - Fetch Runtime Assets
 rem Keep this file ASCII-only: non-ASCII text can break cmd parsing on GBK locales.
 
 echo.
-echo Checking runtime assets (Ollama, models, WebView2, Playwright, portable Python, MiniMind weights)
+echo Checking runtime assets (Ollama, models, WebView2, Playwright, portable Python)
 echo.
 if exist "py\python.exe" (
   "py\python.exe" fetch_assets.py

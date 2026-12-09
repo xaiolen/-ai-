@@ -69,17 +69,12 @@ def check_python() -> Dict[str, Any]:
 
 # 启动 / 核心采集必需；缺了对应主链路不可用
 CRITICAL_DEPS = (
-    ("PIL", "pillow"), ("mss", "mss"), ("pyautogui", "pyautogui"),
-    ("requests", "requests"), ("numpy", "numpy"), ("cv2", "opencv-python-headless"),
-    ("onnxruntime", "onnxruntime"), ("rapidocr_onnxruntime", "rapidocr-onnxruntime"),
-    ("playwright", "playwright"), ("openpyxl", "openpyxl"), ("lxml", "lxml"),
+    ("PIL", "pillow"), ("numpy", "numpy"), ("playwright", "playwright"),
+    ("win32com", "pywin32"), ("clr", "pythonnet"),
 )
 # 可选能力分支；缺了对应功能降级，不阻断启动
 OPTIONAL_DEPS = (
-    ("uiautomation", "uiautomation"), ("comtypes", "comtypes"),
-    ("webview", "pywebview"), ("win32com", "pywin32"), ("clr", "pythonnet"),
-    ("qrcode", "qrcode"), ("pypdf", "pypdf"), ("shapely", "shapely"),
-    ("websocket", "websocket-client"),
+    ("psutil", "psutil"),
 )
 
 
@@ -109,7 +104,7 @@ def check_deps() -> Dict[str, Any]:
 def check_vcredist() -> Dict[str, Any]:
     """检测 VC++ 运行库：便携目录优先，其次系统 System32/SysWOW64。
 
-    便携 py 只带 vcruntime140*，C++ 扩展（numpy/opencv/onnxruntime/pythonnet）
+    便携 py 只带 vcruntime140*，C++ 扩展（numpy/pythonnet）
     还需要 msvcp140*；干净系统没装 Redist 时这些扩展 import 即失败。
     """
     dlls = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll")

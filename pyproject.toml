@@ -6,43 +6,21 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xiaoying-ai"
 version = "3.24.99"
-description = "小莹智能工作台：桌面自动化 + 半自动选品"
+description = "小莹选品工作台：半自动选品 + 商品库 + 利润测算（内嵌浏览器）"
 requires-python = ">=3.11"
 readme = "README.md"
 dependencies = [
   "pillow>=10.0",
-  "mss>=9.0",
-  "pyautogui>=0.9.54",
-  "pyperclip>=1.8",
-  "pygetwindow>=0.0.9",
-  "pytesseract>=0.3.10",
-  "robotframework>=7.0",
-  "openpyxl>=3.1",
-  "python-docx>=1.1",
-  "pypdf>=4.0",
-  "qrcode>=8.0",
   "numpy>=1.26",
-  "lxml>=6.0",
-  "requests>=2.31",
-  "urllib3>=2.0",
-  "opencv-python-headless>=4.10",
-  "rapidocr-onnxruntime>=1.2.3",
-  "onnxruntime>=1.17",
   "playwright>=1.40",
-  "shapely>=2.0",
-  "pyclipper>=1.4",
-  "websocket-client>=1.7",
-  "colorama>=0.4.6",
+  "psutil>=5.9",
 ]
 
 [project.optional-dependencies]
-# Windows 专属：UIA 控件 / COM / 内嵌浏览器
+# Windows 专属：COM 组件 / 内嵌浏览器
 windows = [
-  "uiautomation>=2.0.29",
-  "comtypes>=1.4.0",
   "pywin32>=306",
   "pythonnet>=3.0.3",
-  "pywebview>=5.0",
 ]
 # 只在开发机 / CI 装：pip install -e ".[dev]"
 dev = ["ruff>=0.6", "pytest>=8.0"]
@@ -69,7 +47,6 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # 历史巨型 UI 文件先不禁用规则，但允许未使用变量（重构前噪声太大）
 "xiaoying/selection_ui.py" = ["F841"]
-"xiaoying/yingdao_exec.py" = ["F841"]
 
 # ---------------------------------------------------------------- 测试
 [tool.pytest.ini_options]

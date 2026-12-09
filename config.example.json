@@ -11,14 +11,6 @@
     "max_image_width": 1024,
     "models": { "ground": "qwen2.5vl:3b", "vision": "qwen2.5vl:3b", "chat": "qwen2.5vl:3b" }
   },
-  "ocr": {
-    "enabled": true,
-    "engine": "auto",
-    "lang": "chi_sim+eng",
-    "psm": 11,
-    "tesseract_cmd": "",
-    "rapidocr": { "enabled": true, "max_side": 1024 }
-  },
   "endpoints": {
     "_note": "本机端口集中在这里：换 Ollama 端口只改这一个数，代码里所有 http://127.0.0.1:11434 会自动跟着走（老配置里的默认端口也会被自动改写）。",
     "ollama_host": "127.0.0.1",

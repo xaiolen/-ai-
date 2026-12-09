@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""本机端点集中定义：Ollama、A 档本地模型服务、网关、代理。
+"""本机端点集中定义：Ollama、A 档本地模型服务、代理。
 
 以前 127.0.0.1:11434 散在 27 处、:7890 散在 8 处、:8081 散在 8 处，
 换端口要全仓搜、漏一处就"服务在跑但应用连不上"。现在只在这里写一次，
@@ -17,14 +17,12 @@ from typing import Any, Dict
 DEFAULT_OLLAMA_HOST = "127.0.0.1"
 DEFAULT_OLLAMA_PORT = 11434
 DEFAULT_A_MODEL_PORT = 8081      # A 档 GGUF 本地服务（OpenAI 兼容 /v1）
-DEFAULT_GATEWAY_PORT = 8766
 DEFAULT_PROXY_PORT = 7890        # 只是 UI 里的示例值，不参与实际连接
 
 _STATE: Dict[str, Any] = {
     "ollama_host": DEFAULT_OLLAMA_HOST,
     "ollama_port": DEFAULT_OLLAMA_PORT,
     "a_model_port": DEFAULT_A_MODEL_PORT,
-    "gateway_port": DEFAULT_GATEWAY_PORT,
     "applied": False,
 }
 
@@ -45,11 +43,9 @@ def apply(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     ep = (cfg or {}).get("endpoints") or {}
     if not isinstance(ep, dict):
         ep = {}
-    gw = (cfg or {}).get("gateway") or {}
     _STATE["ollama_host"] = str(ep.get("ollama_host") or DEFAULT_OLLAMA_HOST).strip() or DEFAULT_OLLAMA_HOST
     _STATE["ollama_port"] = _port(ep.get("ollama_port"), DEFAULT_OLLAMA_PORT)
     _STATE["a_model_port"] = _port(ep.get("a_model_port"), DEFAULT_A_MODEL_PORT)
-    _STATE["gateway_port"] = _port(gw.get("port"), DEFAULT_GATEWAY_PORT)
     _STATE["applied"] = True
     return dict(_STATE)
 
@@ -89,10 +85,6 @@ def a_model_v1() -> str:
     return a_model_base() + "/v1"
 
 
-def gateway_port() -> int:
-    return int(_STATE["gateway_port"])
-
-
 def is_loopback(url: str) -> bool:
     return str(url or "").startswith(("http://127.0.0.1", "http://localhost"))
 
@@ -125,7 +117,6 @@ def describe() -> Dict[str, Any]:
     return {
         "ollama": ollama_base(),
         "a_model": a_model_base(),
-        "gateway_port": gateway_port(),
         "changed_from_default": (ollama_port() != DEFAULT_OLLAMA_PORT
                                  or a_model_port() != DEFAULT_A_MODEL_PORT),
     }
@@ -134,5 +125,5 @@ def describe() -> Dict[str, Any]:
 def reset() -> None:
     """测试用：回到出厂默认。"""
     _STATE.update({"ollama_host": DEFAULT_OLLAMA_HOST, "ollama_port": DEFAULT_OLLAMA_PORT,
-                   "a_model_port": DEFAULT_A_MODEL_PORT, "gateway_port": DEFAULT_GATEWAY_PORT,
+                   "a_model_port": DEFAULT_A_MODEL_PORT,
                    "applied": False})

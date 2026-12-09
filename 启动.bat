@@ -23,7 +23,7 @@ if exist "py\pythonw.exe" (
 where python >nul 2>&1
 if errorlevel 1 goto nopython
 
-python -c "import PIL,mss,pyautogui,pytesseract,robot,openpyxl" >nul 2>&1
+python -c "import PIL,numpy,playwright,win32com,clr" >nul 2>&1
 if errorlevel 1 (
   echo First run: installing dependencies, please wait...
   python -m pip install -r requirements.txt

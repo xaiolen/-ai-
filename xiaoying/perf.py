@@ -60,13 +60,8 @@ def apply(cfg: Dict[str, Any]) -> Dict[str, Any]:
         rt["max_agent_steps"] = min(int(rt.get("max_agent_steps", 12)), 8)
         rt["ui_poll_ms"] = max(int(rt.get("ui_poll_ms", 120)), 160)
         rt["type_interval"] = max(float(rt.get("type_interval", 0.02)), 0.03)
-        ocr = cfg.setdefault("ocr", {})
-        rapid = ocr.setdefault("rapidocr", {})
-        rapid["max_side"] = min(int(rapid.get("max_side", 1600)), 1024)
         llm = cfg.setdefault("llm", {})
         llm["max_image_width"] = min(int(llm.get("max_image_width", 1280)), 1024)
-        a = cfg.setdefault("autopilot", {})
-        a["max_steps"] = min(int(a.get("max_steps", 20)), 12)
         info["applied"] = True
     else:
         info["applied"] = False

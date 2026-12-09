@@ -39,16 +39,6 @@ try {
     $report.models = @()
 }
 
-$report.sandbox_exe = Test-Path "C:\Windows\System32\WindowsSandbox.exe"
-$report.vmconnect_exe = Test-Path "C:\Windows\System32\vmconnect.exe"
-$report.mstsc_exe = Test-Path "C:\Windows\System32\mstsc.exe"
-
-$py = Join-Path $Root "py\python.exe"
-if (Test-Path $py) {
-    $probe = & $py (Join-Path $Root "run_autopilot.py") --probe 2>$null
-    try { $report.autopilot_probe = (($probe -join "`n") | ConvertFrom-Json) } catch { $report.autopilot_probe = $probe }
-}
-
 $json = $report | ConvertTo-Json -Depth 8
 if ($OutFile) {
     $json | Set-Content -Path $OutFile -Encoding UTF8
