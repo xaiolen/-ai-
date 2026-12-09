@@ -17,7 +17,7 @@ import time
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin
 
 from . import fastmoss_api, selection_store
@@ -1152,6 +1152,9 @@ class SelectionPipeline:
         self.max_seconds = self._int_cfg("max_seconds", 0, 0, 24 * 3600)
         # detail_wait：详情页最长等多久（原写死 30 秒，卡住就卡满）。
         self.detail_wait = self._int_cfg("detail_wait", 20, 5, 90)
+        # detail_grace：详情页单次等待秒数。等满还没内容 → 刷新一次 → 再等同样秒数 →
+        # 仍无内容就记「详情超时」跳过该条（默认 7 秒，单条最坏约 15 秒）。
+        self.detail_grace = self._int_cfg("detail_grace", 7, 3, 20)
         self.resume_skip = 0           # 断点续采时跳过的已完成名次数
         self.resume_run_id = ""
         self._t_start = time.perf_counter()
@@ -2030,6 +2033,7 @@ class SelectionPipeline:
                     continue
                 self._wait_if_paused()
                 row_start = time.perf_counter()
+                stop_watch = self._arm_detail_watchdog(rank)
                 try:
                     t1 = time.perf_counter()
                     detail = self._capture_one(idx, item, heads, rank)
@@ -2043,6 +2047,8 @@ class SelectionPipeline:
                     self._note_decision("失败", f"{type(exc).__name__}: {exc}", rank,
                                         str(item.get("title") or ""))
                     self.log(f"第 {rank} 名采集失败，已跳过该条：{exc}", "warn")
+                finally:
+                    stop_watch()
                 self.processed += 1
                 # 进度事件做节流：原来每行都推一次 progress（还带着重复算的 total），
                 # 界面上就是事件风暴。行事件（row）仍逐条推，不影响表格逐行出现。
@@ -2064,6 +2070,84 @@ class SelectionPipeline:
         self._audit_rows()
         self._log_run_summary()
         self.log(f"网页流水线完成，{len(self.rows)} 条。", "ok")
+
+    def _arm_detail_watchdog(self, rank: int, budget: Optional[float] = None):
+        """单条详情给一个硬上限：到点还没回来，就把卡住的指令顶回来。
+
+        以前详情页白屏/宿主假死时，指令一直挂着，整轮既不报错也不推进，
+        界面上就是永远「正在采集」（实测有一轮 12 分钟零进展、外部也调不动）。
+        这里只做两件事：记一条错误日志 + 关掉内置浏览器让阻塞的调用立刻返回；
+        下一行开头会自动把浏览器重新拉起来，不会把整轮带死。
+        """
+        import threading
+
+        if budget is None:
+            # 硬兜底：软超时（7+刷新+7）走完最多约 15 秒，这里给 30 秒，
+            # 只在浏览器调用本身挂死（连 text 都不返回）时才会先到点。
+            budget = max(30.0, float(self.detail_grace or 7) * 2 + 16.0)
+        done = threading.Event()
+        self._wd_tripped = getattr(self, "_wd_tripped", 0)
+
+        def _fire() -> None:
+            if done.wait(budget):
+                return
+            self._wd_tripped += 1
+            self.log(f"第 {rank} 名详情超过 {int(budget)} 秒没有任何返回，先当它卡死："
+                     "已把这个标签关掉、继续下一条（本条记失败）。", "error")
+            self._note_decision("失败", "详情超时，判为内置浏览器卡死", rank, "")
+            try:
+                browser().call("close", {}, timeout=6, auto_start=False)
+            except Exception as exc:  # noqa: BLE001
+                swallow.note("watchdog:close-browser", exc)
+
+        threading.Thread(target=_fire, name="detail-watchdog", daemon=True).start()
+        return done.set
+
+    def _detail_text_grace(self, b: Any, rank: int, url: str, need: str,
+                           keys: Tuple[str, ...] = ("商品详情", "商品信息", "总GMV",
+                                                    "数据总览", "佣金率"),
+                           min_len: int = 200) -> str:
+        """详情页取正文：等 7 秒没内容就刷新，再等 7 秒还没有就判「详情超时」。
+
+        卡死那轮的真实形态是：详情页白屏，`wait_for` 每次吃满超时、失败路径又不
+        打日志，十条下来十几分钟零进展，界面一直「正在采集」。这里把节奏钉死：
+        7 秒 → 刷新 → 7 秒 → 记一条「详情超时」并返回空串（调用方按失败处理），
+        单条最坏约 15 秒，不会再出现「看不出在干什么」的长静默。
+        """
+        budget = float(self.detail_grace or 7)
+        for attempt in (1, 2):
+            try:
+                if need:
+                    b.wait_for(text=need, timeout=budget)
+            except Exception as e:  # noqa: BLE001
+                swallow.note("detail_grace:wait", e)
+            try:
+                text = b.text(limit=22000).get("text") or ""
+            except Exception as e:  # noqa: BLE001
+                swallow.note("detail_grace:text", e)
+                text = ""
+            if len(text) >= min_len and any(k in text for k in keys):
+                return text
+            if attempt == 1:
+                self.log(f"第 {rank} 名详情等 {int(budget)} 秒还没内容，刷新一次再等 "
+                         f"{int(budget)} 秒。", "info")
+                reloaded = False
+                try:
+                    b.call("reload", {}, timeout=10)
+                    reloaded = True
+                except Exception as e:  # noqa: BLE001
+                    swallow.note("detail_grace:reload", e)
+                if not reloaded and url:
+                    try:
+                        b.open(url, wait=min(budget, 6))
+                    except Exception as e:  # noqa: BLE001
+                        swallow.note("detail_grace:reopen", e)
+                _settle(b, 0.6)
+        self.log(f"第 {rank} 名详情超时：刷新后再等 {int(budget)} 秒仍没内容，跳过该条。",
+                 "error")
+        self._note_decision("失败", f"详情超时（{int(budget)} 秒 + 刷新 + {int(budget)} 秒仍无内容）",
+                            rank, "")
+        return ""
 
     def _page_url(self) -> str:
         path = str(self.meta.get("rank_paths", {}).get(self.rank_type) or "")
@@ -2760,33 +2844,25 @@ class SelectionPipeline:
             return None
         time.sleep(1.0)
         try:
-            # 首屏标记只等一次：等到了再补后面两个（佣金率/主图）的短等待；
-            # 等不到就直接读一次文本判断，别把 14+8+6 秒全耗在一条坏页上
-            # （以前一条白页要 28 秒，重试三次就是 80 多秒，界面看着像卡死）。
-            loaded = False
-            try:
-                b.wait_for(text="总GMV", timeout=10)
-                loaded = True
-            except Exception as e:
-                swallow.note("_fastmoss_detail:1774", e)
-            if loaded:
-                for kw in ("佣金率",):
-                    try:
-                        b.wait_for(text=kw, timeout=6)
-                    except Exception as e:
-                        swallow.note("_fastmoss_detail:1778", e)
-                try:
-                    b.wait_for(selector="img[src*='tt_product']", timeout=4)
-                except Exception as e:
-                    swallow.note("_fastmoss_detail:1782", e)
-                time.sleep(0.6)
-            text = b.text(limit=22000).get("text") or ""
-            if len(text) < 200 or not any(k in text for k in (
-                "商品详情", "商品信息", "总GMV", "数据总览", "佣金率")):
+            # 首屏不再一次性等 10 秒再补两轮：等 7 秒 → 刷新 → 再 7 秒 → 判详情超时。
+            text = self._detail_text_grace(b, rank, url, "总GMV")
+            if not text:
                 st2 = b.state()
                 if (st2.get("window") or {}).get("guest"):
                     self.log("详情页要求登录，已跳过详情。", "warn")
                 return None
+            for kw in ("佣金率",):
+                try:
+                    b.wait_for(text=kw, timeout=6)
+                except Exception as e:
+                    swallow.note("_fastmoss_detail:1778", e)
+            try:
+                b.wait_for(selector="img[src*='tt_product']", timeout=4)
+            except Exception as e:
+                swallow.note("_fastmoss_detail:1782", e)
+            time.sleep(0.4)
+            # 补完佣金率/主图后重读一次，把后加载的字段带进来
+            text = b.text(limit=22000).get("text") or text
             actual_url = (b.state().get("window") or {}).get("url") or url
             row = parse_detail_text(text, "fastmoss", title=title, url=actual_url,
                                     rank=rank, rank_type=self.rank_type, country=self.country)
@@ -2825,19 +2901,17 @@ class SelectionPipeline:
             return None
         time.sleep(1.0)
         try:
+            # 与 FastMoss 同一套节奏：7 秒 → 刷新 → 7 秒 → 详情超时跳过。
+            text = self._detail_text_grace(b, rank, url, "佣金",
+                                           keys=("佣金", "销量", "销售额", "店铺", "小店"))
+            if not text:
+                return None
             try:
-                b.wait_for(text="佣金", timeout=12)
-            except Exception as e:
-                swallow.note("_feigua_detail:1832", e)
-            try:
-                b.wait_for(selector="img", timeout=6)
+                b.wait_for(selector="img", timeout=4)
             except Exception as e:
                 swallow.note("_feigua_detail:1836", e)
-            time.sleep(0.6)
-            text = b.text(limit=22000).get("text") or ""
-            if len(text) < 200 or not any(k in text for k in
-                    ("佣金", "销量", "销售额", "店铺", "小店")):
-                return None
+            time.sleep(0.3)
+            text = b.text(limit=22000).get("text") or text
             actual_url = (b.state().get("window") or {}).get("url") or url
             row = parse_detail_text(text, "feigua", title=title, url=actual_url,
                                     rank=rank, rank_type=self.rank_type, country=self.country)
