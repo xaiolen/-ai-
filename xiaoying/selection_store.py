@@ -684,6 +684,36 @@ def load_trends(platform: str, product_key: str) -> Dict[str, List[List[Any]]]:
     return out
 
 
+def load_trends_many(pairs: List[Tuple[str, str]]) -> Dict[Tuple[str, str], Dict[str, List[List[Any]]]]:
+    """一次连接批量读多件商品的趋势，别再一行开一次库（切页会卡几百毫秒）。
+
+    pairs 传 [(platform, product_key), ...]，返回 {(platform, product_key): {metric: [[day, value], ...]}}。
+    查不到的 key 不会出现在结果里，调用方按空处理即可。
+    """
+    out: Dict[Tuple[str, str], Dict[str, List[List[Any]]]] = {}
+    keys = [(str(p or ""), str(k or "")) for p, k in (pairs or []) if k]
+    if not keys:
+        return out
+    init_db()
+    conn = _connect()
+    try:
+        seen = set(keys)
+        # SQLite 变量上限 999：每次最多带 400 组（800 个参数）查询，分批走
+        for i in range(0, len(seen), 400):
+            chunk = list(seen)[i:i + 400]
+            where = " OR ".join(["(platform=? AND product_key=?)"] * len(chunk))
+            args: List[Any] = []
+            for p, k in chunk:
+                args.extend([p, k])
+            for plat, pkey, metric, day, value in conn.execute(
+                    "SELECT platform, product_key, metric, day, value FROM product_trends"
+                    " WHERE " + where + " ORDER BY product_key, day", args):
+                out.setdefault((str(plat), str(pkey)), {}).setdefault(str(metric), []).append([day, value])
+    finally:
+        conn.close()
+    return out
+
+
 def save_reviews(platform: str, product_key: str, rows: List[Dict[str, Any]]) -> int:
     """写评论。按 review_id 去重覆盖，重复抓不会翻倍。"""
     if not product_key or not rows:

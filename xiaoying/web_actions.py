@@ -390,8 +390,16 @@ def _load_library(ui: Any) -> Dict[str, Dict[str, Any]]:
     原生商品库表已下线后，没人再往 ``_products_rows`` 里填东西，网页商品库
     于是一直是「库里还是空的」——哪怕库里已经有几十条。这里直接从库里读全平台，
     按 product_key 建索引，口径与原生表格一致（主图、AI 分、平台名都取真实字段）。
+
+    读一次实测 50–100ms，而且原生表格重建时会把 ``_products_rows`` 清空，
+    来回切页就会反复读库、把切页顶出掉帧。所以另存一份 ``_lib_cache``：
+    带时间戳、只在数据真的变了的时候作废（``_drop_lib_cache``）。
     """
     from . import selection_data, selection_store
+
+    cached = getattr(ui, "_lib_cache", None)
+    if isinstance(cached, dict) and cached.get("rows") is not None:
+        return cached["rows"]
 
     out: Dict[str, Dict[str, Any]] = {}
     for plat in selection_data.PLATFORMS:
@@ -407,9 +415,19 @@ def _load_library(ui: Any) -> Dict[str, Dict[str, Any]]:
             out[key] = row
     try:
         ui._products_rows = out
-    except Exception as exc:
+        ui._lib_cache = {"rows": out, "at": time.time()}
+    except (AttributeError, TypeError) as exc:
         swallow.note("web_actions:_load_library", exc)
     return out
+
+
+def _drop_lib_cache(ui: Any) -> None:
+    """库里有增删改之后调用：下次回灌重读一遍，别推旧数据。"""
+    try:
+        ui._lib_cache = None
+        ui._products_rows = {}
+    except (AttributeError, TypeError) as exc:
+        swallow.note("web_actions:_drop_lib_cache", exc)
 
 
 def _repush_library(ui: Any) -> None:
@@ -419,6 +437,7 @@ def _repush_library(ui: Any) -> None:
     不重新 hydrate 就会一直停在删除前的那一屏，看着像「撤销没生效」。
     """
     try:
+        _drop_lib_cache(ui)          # 删/撤销是真的改了库，缓存必须作废
         _load_library(ui)
         hydrate(ui, "products")
     except Exception as exc:  # noqa: BLE001
@@ -444,29 +463,48 @@ def hydrate(ui: Any, key: str) -> None:
                 "else if(window.%s){window.%s(%s);}}catch(e){}"
                 % (fn, data, fn, fn, data))
 
+    def _slow(page: str, step: str, t0: float) -> None:
+        """回灌哪一步慢就报出来：这一步在主线程上，>25ms 就会被用户看到掉帧。"""
+        ms = (time.perf_counter() - t0) * 1000
+        if ms > 25:
+            app_log.info("回灌耗时 %s/%s %.0fms" % (page, step, ms))
+
     try:
         if key == "products":
+            t_lib = time.perf_counter()
             cache = getattr(ui, "_products_rows", None) or {}
             if not cache:
                 cache = _load_library(ui)
+            _slow(key, "读库", t_lib)
+            t_map = time.perf_counter()
             rows = [_lib_row(r) for r in cache.values()]
+            _slow(key, "拼行", t_map)
             # 迷你折线：payload 里没存 __trend 的（老数据、只回填过详情的），
             # 从 product_trends 表补一次，别让整列空着。
+            # 以前一行开一次连接（N 行 = N 次连接），商品库切页实测 119–419ms，
+            # 现在整批一次查完，剩下的只是拼装。
             try:
                 from . import selection_store
-                for r, out in zip(cache.values(), rows):
-                    if out.get("trend"):
-                        continue
-                    series = selection_store.load_trends(
-                        str(r.get("_platform_key") or ""), str(r.get("_key") or ""))
-                    pts = series.get("sales") or []
-                    if pts:
-                        out["trend"] = [[str(p[0]), p[1]] for p in pts][:30]
+                want = [(str(r.get("_platform_key") or ""), str(r.get("_key") or ""))
+                        for r, out in zip(cache.values(), rows) if not out.get("trend")]
+                want = [w for w in want if w[1]]
+                if want:
+                    bulk = selection_store.load_trends_many(want)
+                    for r, out in zip(cache.values(), rows):
+                        if out.get("trend"):
+                            continue
+                        series = bulk.get((str(r.get("_platform_key") or ""),
+                                           str(r.get("_key") or ""))) or {}
+                        pts = series.get("sales") or []
+                        if pts:
+                            out["trend"] = [[str(p[0]), p[1]] for p in pts][:30]
             except Exception as e:  # noqa: BLE001
                 swallow.note("hydrate:products:trend", e)
             if not rows:
                 return
+            t_push = time.perf_counter()
             host.js_when_ready(_body("__hydrateLib", rows))
+            _slow(key, "注入", t_push)
         elif key == "selection":
             # 进页先给一次平台元信息：数据源选择框的榜单/国家/类目要靠它建
             _push_meta(ui)
