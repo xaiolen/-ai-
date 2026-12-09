@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""低配机器优化：按 CPU/内存/显卡自动降截图与 OCR 分辨率、放慢动作、减少步数。
+"""低配机器优化：按 CPU/内存/显卡自动压图像宽度，减少低配机内存占用。
 
 不改变任何系统设置，只调整本程序的内存配置。工作电脑（i3/UHD630/16GB）会自动命中；
 5060 机器有 NVIDIA 时不会降档。
@@ -53,13 +53,6 @@ def apply(cfg: Dict[str, Any]) -> Dict[str, Any]:
         info["applied"] = False
         return info
     if mode == "on" or (mode == "auto" and info["low_spec"]):
-        rt = cfg.setdefault("runtime", {})
-        rt["screenshot_max_width"] = min(int(rt.get("screenshot_max_width", 1280)), 1024)
-        rt["ocr_max_side"] = min(int(rt.get("ocr_max_side", 1280)), 1024)
-        rt["action_delay"] = max(float(rt.get("action_delay", 0.35)), 0.5)
-        rt["max_agent_steps"] = min(int(rt.get("max_agent_steps", 12)), 8)
-        rt["ui_poll_ms"] = max(int(rt.get("ui_poll_ms", 120)), 160)
-        rt["type_interval"] = max(float(rt.get("type_interval", 0.02)), 0.03)
         llm = cfg.setdefault("llm", {})
         llm["max_image_width"] = min(int(llm.get("max_image_width", 1280)), 1024)
         info["applied"] = True

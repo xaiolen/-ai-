@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """失败重跑策略收口。
 
-把分散在 retry.py / backoff.py / workflow 步骤里的重试次数、间隔、跳过条件
+把分散在 retry.py 步骤里的重试次数、间隔、跳过条件
 统一到一处：策略可按任务类型覆盖，能识别「不该重试」的失败原因（登录失效、
 未授权、验证码、确认被拦、参数不全等），命中即直接失败，不再叠加退避放大。
 
 口径约定：
 - ``max_tries`` 指首次执行之外的额外重试次数，与 workflow 步骤 ``retries`` 一致；
-- 策略只做判定与参数导出，真正的退避仍由 backoff.BackoffPolicy / retry.call_with_retry 执行；
+- 策略只做判定与参数导出，真正的退避仍由 retry.call_with_retry 执行；
 - 纯本地、不联网，时间源可注入便于离线自检。
 """
 from __future__ import annotations

@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from xiaoying import retry, backoff, retry_policy  # noqa: E402
+from xiaoying import retry, retry_policy  # noqa: E402
 
 
 class TestBackoff(unittest.TestCase):
@@ -74,29 +74,6 @@ class TestCallWithRetry(unittest.TestCase):
         waited = []
         retry.call_with_retry(lambda: None, tries=1, sleep=waited.append)
         self.assertEqual(waited, [])
-
-
-class TestBackoffGuards(unittest.TestCase):
-    def test_delay_non_numeric(self):
-        for bad in (None, "", "abc", {}, [], True, 10 ** 9):
-            self.assertIsInstance(backoff.BackoffPolicy().delay(bad), float)
-
-    def test_site_key_non_dict(self):
-        for bad in (None, 1, "x", [], True, 3.5):
-            self.assertEqual(backoff.site_key("t", bad), "")
-
-
-class TestSiteCooldownPrune(unittest.TestCase):
-    def test_expired_entry_is_pruned(self):
-        t = {"now": 0.0}
-        cd = backoff.SiteCooldown(strikes=2, base=10.0, max_cooldown=120.0,
-                                  clock=lambda: t["now"])
-        cd.record_failure("a.com")
-        cd.record_failure("a.com")  # 达 strikes，进入 10s 冷却
-        self.assertTrue(cd.cooled("a.com"))
-        t["now"] = 100.0  # 冷却早已过期
-        self.assertEqual(cd.remaining("a.com"), 0.0)
-        self.assertNotIn("a.com", cd._state, "过期站点条目应被顺手清掉，不长期累积")
 
 
 class TestRetryPolicyGuards(unittest.TestCase):
