@@ -1155,6 +1155,11 @@ class SelectionPipeline:
         # detail_grace：详情页单次等待秒数。等满还没内容 → 刷新一次 → 再等同样秒数 →
         # 仍无内容就记「详情超时」跳过该条（默认 7 秒，单条最坏约 15 秒）。
         self.detail_grace = self._int_cfg("detail_grace", 7, 3, 20)
+        # stall_timeout：整轮「无进展」兜底。既没有日志也没有进度超过这个秒数，
+        # 就判卡死、强制重启内置浏览器并中止本轮（详情 7+7 秒、榜单开页都落在这里面）。
+        self.stall_timeout = self._int_cfg("stall_timeout", 90, 30, 600)
+        self._hb = time.time()          # 最近一次「有进展」的时间戳
+        self._aborted = False           # 兜底触发后置真，行循环会主动退出
         self.resume_skip = 0           # 断点续采时跳过的已完成名次数
         self.resume_run_id = ""
         self._t_start = time.perf_counter()
@@ -1305,6 +1310,8 @@ class SelectionPipeline:
 
     # ---------- 事件 ----------
     def log(self, text: str, level: str = "info") -> None:
+        # 心跳：任何一条日志都算「还在干活」，整轮无进展兜底靠它判断死活。
+        self._hb = time.time()
         self.emit({"type": "log", "text": str(text), "level": level, "time": time.strftime("%H:%M:%S")})
         # 同时落盘：以前日志只在界面里，事后根本复盘不了「是哪一页错了」。
         # 界面照旧即时显示，这里只是多一份可查的记录（写失败不影响采集）。
@@ -1331,6 +1338,7 @@ class SelectionPipeline:
 
     def progress(self, done: int, total: int, text: str = "") -> None:
         self._last_progress_ts = time.time()
+        self._hb = time.time()
         self.emit({"type": "progress", "done": done, "total": total, "text": text})
 
     def _progress_due(self) -> bool:
@@ -1578,8 +1586,12 @@ class SelectionPipeline:
                 self.log(f"额度模式不可用：{exc}；自动切到网页流水线。", "warn")
                 self.emit({"type": "quota_fallback", "reason": str(exc)})
         try:
-            if not api_done:
-                self._run_browser()
+            stop_run_watch = self._arm_run_watchdog()
+            try:
+                if not api_done:
+                    self._run_browser()
+            finally:
+                stop_run_watch()
         except Exception as exc:
             friendly = self.friendly_error(exc)
             self.log(f"流水线中止：{friendly}", "error")
@@ -1926,6 +1938,9 @@ class SelectionPipeline:
                 st = b.open(url, wait=self.detail_wait)
                 win = (st or {}).get("window") or {}
         if not (st or {}).get("ok"):
+            if getattr(self, "_aborted", False):
+                raise RuntimeError(f"内置浏览器无响应：榜单页 {int(self.stall_timeout)} 秒没能打开，"
+                                   "已强制重启浏览器，本轮中止。")
             raise RuntimeError("内置浏览器打不开榜单页")
         try:
             wait_text = "商品类目" if self.platform == "zhenghe" else "商品分类"
@@ -2017,6 +2032,9 @@ class SelectionPipeline:
             for idx, item in enumerate(rows):
                 if self.stopped():
                     break
+                # 整轮兜底已判定卡死：不再进入下一条，本轮按中止收尾。
+                if getattr(self, "_aborted", False):
+                    break
                 # 总时长闸门：到了上限就收工，把已采的留着并标记未采完，而不是硬跑到底。
                 if self.max_seconds and (time.perf_counter() - self._t_start) >= self.max_seconds:
                     self.incomplete = f"已达总时长上限 {self.max_seconds} 秒"
@@ -2063,13 +2081,51 @@ class SelectionPipeline:
                     self.stage_time["gap"] += gap
                     time.sleep(gap)
             if self.incomplete:
-                # 总时长闸门/翻页失败都会设 incomplete，别继续翻下一页。
+                # 总时长闸门/翻页失败/整轮兜底都会设 incomplete，别继续翻下一页。
+                break
+            if getattr(self, "_aborted", False):
                 break
             page += 1
             self._log_eta(total)
+        if getattr(self, "_aborted", False) and not self.rows:
+            raise RuntimeError("内置浏览器无响应，本轮已中止（榜单页没能打开）")
         self._audit_rows()
         self._log_run_summary()
         self.log(f"网页流水线完成，{len(self.rows)} 条。", "ok")
+
+    def _arm_run_watchdog(self):
+        """整轮「无进展」兜底：连续 stall_timeout 秒既没日志也没进度，就判卡死。
+
+        详情看门狗只管单条详情；实测还有一种更糟的形态：点「开始选品」后
+        「打开榜单」这一句之后 3 分钟零日志，内置浏览器命令锁被占死，
+        连外部调用都超时，界面上一直「正在采集」。这里补一个整轮级上限：
+        到点记 error 日志、强制结束浏览器宿主（taskkill，不走命令锁）、
+        置 _aborted 让行循环退出，本轮按「中止」收尾而不是假装还在跑。
+        """
+        import threading
+
+        self._hb = time.time()
+        stop = threading.Event()
+        limit = float(self.stall_timeout or 90)
+
+        def _watch() -> None:
+            while not stop.wait(5.0):
+                idle = time.time() - getattr(self, "_hb", time.time())
+                if idle < limit:
+                    continue
+                self._aborted = True
+                self.incomplete = f"连续 {int(limit)} 秒没有任何进展，判为卡死"
+                self.log(f"连续 {int(idle)} 秒没有任何进展（既没日志也没进度），判为卡死："
+                         "强制结束后台浏览器，本轮中止，已采到的保留。", "error")
+                self._note_decision("失败", "整轮无进展，判定内置浏览器卡死", 0, "")
+                try:
+                    browser().close()
+                except Exception as exc:  # noqa: BLE001
+                    swallow.note("run_watchdog:close", exc)
+                return
+
+        threading.Thread(target=_watch, name="run-watchdog", daemon=True).start()
+        return stop.set
 
     def _arm_detail_watchdog(self, rank: int, budget: Optional[float] = None):
         """单条详情给一个硬上限：到点还没回来，就把卡住的指令顶回来。
@@ -2096,7 +2152,7 @@ class SelectionPipeline:
                      "已把这个标签关掉、继续下一条（本条记失败）。", "error")
             self._note_decision("失败", "详情超时，判为内置浏览器卡死", rank, "")
             try:
-                browser().call("close", {}, timeout=6, auto_start=False)
+                browser().close()
             except Exception as exc:  # noqa: BLE001
                 swallow.note("watchdog:close-browser", exc)
 
