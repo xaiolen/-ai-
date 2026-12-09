@@ -6,8 +6,7 @@
  * 键位配置只有一份（config.json），网页不缓存、不改界面、不拦默认行为。
  */
 /* 全局快捷键已停用：界面不再绑定任何 Ctrl/Alt 组合键，按键不上报、不触发动作。
- * 文件保留是为了兼容各页面 <script> 引用，避免加载 404；RPA 自动化流程里的
- * 组合键模拟（action_protocol / input.hotkey）走的是另一套，不受这里影响。
+ * 文件保留是为了兼容各页面 <script> 引用，避免加载 404。
  */
 (function () {
   // 一行自证：加载成功会在 cockpit.log 里留 "web probe:xy-keys loaded"。
